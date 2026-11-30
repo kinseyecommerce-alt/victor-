@@ -534,6 +534,102 @@ def r_div_runup(ctx, y: float):
     return F._out(trig, 1, rank, hold)
 
 
+# ── bg9: statistical arbitrage (pairs) on the daily grid and the index volatility risk premium ──────────────────
+PAIR_LOOK = 250        # sessions of daily log returns the peer is chosen on (all strictly before the month's first session)
+PAIR_MIN_CORR = 0.6    # a stock without a peer this correlated has no pair that month
+PAIR_Z = 60            # sessions of the log-price spread the z-score is measured over (today included)
+
+
+def pair_z(ctx) -> np.ndarray:
+    """[symbols x sessions] z-score of log(close / peer close) over the last PAIR_Z sessions (today included), NaN when
+    the stock has no peer. The peer = the most correlated OTHER stock over the PAIR_LOOK daily log returns before the
+    first session of the calendar month (point in time: chosen only among members of that session with a complete
+    return window, |corr| >= PAIR_MIN_CORR), kept for every session of that month; both legs free of a
+    corporate-action exclusion in the window (ca_clean)."""
+    key = "d:pair_z"
+    if key in ctx._c:
+        return ctx._c[key]
+    P = ctx.daily
+    cal = np.asarray(P.cal, np.int64)
+    S, T = P.shape
+    out = np.full((S, T), np.nan)
+    c = np.asarray(P.c, float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lc = np.where(np.isfinite(c) & (c > 0), np.log(c), np.nan)
+    lr = np.full((S, T), np.nan)
+    lr[:, 1:] = lc[:, 1:] - lc[:, :-1]
+    clean = ca_clean(P, PAIR_Z + 1)
+    member = np.asarray(P.member, bool)
+    starts = [t for t in range(1, T) if cal[t] // 100 != cal[t - 1] // 100] if T else []
+    bounds = list(zip(starts, starts[1:] + [T]))
+    for t0, t1 in bounds:
+        if t0 < PAIR_LOOK + 1:
+            continue
+        win = lr[:, t0 - PAIR_LOOK:t0]
+        pool = np.where(member[:, t0] & np.all(np.isfinite(win), axis=1))[0]
+        if len(pool) < 3:
+            continue
+        x = win[pool]
+        x = x - x.mean(axis=1, keepdims=True)
+        sd = np.sqrt((x * x).sum(axis=1))
+        ok = sd > 0
+        pool, x, sd = pool[ok], x[ok], sd[ok]
+        if len(pool) < 3:
+            continue
+        cor = (x @ x.T) / np.outer(sd, sd)
+        np.fill_diagonal(cor, -np.inf)
+        best = np.argmax(cor, axis=1)
+        good = cor[np.arange(len(pool)), best] >= PAIR_MIN_CORR
+        lo = max(t0 - PAIR_Z + 1, 0)
+        for k in np.where(good)[0]:
+            i, j = int(pool[k]), int(pool[best[k]])
+            sp = lc[i, lo:t1] - lc[j, lo:t1]
+            if len(sp) < PAIR_Z:
+                continue
+            W = np.lib.stride_tricks.sliding_window_view(sp, PAIR_Z)     # row r ends at session lo + r + PAIR_Z - 1
+            r0 = t0 - lo - PAIR_Z + 1
+            W = W[r0:]
+            with np.errstate(invalid="ignore", divide="ignore"):
+                m, v = W.mean(axis=1), W.std(axis=1, ddof=1)
+                zz = (W[:, -1] - m) / v
+            okz = np.all(np.isfinite(W), axis=1) & (v > 0) & clean[i, t0:t1] & clean[j, t0:t1]
+            out[i, t0:t1] = np.where(okz, zz, np.nan)
+    ctx._c[key] = out
+    return out
+
+
+def r_pair_rev(ctx, z: float, mode: str):
+    """Pairs reversion: the stock's spread to its peer is <= -z (laggard: long, it catches up) / >= z (leader: short,
+    it gives back)."""
+    zz = pair_z(ctx)
+    fin = np.isfinite(zz)
+    if mode == "laggard":
+        return F._out(fin & (zz <= -z + 1e-12), 1, np.abs(np.where(fin, zz, np.nan)))
+    return F._out(fin & (zz >= z - 1e-12), -1, np.abs(np.where(fin, zz, np.nan)))
+
+
+def nifty_rv20(ctx) -> np.ndarray:
+    """[sessions] NIFTY 50's realised volatility, annualised in VIX points: stdev of the last 20 close-to-close log
+    returns (today's included) x sqrt(252) x 100."""
+    _o, c = _nifty(ctx)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lr = np.r_[np.nan, np.log(c[1:] / c[:-1])]
+    sd = _roll(lr[None, :], 20, "std", 20)[0]
+    return sd * np.sqrt(252.0) * 100.0
+
+
+def r_vrp_rich(ctx, s: float, lvl: str):
+    """Volatility risk premium: India VIX (implied) is >= s points above NIFTY's 20-session realised volatility
+    (lvl 'high': and VIX is in the top half of its previous 252 sessions): sell premium (neutral structures)."""
+    vix = np.asarray(ctx.daily.vix["c"], float)
+    spread = vix - nifty_rv20(ctx)
+    ok = np.isfinite(spread) & (spread >= s - 1e-12)
+    if lvl == "high":
+        vp = ctx.d("vix_pct")
+        ok &= np.isfinite(vp) & (vp >= 0.5)
+    return F._out(_row(ok) > 0, 1, _row(spread))
+
+
 EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
@@ -542,7 +638,8 @@ EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_
          "r_gap_down_hold": r_gap_down_hold, "r_idx_rsi2": r_idx_rsi2, "r_idx_streak": r_idx_streak,
          "r_idx_tom": r_idx_tom, "r_idx_ma200": r_idx_ma200, "r_idx_breakout": r_idx_breakout,
          "r_idx_gap_hold": r_idx_gap_hold, "r_vix_drop": r_vix_drop, "r_halfhour_mom": r_halfhour_mom,
-         "r_pre_results": r_pre_results, "r_div_runup": r_div_runup}
+         "r_pre_results": r_pre_results, "r_div_runup": r_div_runup,
+         "r_pair_rev": r_pair_rev, "r_vrp_rich": r_vrp_rich}
 
 
 def block_fn(name: str):
