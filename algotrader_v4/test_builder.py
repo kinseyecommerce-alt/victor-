@@ -2811,7 +2811,7 @@ def test_bg8_is_bg7_plus_event_swing_blocks_traded_live():
     assert len(c8) == 144 and all(json.loads(c.key)[0] == "bg8" and c.v1_key is None and c.size == "" for c in c8)
     assert all(BP.supported(c) == (True, "") for c in c8), "CNC longs: traded live the morning after a pass"
     assert {c.exit[0] for c in c8 if c.block == "div_runup"} == {"event"}
-    for v in G.VERSIONS[:-1]:
+    for v in G.VERSIONS[:G.VERSIONS.index("bg8")]:
         assert not any(r[2] in G.BG8_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
 
 
@@ -2825,6 +2825,107 @@ def test_rule_v8_pinned_and_v7_unchanged():
         if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
                 not k.startswith("candidate_note"):
             assert r8.get(k) == r7[k], k
+
+
+def _bdays(n, start="2024-01-01"):
+    import numpy as np
+    d = np.arange(np.datetime64(start), np.datetime64(start) + 3 * n, dtype="datetime64[D]")
+    d = d[np.is_busday(d)][:n]
+    return np.array([int(str(x).replace("-", "")) for x in d], np.int64)
+
+
+def test_bg9_pairs_signal_point_in_time():
+    import numpy as np
+    T_ = 400
+    rng = np.random.default_rng(7)
+    f = rng.normal(0, 0.01, T_)
+    la = np.cumsum(f + rng.normal(0, 0.002, T_))
+    lb = np.cumsum(f + rng.normal(0, 0.002, T_))
+    lc = np.cumsum(rng.normal(0, 0.01, T_))
+    ld = np.cumsum(rng.normal(0, 0.01, T_))
+    ts = 360
+    la[ts:] -= 0.06                                   # A falls 6 % against its twin B on session ts
+    P = _P6(100.0 * np.exp(np.vstack([la, lb, lc, ld])))
+    P.cal = _bdays(T_)
+    P.member = np.ones(P.shape, bool)
+    z = BE.pair_z(_C6(P))
+    assert np.isnan(z[:, :BE.PAIR_LOOK + 1]).all(), "no peer before a full return window"
+    assert z[0, ts] <= -2.5 and z[1, ts] >= 2.5, (z[0, ts], z[1, ts])
+    assert np.isnan(z[2]).all() and np.isnan(z[3]).all(), "independent stocks have no peer (corr < 0.6)"
+    t, sd, _r, _h = BE.r_pair_rev(_C6(P), 2.5, "laggard")
+    assert t[0, ts] and sd[0, ts] == 1 and not t[1, ts]
+    t, sd, _r, _h = BE.r_pair_rev(_C6(P), 2.5, "leader")
+    assert t[1, ts] and sd[1, ts] == -1 and not t[0, ts]
+    # point in time: the z of every session up to ts is the same when the panel ends at ts
+    P2 = _P6(P.c[:, :ts + 1])
+    P2.cal, P2.member = P.cal[:ts + 1], P.member[:, :ts + 1]
+    z2 = BE.pair_z(_C6(P2))
+    assert np.allclose(np.nan_to_num(z[:, :ts + 1], nan=9e9), np.nan_to_num(z2, nan=9e9))
+    # a peer must be a member on the month's first session
+    P.member[1, :] = False
+    zb = BE.pair_z(_C6(P))
+    assert np.isnan(zb[0]).all() and np.isnan(zb[1]).all()
+    # a corporate-action exclusion on either leg inside the 60-session window suppresses the pair
+    P.member[1, :] = True
+    P.excl = {1: np.array([int(P.cal[ts - 10])], np.int64)}
+    zc = BE.pair_z(_C6(P))
+    assert np.isnan(zc[0, ts]) and np.isnan(zc[1, ts]) and np.isfinite(zc[0, ts - 11])
+
+
+def test_bg9_vrp_rich_signal():
+    import numpy as np
+    T_ = 60
+    P = _P6(np.full((1, T_), 100.0))
+    c = 10000.0 * np.exp(np.cumsum(np.r_[0.0, np.tile([0.01, -0.01], T_)[:T_ - 1]]))   # 1 % daily moves
+    P.nifty = {"o": c.copy(), "c": c}
+    vix = np.full(T_, 20.0)
+    P.vix = {"c": vix}
+    C = _C6(P)
+    rv = BE.nifty_rv20(C)
+    assert np.isnan(rv[:20]).all() and np.isfinite(rv[20:]).all()
+    lr = np.diff(np.log(c))
+    assert abs(rv[40] - lr[21:41].std(ddof=1) * np.sqrt(252) * 100) < 1e-9
+    assert 15.0 < rv[40] < 17.0                        # 1 % a day ~ 15.9 annualised
+    t, sd, rk, _h = BE.r_vrp_rich(C, 3.0, "any")
+    assert t[0, 40] and sd[0, 40] == 1 and abs(rk[0, 40] - (20.0 - rv[40])) < 1e-9 and not t[0, :20].any()
+    assert not BE.r_vrp_rich(C, 6.0, "any")[0].any()
+    C._c["d:vix_pct"] = np.where(np.arange(T_) >= 50, 0.6, 0.4)
+    th = BE.r_vrp_rich(C, 3.0, "high")[0]
+    assert th[0, 50:].all() and not th[0, :50].any()
+
+
+def test_bg9_is_bg8_plus_pairs_and_vrp():
+    from agents import builder_promoted as BP
+    want = {"swing": 240, "futures": 60, "intraday": 192, "options": 192, "scalping": 0}
+    for a in G.AGENTS:
+        g8, g9 = G.grammar(a, "bg8"), G.grammar(a, "bg9")
+        assert g9[:len(g8)] == g8, a
+        assert len(g9) - len(g8) == want[a], (a, len(g9) - len(g8))
+    assert 4 * sum(G.grammar_sizes("bg9").values()) == 58292 == 55556 + 4 * sum(want.values())
+    c9 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg9") if c.version == "bg9"]
+    assert len(c9) == 4 * sum(want.values())
+    assert all(json.loads(c.key)[0] == "bg9" and c.v1_key is None for c in c9)
+    opt = [c for c in c9 if c.agent == "options"]
+    assert {c.structure.split(":")[0] for c in opt} == {"short_strangle", "iron_condor"}, "VRP sells premium only"
+    assert all(c.size == "" for c in c9 if c.agent == "swing" and c.block == "pair_laggard")
+    assert all(c.size == "c10" for c in c9 if c.block == "pair_leader")
+    assert {c.block for c in c9 if c.agent == "futures"} == {"pair_leader"}
+    assert all(BP.supported(c) == (True, "") for c in c9 if c.agent == "swing"), "swing pairs trade live"
+    for v in G.VERSIONS[:-1]:
+        assert not any(r[2] in G.BG9_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
+
+
+def test_rule_v9_pinned_and_v8_unchanged():
+    r9 = B.load_rule(B.RULE_FILE_V9)
+    assert r9["_sha256"] == B.RULE_SHA256_V9 == hashlib.sha256((HERE / "builder_rule_v9.json").read_bytes()).hexdigest()
+    assert r9["version"] == "builder/v9" and r9["supersedes"]["sha256"] == B.RULE_SHA256_V8
+    assert r9["grammar"]["version"] == "bg9" and r9["grammar"]["sha256"] == G.grammar_sha256("bg9")
+    assert r9["grammar"]["sizes"] == G.grammar_sizes("bg9")
+    r8 = B.load_rule(B.RULE_FILE_V8)
+    for k in r8:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r9.get(k) == r8[k], k
 
 
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]

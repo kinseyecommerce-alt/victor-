@@ -72,8 +72,10 @@ GRAMMAR_V5 = "bg5"
 GRAMMAR_V6 = "bg6"
 GRAMMAR_V7 = "bg7"
 GRAMMAR_V8 = "bg8"
-VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8)
-GRAMMAR_VERSION = GRAMMAR_V8             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+GRAMMAR_V9 = "bg9"
+VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
+            GRAMMAR_V9)
+GRAMMAR_VERSION = GRAMMAR_V9             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -334,7 +336,29 @@ BLOCKS_BG8 = [
     _b("div_runup", "daily", "be:r_div_runup", {"y": (0.01, 0.02)}, "", "long", S_EVT,
        "a dividend of at least {y:%} of the price is known and the ex-date is 6 weekdays away"),
 ]
-BLOCK = {b.name: b for b in BLOCKS + BLOCKS_BG6 + BLOCKS_BG7 + BLOCKS_BG7_IDX + BLOCKS_BG7_MIN + BLOCKS_BG8}
+S_PAIR = ("Statistical arbitrage: two stocks that have moved together for a year are tied by common business drivers; "
+          "when the gap between them stretches to an unusual width it tends to close (Gatev, Goetzmann and Rouwenhorst "
+          "2006): the laggard catches up, the leader gives back.")
+S_VRP = ("The volatility risk premium: option buyers pay for insurance, so implied volatility (India VIX) usually sits "
+         "above the volatility that is then realised; selling premium when the gap is unusually wide collects it.")
+# builder/v9 (bg9): pairs reversion (swing both sides, futures-agent sell side) and the volatility risk premium
+# (options, neutral structures). Kept out of every earlier list so bg1 .. bg8 stay byte for byte.
+BLOCKS_BG9 = [
+    _b("pair_laggard", "daily", "be:r_pair_rev", {"z": (2.0, 2.5), "mode": ("laggard",)}, "", "long", S_PAIR,
+       "the stock's log-price gap to its most correlated peer (250 sessions, chosen monthly) is <= -{z} standard "
+       "deviations of its last 60 sessions (laggard)"),
+    _b("pair_leader", "daily", "be:r_pair_rev", {"z": (2.0, 2.5), "mode": ("leader",)}, "", "short", S_PAIR,
+       "the stock's log-price gap to its most correlated peer (250 sessions, chosen monthly) is >= {z} standard "
+       "deviations of its last 60 sessions (leader)"),
+]
+BLOCKS_BG9_IDX = [
+    _b("vrp_rich", "idx_daily", "be:r_vrp_rich", {"s": (3.0, 6.0), "lvl": ("any", "high")}, "", "long", S_VRP,
+       "India VIX is >= {s} points above NIFTY 50's 20-session realised volatility ({lvl}: high = VIX also in the "
+       "top half of its last 252 sessions)"),
+]
+BLOCK = {b.name: b for b in BLOCKS + BLOCKS_BG6 + BLOCKS_BG7 + BLOCKS_BG7_IDX + BLOCKS_BG7_MIN + BLOCKS_BG8
+         + BLOCKS_BG9 + BLOCKS_BG9_IDX}
+BG9_BLOCKS = frozenset(b.name for b in BLOCKS_BG9 + BLOCKS_BG9_IDX)
 BG8_BLOCKS = frozenset(b.name for b in BLOCKS_BG8)
 BG6_BLOCKS = frozenset(b.name for b in BLOCKS_BG6)
 BG7_BLOCKS = frozenset(b.name for b in BLOCKS_BG7 + BLOCKS_BG7_IDX + BLOCKS_BG7_MIN)
@@ -402,6 +426,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.block in BG9_BLOCKS:
+            return GRAMMAR_V9                 # a bg9 block exists only in bg9: always a new candidate
         if self.block in BG8_BLOCKS:
             return GRAMMAR_V8                 # a bg8 block exists only in bg8: always a new candidate
         if self.block in BG7_BLOCKS or (self.block in BG6_BLOCKS and self.agent == "intraday"):
@@ -435,7 +461,7 @@ class Candidate:
     def v1_key(self) -> str | None:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
-        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS:
+        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS:
             return None                      # a re-sized bg3 / a bg4 trailing sentence is new: no twin in bg1 / bg2
         if not self.universe:
             return self.key
@@ -582,6 +608,8 @@ def grammar(agent: str, version: str | None = None) -> list:
         return _grammar_bg7(agent)
     if version == GRAMMAR_V8:
         return _grammar_bg8(agent)
+    if version == GRAMMAR_V9:
+        return _grammar_bg9(agent)
     if version not in (GRAMMAR_V2, GRAMMAR_V3):
         raise KeyError(version)
     out = []
@@ -660,6 +688,43 @@ def _grammar_bg8(agent: str) -> list:
                 row = ("STOCKS", "cnc/fut", b.name, p, "next_open", ex, "")
                 for u in universes_for(agent, b.name, "STOCKS"):
                     extra.append(row + (u, size_regime(agent, b.name, p, "STOCKS")))
+    return base + extra
+
+
+def _grammar_bg9(agent: str) -> list:
+    """bg8 byte for byte, then the bg9 sentences:
+      swing, futures   BLOCKS_BG9 pairs reversion under bg1's daily rules (swing: both sides, every exit; futures:
+                       the sell side), bg2's universes, bg3's size regime
+      intraday         BLOCKS_BG9 traded intraday the next morning (entries 09:15 / 09:20, intraday exits: bg7's
+                       previous-evening rule)
+      options          BLOCKS_BG9_IDX vrp_rich on NIFTY / BANKNIFTY, NEUTRAL structures (short strangle, iron
+                       condor) x weekly / monthly x every options exit (the signal exit = VIX back under its median)"""
+    base = grammar(agent, GRAMMAR_V8)
+    rows = []
+    if agent in ("swing", "futures"):
+        rows += _grammar_bg1(agent, BLOCKS_BG9)
+    elif agent == "intraday":
+        for b in BLOCKS_BG9:
+            for p in b.combos():
+                for en in ("o0915", "o0920"):
+                    for ex in _exits(agent):
+                        if ex[0] == "time" and ENTRY_MIN[ex[1]] <= ENTRY_MIN[en] + 30:
+                            continue
+                        rows.append(("STOCKS", "mis", b.name, p, en, ex, ""))
+    elif agent == "options":
+        for b in BLOCKS_BG9_IDX:
+            for inst in ("NIFTY", "BANKNIFTY"):
+                for p in b.combos():
+                    for st in OPTION_STRUCTURES["neutral"]:
+                        for exp in OPTION_EXPIRY:
+                            for ex in _exits(agent):
+                                if ex[0] == "opt_signal":
+                                    ex = ("opt_signal", "vix_pct50")
+                                rows.append((inst, "opt", b.name, p, "close", ex, f"{st}:{exp}"))
+    extra = []
+    for row in rows:
+        for u in universes_for(agent, row[2], row[0]):
+            extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
     return base + extra
 
 
