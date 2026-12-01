@@ -814,7 +814,13 @@ def test_per_agent_size_scale_defaults_to_lab_size_and_scales_limits_only():
         import drift_monitor as DM
         settings.validated_notional_scale = 1.0
         assert DM._size_factor(auc) == 5.0 and DM._size_factor(attn) == 1.0
+        bld = ALL_AGENTS["bld_promoted"]
+        assert type(settings)().validated_builder_promoted_notional_scale == 1.0 and bld._scale() == 1.0
+        cap1 = bld.get_status()["max_gross"]
+        settings.validated_builder_promoted_notional_scale = 4.0
+        assert bld._scale() == 4.0 and bld.get_status()["max_gross"] == cap1 * 4 and auc._scale() == 5.0
     finally:
+        settings.validated_builder_promoted_notional_scale = 1.0
         for k, v in saved.items():
             setattr(settings, k, v)
 
