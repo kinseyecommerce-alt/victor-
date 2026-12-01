@@ -73,9 +73,10 @@ GRAMMAR_V6 = "bg6"
 GRAMMAR_V7 = "bg7"
 GRAMMAR_V8 = "bg8"
 GRAMMAR_V9 = "bg9"
+GRAMMAR_V10 = "bg10"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
-            GRAMMAR_V9)
-GRAMMAR_VERSION = GRAMMAR_V9             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V9, GRAMMAR_V10)
+GRAMMAR_VERSION = GRAMMAR_V10             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -356,8 +357,27 @@ BLOCKS_BG9_IDX = [
        "India VIX is >= {s} points above NIFTY 50's 20-session realised volatility ({lvl}: high = VIX also in the "
        "top half of its last 252 sessions)"),
 ]
+S_REL = ("Relative opening strength: a stock that beats or lags the index over the first half hour carries "
+         "stock-specific order flow that continues (informed trading) or over-shoots and reverts (liquidity demand).")
+S_ON = ("Overnight vs intraday returns are a tug of war between investor clienteles (Lou, Polk and Skouras 2019): "
+        "stocks whose gains come overnight keep earning them; a recent extreme one-day jump marks a lottery-like "
+        "stock that investors over-pay for and that under-performs (Bali, Cakici and Whitelaw 2011).")
+# builder/v10 (bg10): relative opening strength (intraday / scalping) and two daily return-anatomy blocks (swing,
+# futures sell side, intraday next morning). Kept out of every earlier list so bg1 .. bg9 stay byte for byte.
+BLOCKS_BG10 = [
+    _b("overnight_mom", "daily", "be:r_overnight_mom", {"x": (0.03, 0.06), "mode": ("tug", "any")}, "", "long", S_ON,
+       "the last 20 sessions' overnight (close -> open) returns sum to >= {x:%} ({mode}: tug = while the intraday "
+       "returns sum to <= 0)"),
+    _b("max_lottery", "daily", "be:r_max_lottery", {"x": (0.08, 0.12)}, "", "short", S_ON,
+       "the stock's largest one-day return of the last 21 sessions is >= {x:%} (lottery-like)"),
+]
+BLOCKS_BG10_MIN = [
+    _b("rel_open30", "minute", "be:r_rel_open30", {"x": (0.005, 0.01), "mode": ("cont", "fade")}, "o0945", "mode",
+       S_REL, "the stock's 09:15-09:44 return beats or lags NIFTY 50's by >= {x:%} ({mode} from 09:45)"),
+]
 BLOCK = {b.name: b for b in BLOCKS + BLOCKS_BG6 + BLOCKS_BG7 + BLOCKS_BG7_IDX + BLOCKS_BG7_MIN + BLOCKS_BG8
-         + BLOCKS_BG9 + BLOCKS_BG9_IDX}
+         + BLOCKS_BG9 + BLOCKS_BG9_IDX + BLOCKS_BG10 + BLOCKS_BG10_MIN}
+BG10_BLOCKS = frozenset(b.name for b in BLOCKS_BG10 + BLOCKS_BG10_MIN)
 BG9_BLOCKS = frozenset(b.name for b in BLOCKS_BG9 + BLOCKS_BG9_IDX)
 BG8_BLOCKS = frozenset(b.name for b in BLOCKS_BG8)
 BG6_BLOCKS = frozenset(b.name for b in BLOCKS_BG6)
@@ -426,6 +446,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.block in BG10_BLOCKS:
+            return GRAMMAR_V10                # a bg10 block exists only in bg10: always a new candidate
         if self.block in BG9_BLOCKS:
             return GRAMMAR_V9                 # a bg9 block exists only in bg9: always a new candidate
         if self.block in BG8_BLOCKS:
@@ -461,7 +483,7 @@ class Candidate:
     def v1_key(self) -> str | None:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
-        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS:
+        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS:
             return None                      # a re-sized bg3 / a bg4 trailing sentence is new: no twin in bg1 / bg2
         if not self.universe:
             return self.key
@@ -610,6 +632,8 @@ def grammar(agent: str, version: str | None = None) -> list:
         return _grammar_bg8(agent)
     if version == GRAMMAR_V9:
         return _grammar_bg9(agent)
+    if version == GRAMMAR_V10:
+        return _grammar_bg10(agent)
     if version not in (GRAMMAR_V2, GRAMMAR_V3):
         raise KeyError(version)
     out = []
@@ -721,6 +745,38 @@ def _grammar_bg9(agent: str) -> list:
                                 if ex[0] == "opt_signal":
                                     ex = ("opt_signal", "vix_pct50")
                                 rows.append((inst, "opt", b.name, p, "close", ex, f"{st}:{exp}"))
+    extra = []
+    for row in rows:
+        for u in universes_for(agent, row[2], row[0]):
+            extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+def _grammar_bg10(agent: str) -> list:
+    """bg9 byte for byte, then the bg10 sentences:
+      swing, futures   BLOCKS_BG10 under bg1's daily rules (swing: both blocks, every exit; futures: the sell side)
+      intraday         BLOCKS_BG10 traded the next morning (entries 09:15 / 09:20, bg7's previous-evening rule) and
+                       BLOCKS_BG10_MIN from 09:45 (every intraday exit; a time exit must be > 30 minutes after entry)
+      scalping         BLOCKS_BG10_MIN from 09:45 with the scalping exits"""
+    base = grammar(agent, GRAMMAR_V9)
+    rows = []
+    if agent in ("swing", "futures"):
+        rows += _grammar_bg1(agent, BLOCKS_BG10)
+    if agent == "intraday":
+        for b in BLOCKS_BG10:
+            for p in b.combos():
+                for en in ("o0915", "o0920"):
+                    for ex in _exits(agent):
+                        if ex[0] == "time" and ENTRY_MIN[ex[1]] <= ENTRY_MIN[en] + 30:
+                            continue
+                        rows.append(("STOCKS", "mis", b.name, p, en, ex, ""))
+    if agent in ("intraday", "scalping"):
+        for b in BLOCKS_BG10_MIN:
+            for p in b.combos():
+                for ex in _exits(agent):
+                    if ex[0] == "time" and ENTRY_MIN[ex[1]] <= ENTRY_MIN[b.ready] + 30:
+                        continue
+                    rows.append(("STOCKS", "mis", b.name, p, b.ready, ex, ""))
     extra = []
     for row in rows:
         for u in universes_for(agent, row[2], row[0]):
