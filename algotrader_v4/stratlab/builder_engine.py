@@ -630,6 +630,46 @@ def r_vrp_rich(ctx, s: float, lvl: str):
     return F._out(_row(ok) > 0, 1, _row(spread))
 
 
+# ── bg10: relative opening strength (minute), overnight "tug of war" momentum and the MAX (lottery) effect ─────────
+def r_rel_open30(ctx, x: float, mode: str):
+    """The stock's 09:15 open -> 09:44 close return minus NIFTY 50's is >= x in size: with it (cont) / against it
+    (fade) from 09:45."""
+    M = ctx.minute
+    Fm = M.f
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = Fm["c0944"] / Fm["o0915"] - 1.0
+    nr = r[M.six["_NIFTY50_min"]][None, :]
+    rel = r - nr
+    trig = F._stock_rows(M, np.isfinite(rel) & (np.abs(rel) >= x - 1e-12) & (np.abs(r) <= F.MAX_GAP)
+                         & ctx.m("prev_ok"))
+    return F._out(trig, F._sgn(rel) if mode == "cont" else -F._sgn(rel), np.abs(rel))
+
+
+def r_overnight_mom(ctx, x: float, mode: str):
+    """Overnight momentum: the sum of the last 20 sessions' close -> next open log returns >= x (tug: while the sum of
+    their open -> close returns is <= 0, Lou-Polk-Skouras 2019): long."""
+    P = ctx.daily
+    with np.errstate(divide="ignore", invalid="ignore"):
+        on = np.log(P.o / F.lag(P.c, 1))
+        intra = np.log(P.c / P.o)
+    son = _roll(on, 20, "sum", 20)
+    sin = _roll(intra, 20, "sum", 20)
+    ok = ca_clean(P, 21) & np.isfinite(son) & (son >= x - 1e-12)
+    if mode == "tug":
+        ok &= np.isfinite(sin) & (sin <= 0.0)
+    return F._out(ok, 1, _fin(son))
+
+
+def r_max_lottery(ctx, x: float):
+    """The MAX effect (Bali-Cakici-Whitelaw 2011): the stock's largest one-session return of the last 21 sessions
+    (today included) is >= x: lottery-like stocks are over-bought and under-perform: short."""
+    P = ctx.daily
+    r1 = P.c / F.lag(P.c, 1) - 1.0
+    mx = _roll(r1, 21, "max", 21)
+    ok = ca_clean(P, 22) & np.isfinite(mx) & (mx >= x - 1e-12)
+    return F._out(ok, -1, _fin(mx))
+
+
 EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
@@ -639,7 +679,8 @@ EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_
          "r_idx_tom": r_idx_tom, "r_idx_ma200": r_idx_ma200, "r_idx_breakout": r_idx_breakout,
          "r_idx_gap_hold": r_idx_gap_hold, "r_vix_drop": r_vix_drop, "r_halfhour_mom": r_halfhour_mom,
          "r_pre_results": r_pre_results, "r_div_runup": r_div_runup,
-         "r_pair_rev": r_pair_rev, "r_vrp_rich": r_vrp_rich}
+         "r_pair_rev": r_pair_rev, "r_vrp_rich": r_vrp_rich,
+         "r_rel_open30": r_rel_open30, "r_overnight_mom": r_overnight_mom, "r_max_lottery": r_max_lottery}
 
 
 def block_fn(name: str):

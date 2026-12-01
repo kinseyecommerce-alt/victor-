@@ -105,7 +105,7 @@ def planted_candidates(rule: dict) -> dict:
     carrier takes the size regime of its own sentence (builder_grammar.size_regime; bg4 as bg3); bg1 / bg2: Rs 1 lakh."""
     out = {}
     sized = (rule.get("grammar") or {}).get("version") in (G.GRAMMAR_V3, G.GRAMMAR_V4, G.GRAMMAR_V5, G.GRAMMAR_V6, G.GRAMMAR_V7, G.GRAMMAR_V8,
-                                                         G.GRAMMAR_V9)   # bg4 / bg5 = bg3 + trailing exits
+                                                         G.GRAMMAR_V9, G.GRAMMAR_V10)   # bg4 / bg5 = bg3 + trailing exits
     for agent, d in rule["controls"]["planted"]["carriers"].items():
         params = tuple(tuple(p) for p in d.get("params", []))
         size = G.size_regime(agent, d["block"], params, d["instrument"]) if sized else ""

@@ -2911,7 +2911,7 @@ def test_bg9_is_bg8_plus_pairs_and_vrp():
     assert all(c.size == "c10" for c in c9 if c.block == "pair_leader")
     assert {c.block for c in c9 if c.agent == "futures"} == {"pair_leader"}
     assert all(BP.supported(c) == (True, "") for c in c9 if c.agent == "swing"), "swing pairs trade live"
-    for v in G.VERSIONS[:-1]:
+    for v in G.VERSIONS[:G.VERSIONS.index("bg9")]:
         assert not any(r[2] in G.BG9_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
 
 
@@ -2926,6 +2926,93 @@ def test_rule_v9_pinned_and_v8_unchanged():
         if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
                 not k.startswith("candidate_note"):
             assert r9.get(k) == r8[k], k
+
+
+def test_bg10_daily_signals():
+    import numpy as np
+    T_ = 80
+    # overnight momentum: +0.3 % every night, -0.3 % every day (tug), flat closes -> 20-night sum ~ 6 %
+    o = np.empty(T_)
+    c = np.full(T_, 100.0)
+    o[:] = c * 1.003
+    o[0] = 100.0
+    P = _P6([c])
+    P.o = o[None, :]
+    t, sd, rk, _h = BE.r_overnight_mom(_C6(P), 0.05, "tug")
+    on = np.log(1.003)
+    assert not t[0, :20].any() and t[0, 21:].all() and (sd[t] == 1).all()
+    assert abs(rk[0, 30] - 20 * on) < 1e-12
+    assert not BE.r_overnight_mom(_C6(P), 0.07, "any")[0].any()
+    # without the tug condition the same nights pass when the days also rise
+    P2 = _P6([np.cumprod(np.full(T_, 1.004)) * 100.0])
+    P2.o = np.r_[100.0, P2.c[0, :-1] * 1.003][None, :]
+    assert BE.r_overnight_mom(_C6(P2), 0.05, "any")[0][0, 30] and not BE.r_overnight_mom(_C6(P2), 0.05, "tug")[0][0, 30]
+    # MAX effect: a +10 % day at t=40 marks t=40..60 (21 sessions), short
+    c3 = np.full(T_, 100.0)
+    c3[40:] = 110.0
+    t3, sd3, rk3, _h = BE.r_max_lottery(_C6(_P6([c3])), 0.08)
+    assert t3[0, 40:61].all() and not t3[0, 61:].any() and not t3[0, :40].any() and (sd3[t3] == -1).all()
+    assert abs(rk3[0, 50] - 0.1) < 1e-12 and not BE.r_max_lottery(_C6(_P6([c3])), 0.12)[0].any()
+    # a corporate-action exclusion in the look-back suppresses it (a split is not a lottery day)
+    P4 = _P6([c3], excl={0: np.array([int(_P6([c3]).cal[40])], np.int64)})
+    assert not BE.r_max_lottery(_C6(P4), 0.08)[0][0, 40:62].any()
+
+
+def test_bg10_rel_open30_signal():
+    import numpy as np
+
+    class _M:
+        pass
+    M = _M()
+    M.syms = ["AAA", "BBB", "_NIFTY50_min"]
+    M.six = {s: i for i, s in enumerate(M.syms)}
+    M.stocks = [0, 1]
+    o = np.full((3, 4), 100.0)
+    c = np.array([[101.5, 100.2, 99.0, 100.0], [99.0, 100.0, 100.0, 100.0], [100.5, 100.0, 100.0, 100.0]])
+    M.f = {"o0915": o, "c0944": c}
+    M.shape = o.shape
+
+    class _CM:
+        minute = M
+
+        def m(self, name):
+            assert name == "prev_ok"
+            return np.ones(o.shape, bool)
+    t, sd, rk, _h = BE.r_rel_open30(_CM(), 0.01, "cont")
+    # AAA +1.5 % vs NIFTY +0.5 % -> +1 % rel (long); BBB -1 % vs +0.5 % -> -1.5 % (short); index rows never trade
+    assert t[0, 0] and sd[0, 0] == 1 and t[1, 0] and sd[1, 0] == -1 and not t[2].any()
+    assert t[0, 2] and sd[0, 2] == -1 and not t[0, 1] and not t[0, 3]
+    tf, sf, _r, _h = BE.r_rel_open30(_CM(), 0.01, "fade")
+    assert (tf == t).all() and (sf[t] == -sd[t]).all()
+
+
+def test_bg10_is_bg9_plus_return_anatomy():
+    want = {"swing": 360, "futures": 60, "intraday": 384, "scalping": 72, "options": 0}
+    for a in G.AGENTS:
+        g9, g10 = G.grammar(a, "bg9"), G.grammar(a, "bg10")
+        assert g10[:len(g9)] == g9, a
+        assert len(g10) - len(g9) == want[a], (a, len(g10) - len(g9))
+    assert 4 * sum(G.grammar_sizes("bg10").values()) == 61796 == 58292 + 4 * sum(want.values())
+    c10 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg10") if c.version == "bg10"]
+    assert len(c10) == 4 * sum(want.values())
+    assert all(json.loads(c.key)[0] == "bg10" and c.v1_key is None for c in c10)
+    assert {c.block for c in c10 if c.agent == "futures"} == {"max_lottery"}
+    assert {c.entry for c in c10 if c.block == "rel_open30"} == {"o0945"}
+    for v in G.VERSIONS[:-1]:
+        assert not any(r[2] in G.BG10_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
+
+
+def test_rule_v10_pinned_and_v9_unchanged():
+    r = B.load_rule(B.RULE_FILE_V10)
+    assert r["_sha256"] == B.RULE_SHA256_V10 == hashlib.sha256((HERE / "builder_rule_v10.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v10" and r["supersedes"]["sha256"] == B.RULE_SHA256_V9
+    assert r["grammar"]["version"] == "bg10" and r["grammar"]["sha256"] == G.grammar_sha256("bg10")
+    assert r["grammar"]["sizes"] == G.grammar_sizes("bg10")
+    r9 = B.load_rule(B.RULE_FILE_V9)
+    for k in r9:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r9[k], k
 
 
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
