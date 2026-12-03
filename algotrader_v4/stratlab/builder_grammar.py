@@ -74,9 +74,10 @@ GRAMMAR_V7 = "bg7"
 GRAMMAR_V8 = "bg8"
 GRAMMAR_V9 = "bg9"
 GRAMMAR_V10 = "bg10"
+GRAMMAR_V11 = "bg11"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
-            GRAMMAR_V9, GRAMMAR_V10)
-GRAMMAR_VERSION = GRAMMAR_V10             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11)
+GRAMMAR_VERSION = GRAMMAR_V11             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -378,6 +379,12 @@ BLOCKS_BG10_MIN = [
 BLOCK = {b.name: b for b in BLOCKS + BLOCKS_BG6 + BLOCKS_BG7 + BLOCKS_BG7_IDX + BLOCKS_BG7_MIN + BLOCKS_BG8
          + BLOCKS_BG9 + BLOCKS_BG9_IDX + BLOCKS_BG10 + BLOCKS_BG10_MIN}
 BG10_BLOCKS = frozenset(b.name for b in BLOCKS_BG10 + BLOCKS_BG10_MIN)
+# builder/v11 (bg11): the futures agent's BUY side. Until bg10 the futures agent took only the sell / against / day
+# side of the daily stock blocks; every long-only daily stock block (bg1 .. bg10; scheduled-event blocks excluded:
+# a stock future carries no dividend and the event exits are CNC-specific) is added as a stock-FUTURES long.
+BG11_FUT_LONG = frozenset(b.name for b in BLOCKS + BLOCKS_BG6 + BLOCKS_BG7 + BLOCKS_BG9 + BLOCKS_BG10
+                          if b.grid == "daily" and b.side == "long"
+                          and b.name not in ("split_runup", "pre_results", "div_runup"))
 BG9_BLOCKS = frozenset(b.name for b in BLOCKS_BG9 + BLOCKS_BG9_IDX)
 BG8_BLOCKS = frozenset(b.name for b in BLOCKS_BG8)
 BG6_BLOCKS = frozenset(b.name for b in BLOCKS_BG6)
@@ -446,6 +453,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG:
+            return GRAMMAR_V11                # a futures-agent LONG stock sentence exists only in bg11: always new
         if self.block in BG10_BLOCKS:
             return GRAMMAR_V10                # a bg10 block exists only in bg10: always a new candidate
         if self.block in BG9_BLOCKS:
@@ -483,7 +492,8 @@ class Candidate:
     def v1_key(self) -> str | None:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
-        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS:
+        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS or (
+                self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
             return None                      # a re-sized bg3 / a bg4 trailing sentence is new: no twin in bg1 / bg2
         if not self.universe:
             return self.key
@@ -634,6 +644,8 @@ def grammar(agent: str, version: str | None = None) -> list:
         return _grammar_bg9(agent)
     if version == GRAMMAR_V10:
         return _grammar_bg10(agent)
+    if version == GRAMMAR_V11:
+        return _grammar_bg11(agent)
     if version not in (GRAMMAR_V2, GRAMMAR_V3):
         raise KeyError(version)
     out = []
@@ -749,6 +761,25 @@ def _grammar_bg9(agent: str) -> list:
     for row in rows:
         for u in universes_for(agent, row[2], row[0]):
             extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+def _grammar_bg11(agent: str) -> list:
+    """bg10 byte for byte, then (futures agent only) every BG11_FUT_LONG block as a stock-futures LONG: next open,
+    every futures exit, TOP500 / NIFTY100 / NIFTY200 (F&O names only, as every futures stock sentence), size c10, in
+    the blocks' grammar order (bg1, bg6, bg7, bg9, bg10)."""
+    base = grammar(agent, GRAMMAR_V10)
+    if agent != "futures":
+        return base
+    extra = []
+    for b in BLOCKS + BLOCKS_BG6 + BLOCKS_BG7 + BLOCKS_BG9 + BLOCKS_BG10:
+        if b.name not in BG11_FUT_LONG:
+            continue
+        for p in b.combos():
+            for ex in _exits(agent):
+                row = ("STOCKS", "fut", b.name, p, "next_open", ex, "")
+                for u in universes_for(agent, b.name, "STOCKS"):
+                    extra.append(row + (u, size_regime(agent, b.name, p, "STOCKS")))
     return base + extra
 
 

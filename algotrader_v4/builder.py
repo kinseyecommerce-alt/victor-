@@ -95,6 +95,9 @@ RULE_SHA256_V9 = "b91c8e0591d60409c58e438c86f04289139c8570b71a4ed0875a268899eca4
 # builder/v10 (1 Dec 2026): bg9 + relative opening strength (minute) and overnight / MAX daily blocks
 RULE_FILE_V10 = HERE / "builder_rule_v10.json"
 RULE_SHA256_V10 = "fec24b592875afd5343f2e75a80b8a70c3134a3701cde770337967c07dc35968"
+# builder/v11 (3 Dec 2026): bg10 + the futures agent's buy side (stock-futures longs of every long-only daily block)
+RULE_FILE_V11 = HERE / "builder_rule_v11.json"
+RULE_SHA256_V11 = "83d3d55abcef4d559910e26937cf375a05b75b24ac3b18fa55f10ba24465c64d"
 # the pinned versions in order: a registry may only move forward along this chain (record "rule_upgrade")
 RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RULE_SHA256_V2),
          ("builder/v3", RULE_FILE_V3, RULE_SHA256_V3), ("builder/v4", RULE_FILE_V4, RULE_SHA256_V4),
@@ -102,7 +105,8 @@ RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RU
          ("builder/v7", RULE_FILE_V7, RULE_SHA256_V7),
          ("builder/v8", RULE_FILE_V8, RULE_SHA256_V8),
          ("builder/v9", RULE_FILE_V9, RULE_SHA256_V9),
-         ("builder/v10", RULE_FILE_V10, RULE_SHA256_V10))
+         ("builder/v10", RULE_FILE_V10, RULE_SHA256_V10),
+         ("builder/v11", RULE_FILE_V11, RULE_SHA256_V11))
 CURRENT_RULE_FILE, CURRENT_RULE_SHA256 = RULES[-1][1], RULES[-1][2]
 DEFAULT_MAX_MB = 400.0
 MAX_ATTEMPTS = 3            # failed evaluation runs of one batch before it is recorded `failed` (bookkeeping, not a gate)

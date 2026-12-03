@@ -1783,7 +1783,8 @@ def test_fresh_registry_under_v3_first_batch_0007_and_n_5434():
     assert rows["0001"]["size"]["per_trade_rs"]["equity_mis"] == 100000
     d = B.api_batch("0007", b.root)
     assert d["size"]["regime"] == "c10" and B.api_batch("0003", b.root)["size"]["regime"] == ""
-    assert {c["size"] for c in d["candidates"]} == {"", "c10"}
+    sizes = {c["size"] for c in d["candidates"]}
+    assert "c10" in sizes and sizes <= {"", "c10"}, sizes        # "" (CNC longs / index futures) only when drawn
     assert all(c["size"] == "c10" for c in d["candidates"] if c["id"].split("_")[1] in ("int", "sca"))
 
 
@@ -2998,7 +2999,7 @@ def test_bg10_is_bg9_plus_return_anatomy():
     assert all(json.loads(c.key)[0] == "bg10" and c.v1_key is None for c in c10)
     assert {c.block for c in c10 if c.agent == "futures"} == {"max_lottery"}
     assert {c.entry for c in c10 if c.block == "rel_open30"} == {"o0945"}
-    for v in G.VERSIONS[:-1]:
+    for v in G.VERSIONS[:G.VERSIONS.index("bg10")]:
         assert not any(r[2] in G.BG10_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
 
 
@@ -3013,6 +3014,37 @@ def test_rule_v10_pinned_and_v9_unchanged():
         if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
                 not k.startswith("candidate_note"):
             assert r.get(k) == r9[k], k
+
+
+def test_bg11_is_bg10_plus_futures_buy_side():
+    from agents import builder_promoted as BP
+    for a in G.AGENTS:
+        g10, g11 = G.grammar(a, "bg10"), G.grammar(a, "bg11")
+        assert g11[:len(g10)] == g10, a
+        assert len(g11) - len(g10) == (1290 if a == "futures" else 0), (a, len(g11) - len(g10))
+    assert 4 * sum(G.grammar_sizes("bg11").values()) == 66956 == 61796 + 5160
+    c11 = [c for m in G.MARKET_TYPES for c in G.cell_grammar("futures", m, "bg11") if c.version == "bg11"]
+    assert len(c11) == 5160 and all(json.loads(c.key)[0] == "bg11" and c.v1_key is None for c in c11)
+    assert all(c.product == "fut" and c.size == "c10" and c.instrument == "STOCKS" for c in c11)
+    assert all(G.BLOCK[c.block].side == "long" for c in c11), "the buy side only"
+    assert not {"split_runup", "pre_results", "div_runup"} & {c.block for c in c11}
+    assert {BE.cost_kind(c, 1) for c in c11} == {"future"}, "booked at stock-futures costs"
+    assert all(BP.supported(c) == (True, "") for c in c11[:200]), "futures daily stock rules trade live"
+    for v in G.VERSIONS[:-1]:       # before bg11 no futures sentence used a long-only daily stock block
+        assert not any(r[0] == "STOCKS" and r[2] in G.BG11_FUT_LONG for r in G.grammar("futures", v)), v
+
+
+def test_rule_v11_pinned_and_v10_unchanged():
+    r = B.load_rule(B.RULE_FILE_V11)
+    assert r["_sha256"] == B.RULE_SHA256_V11 == hashlib.sha256((HERE / "builder_rule_v11.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v11" and r["supersedes"]["sha256"] == B.RULE_SHA256_V10
+    assert r["grammar"]["version"] == "bg11" and r["grammar"]["sha256"] == G.grammar_sha256("bg11")
+    assert r["grammar"]["sizes"] == G.grammar_sizes("bg11")
+    r10 = B.load_rule(B.RULE_FILE_V10)
+    for k in r10:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r10[k], k
 
 
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
