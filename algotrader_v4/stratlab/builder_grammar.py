@@ -75,9 +75,10 @@ GRAMMAR_V8 = "bg8"
 GRAMMAR_V9 = "bg9"
 GRAMMAR_V10 = "bg10"
 GRAMMAR_V11 = "bg11"
+GRAMMAR_V12 = "bg12"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
-            GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11)
-GRAMMAR_VERSION = GRAMMAR_V11             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12)
+GRAMMAR_VERSION = GRAMMAR_V12             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -379,6 +380,31 @@ BLOCKS_BG10_MIN = [
 BLOCK = {b.name: b for b in BLOCKS + BLOCKS_BG6 + BLOCKS_BG7 + BLOCKS_BG7_IDX + BLOCKS_BG7_MIN + BLOCKS_BG8
          + BLOCKS_BG9 + BLOCKS_BG9_IDX + BLOCKS_BG10 + BLOCKS_BG10_MIN}
 BG10_BLOCKS = frozenset(b.name for b in BLOCKS_BG10 + BLOCKS_BG10_MIN)
+S_TA = ("Classic chart indicators widely used by Indian retail and algo traders (EMA crossovers, MACD, Supertrend, "
+        "Bollinger bands): trend followers say a cross / flip starts a move that continues; Bollinger reversion says a "
+        "band breach inside the long-term trend over-shoots. Included because they are popular, judged by the same "
+        "gates as every other sentence: no published result is relied on.")
+# builder/v12 (bg12): the classic indicators, both sides (swing, futures both sides, intraday the next morning).
+BLOCKS_BG12 = [
+    _b("ema_cross_up", "daily", "be:r_ema_cross", {"pair": ("10_30", "20_50"), "mode": ("up",)}, "", "long", S_TA,
+       "EMA({pair}) fast crosses above slow today"),
+    _b("ema_cross_down", "daily", "be:r_ema_cross", {"pair": ("10_30", "20_50"), "mode": ("down",)}, "", "short", S_TA,
+       "EMA({pair}) fast crosses below slow today"),
+    _b("macd_up", "daily", "be:r_macd_cross", {"zero": ("any", "trend"), "mode": ("up",)}, "", "long", S_TA,
+       "MACD(12, 26) crosses above its 9-day signal today ({zero}: trend = MACD above zero)"),
+    _b("macd_down", "daily", "be:r_macd_cross", {"zero": ("any", "trend"), "mode": ("down",)}, "", "short", S_TA,
+       "MACD(12, 26) crosses below its 9-day signal today ({zero}: trend = MACD below zero)"),
+    _b("supertrend_up", "daily", "be:r_supertrend", {"m": (2.0, 3.0), "mode": ("up",)}, "", "long", S_TA,
+       "Supertrend(10, {m}) flips up today"),
+    _b("supertrend_down", "daily", "be:r_supertrend", {"m": (2.0, 3.0), "mode": ("down",)}, "", "short", S_TA,
+       "Supertrend(10, {m}) flips down today"),
+    _b("boll_lower", "daily", "be:r_bollinger", {"k": (2.0, 2.5), "mode": ("lower",)}, "", "long", S_TA,
+       "the close is below the lower Bollinger band (20, {k}) while above the 200-day average"),
+    _b("boll_upper", "daily", "be:r_bollinger", {"k": (2.0, 2.5), "mode": ("upper",)}, "", "short", S_TA,
+       "the close is above the upper Bollinger band (20, {k}) while below the 200-day average"),
+]
+BG12_BLOCKS = frozenset(b.name for b in BLOCKS_BG12)
+BLOCK.update({b.name: b for b in BLOCKS_BG12})
 # builder/v11 (bg11): the futures agent's BUY side. Until bg10 the futures agent took only the sell / against / day
 # side of the daily stock blocks; every long-only daily stock block (bg1 .. bg10; scheduled-event blocks excluded:
 # a stock future carries no dividend and the event exits are CNC-specific) is added as a stock-FUTURES long.
@@ -453,6 +479,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.block in BG12_BLOCKS:
+            return GRAMMAR_V12                # a bg12 block exists only in bg12: always a new candidate
         if self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG:
             return GRAMMAR_V11                # a futures-agent LONG stock sentence exists only in bg11: always new
         if self.block in BG10_BLOCKS:
@@ -492,7 +520,7 @@ class Candidate:
     def v1_key(self) -> str | None:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
-        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS or (
+        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS or (
                 self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
             return None                      # a re-sized bg3 / a bg4 trailing sentence is new: no twin in bg1 / bg2
         if not self.universe:
@@ -646,6 +674,8 @@ def grammar(agent: str, version: str | None = None) -> list:
         return _grammar_bg10(agent)
     if version == GRAMMAR_V11:
         return _grammar_bg11(agent)
+    if version == GRAMMAR_V12:
+        return _grammar_bg12(agent)
     if version not in (GRAMMAR_V2, GRAMMAR_V3):
         raise KeyError(version)
     out = []
@@ -757,6 +787,37 @@ def _grammar_bg9(agent: str) -> list:
                                 if ex[0] == "opt_signal":
                                     ex = ("opt_signal", "vix_pct50")
                                 rows.append((inst, "opt", b.name, p, "close", ex, f"{st}:{exp}"))
+    extra = []
+    for row in rows:
+        for u in universes_for(agent, row[2], row[0]):
+            extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+def _grammar_bg12(agent: str) -> list:
+    """bg11 byte for byte, then the BLOCKS_BG12 sentences:
+      swing      every block under bg1's daily rules (longs CNC, shorts stock futures; every exit)
+      futures    the sell-side blocks under bg1's rules, then the buy-side blocks as stock-futures longs (as bg11)
+      intraday   every block traded the next morning (entries 09:15 / 09:20, bg7's previous-evening rule)"""
+    base = grammar(agent, GRAMMAR_V11)
+    rows = []
+    if agent in ("swing", "futures"):
+        rows += _grammar_bg1(agent, BLOCKS_BG12)
+    if agent == "futures":
+        for b in BLOCKS_BG12:
+            if b.side != "long":
+                continue
+            for p in b.combos():
+                for ex in _exits(agent):
+                    rows.append(("STOCKS", "fut", b.name, p, "next_open", ex, ""))
+    if agent == "intraday":
+        for b in BLOCKS_BG12:
+            for p in b.combos():
+                for en in ("o0915", "o0920"):
+                    for ex in _exits(agent):
+                        if ex[0] == "time" and ENTRY_MIN[ex[1]] <= ENTRY_MIN[en] + 30:
+                            continue
+                        rows.append(("STOCKS", "mis", b.name, p, en, ex, ""))
     extra = []
     for row in rows:
         for u in universes_for(agent, row[2], row[0]):

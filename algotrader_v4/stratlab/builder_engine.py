@@ -670,6 +670,112 @@ def r_max_lottery(ctx, x: float):
     return F._out(ok, -1, _fin(mx))
 
 
+# ── bg12: classic chart indicators (EMA cross, MACD, Supertrend, Bollinger), daily stock grid, both sides ─────────
+def _ema(x, span: int) -> np.ndarray:
+    """EMA per symbol (rows) over sessions, adjust=False, NaN until `span` values (pandas ewm)."""
+    import pandas as pd
+    return pd.DataFrame(np.asarray(x, float).T).ewm(span=span, adjust=False, min_periods=span,
+                                                     ignore_na=True).mean().to_numpy().T
+
+
+def r_ema_cross(ctx, pair: str, mode: str):
+    """EMA(fast) crosses EMA(slow) today (up: from below -> long; down: from above -> short); pair "10_30" / "20_50"."""
+    P = ctx.daily
+    f, sl = (int(v) for v in pair.split("_"))
+    ef, es = _ema(P.c, f), _ema(P.c, sl)
+    d = ef - es
+    d1 = F.lag(d, 1)
+    ok = ca_clean(P, sl + 1) & np.isfinite(d) & np.isfinite(d1)
+    rank = _fin(np.abs(d) / P.c)
+    if mode == "up":
+        return F._out(ok & (d > 0) & (d1 <= 0), 1, rank)
+    return F._out(ok & (d < 0) & (d1 >= 0), -1, rank)
+
+
+def r_macd_cross(ctx, zero: str, mode: str):
+    """MACD(12, 26) crosses its 9-session signal line today (up -> long / down -> short); zero "trend" = only while
+    MACD is on the trade's side of zero, "any" = anywhere."""
+    P = ctx.daily
+    m = _ema(P.c, 12) - _ema(P.c, 26)
+    sig = _ema(m, 9)
+    h, h1 = m - sig, F.lag(m - sig, 1)
+    ok = ca_clean(P, 40) & np.isfinite(h) & np.isfinite(h1)
+    rank = _fin(np.abs(h) / P.c)
+    if mode == "up":
+        ok &= (h > 0) & (h1 <= 0)
+        if zero == "trend":
+            ok &= m > 0
+        return F._out(ok, 1, rank)
+    ok &= (h < 0) & (h1 >= 0)
+    if zero == "trend":
+        ok &= m < 0
+    return F._out(ok, -1, rank)
+
+
+def supertrend_dir(ctx, m: float, n: int = 10) -> np.ndarray:
+    """[symbols x sessions] Supertrend(n, m) direction: +1 up, -1 down, 0 not yet defined (Wilder ATR(n) of the daily
+    bars; the classic final-band recursion, sessions in order; a NaN bar keeps the previous state)."""
+    key = f"d:st:{m}:{n}"
+    if key in ctx._c:
+        return ctx._c[key]
+    import pandas as pd
+    P = ctx.daily
+    h, l, c = (np.asarray(x, float) for x in (P.h, P.l, P.c))
+    pc = F.lag(c, 1)
+    tr = np.nanmax(np.stack([h - l, np.abs(h - pc), np.abs(l - pc)]), axis=0)
+    tr = np.where(np.isfinite(h) & np.isfinite(l), tr, np.nan)
+    atr = pd.DataFrame(tr.T).ewm(alpha=1.0 / n, adjust=False, min_periods=n, ignore_na=True).mean().to_numpy().T
+    hl2 = (h + l) / 2.0
+    ub, lb = hl2 + m * atr, hl2 - m * atr
+    S, T = c.shape
+    fub = np.full(S, np.nan)
+    flb = np.full(S, np.nan)
+    dr = np.zeros(S, np.int8)
+    out = np.zeros((S, T), np.int8)
+    prev_c = np.full(S, np.nan)
+    for t in range(T):
+        u, lo, ct = ub[:, t], lb[:, t], c[:, t]
+        good = np.isfinite(u) & np.isfinite(lo) & np.isfinite(ct)
+        fu_prev, fl_prev = fub.copy(), flb.copy()
+        new_u = np.where(np.isnan(fu_prev) | (u < fu_prev) | (prev_c > fu_prev), u, fu_prev)
+        new_l = np.where(np.isnan(fl_prev) | (lo > fl_prev) | (prev_c < fl_prev), lo, fl_prev)
+        up = good & np.isfinite(fu_prev) & (ct > fu_prev)
+        dn = good & np.isfinite(fl_prev) & (ct < fl_prev)
+        dr = np.where(up, 1, np.where(dn, -1, dr)).astype(np.int8)
+        fub = np.where(good, new_u, fub)
+        flb = np.where(good, new_l, flb)
+        prev_c = np.where(good, ct, prev_c)
+        out[:, t] = np.where(good, dr, 0)
+    ctx._c[key] = out
+    return out
+
+
+def r_supertrend(ctx, m: float, mode: str):
+    """Supertrend(10, m) flips today (up: from down -> long; down: from up -> short)."""
+    P = ctx.daily
+    d = supertrend_dir(ctx, m).astype(np.int16)
+    d1 = F.lag(d.astype(float), 1)
+    ok = ca_clean(P, 30)
+    rank = np.ones(P.shape)
+    if mode == "up":
+        return F._out(ok & (d == 1) & (d1 == -1), 1, rank)
+    return F._out(ok & (d == -1) & (d1 == 1), -1, rank)
+
+
+def r_bollinger(ctx, k: float, mode: str):
+    """Bollinger(20, k) reversion inside the long-term trend: close below the lower band while above the 200-session
+    mean (lower: long) / above the upper band while below it (upper: short)."""
+    P = ctx.daily
+    mid = _roll(P.c, 20, "mean", 20)
+    sd = _roll(P.c, 20, "std", 20)
+    sma = _roll(P.c, 200, "mean", 180)
+    ok = ca_clean(P, 201) & np.isfinite(mid) & np.isfinite(sd) & np.isfinite(sma) & (sd > 0)
+    z = (P.c - mid) / np.where(sd > 0, sd, np.nan)
+    if mode == "lower":
+        return F._out(ok & (P.c < mid - k * sd) & (P.c > sma), 1, _fin(-z))
+    return F._out(ok & (P.c > mid + k * sd) & (P.c < sma), -1, _fin(z))
+
+
 EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
@@ -680,7 +786,9 @@ EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_
          "r_idx_gap_hold": r_idx_gap_hold, "r_vix_drop": r_vix_drop, "r_halfhour_mom": r_halfhour_mom,
          "r_pre_results": r_pre_results, "r_div_runup": r_div_runup,
          "r_pair_rev": r_pair_rev, "r_vrp_rich": r_vrp_rich,
-         "r_rel_open30": r_rel_open30, "r_overnight_mom": r_overnight_mom, "r_max_lottery": r_max_lottery}
+         "r_rel_open30": r_rel_open30, "r_overnight_mom": r_overnight_mom, "r_max_lottery": r_max_lottery,
+         "r_ema_cross": r_ema_cross, "r_macd_cross": r_macd_cross, "r_supertrend": r_supertrend,
+         "r_bollinger": r_bollinger}
 
 
 def block_fn(name: str):
