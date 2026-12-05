@@ -3088,7 +3088,7 @@ def test_bg12_is_bg11_plus_classic_indicators():
     fut = [c for c in c12 if c.agent == "futures"]
     assert {G.BLOCK[c.block].side for c in fut} == {"long", "short"}, "the futures agent trades both sides"
     assert all(BP.supported(c) == (True, "") for c in c12 if c.agent in ("swing", "futures"))
-    for v in G.VERSIONS[:-1]:
+    for v in G.VERSIONS[:G.VERSIONS.index("bg12")]:
         assert not any(r[2] in G.BG12_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
 
 
@@ -3102,6 +3102,34 @@ def test_rule_v12_pinned_and_v11_unchanged():
         if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
                 not k.startswith("candidate_note"):
             assert r.get(k) == r11[k], k
+
+
+def test_bg13_is_bg12_plus_intraday_events():
+    for a in G.AGENTS:
+        g12, g13 = G.grammar(a, "bg12"), G.grammar(a, "bg13")
+        assert g13[:len(g12)] == g12, a
+        assert len(g13) - len(g12) == (192 if a == "intraday" else 0), (a, len(g13) - len(g12))
+    assert 4 * sum(G.grammar_sizes("bg13").values()) == 76556 == 75788 + 768
+    c13 = [c for m in G.MARKET_TYPES for c in G.cell_grammar("intraday", m, "bg13") if c.version == "bg13"]
+    assert len(c13) == 768 and {c.block for c in c13} == {"pre_results", "div_runup"}
+    assert all(json.loads(c.key)[0] == "bg13" and c.v1_key is None and c.product == "mis" and c.size == "c10"
+               for c in c13)
+    assert all(c.version == "bg8" for m in G.MARKET_TYPES for c in G.cell_grammar("swing", m, "bg13")
+               if c.block in G.BG8_BLOCKS), "the swing event sentences keep their bg8 keys"
+    for v in G.VERSIONS[:-1]:
+        assert not any(r[2] in G.BG8_BLOCKS for r in G.grammar("intraday", v)), v
+
+
+def test_rule_v13_pinned_and_v12_unchanged():
+    r = B.load_rule(B.RULE_FILE_V13)
+    assert r["_sha256"] == B.RULE_SHA256_V13 == hashlib.sha256((HERE / "builder_rule_v13.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v13" and r["supersedes"]["sha256"] == B.RULE_SHA256_V12
+    assert r["grammar"]["version"] == "bg13" and r["grammar"]["sha256"] == G.grammar_sha256("bg13")
+    r12 = B.load_rule(B.RULE_FILE_V12)
+    for k in r12:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r12[k], k
 
 
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]

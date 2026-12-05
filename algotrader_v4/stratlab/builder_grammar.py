@@ -76,9 +76,10 @@ GRAMMAR_V9 = "bg9"
 GRAMMAR_V10 = "bg10"
 GRAMMAR_V11 = "bg11"
 GRAMMAR_V12 = "bg12"
+GRAMMAR_V13 = "bg13"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
-            GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12)
-GRAMMAR_VERSION = GRAMMAR_V12             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13)
+GRAMMAR_VERSION = GRAMMAR_V13             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -479,6 +480,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.block in BG8_BLOCKS and self.agent == "intraday":
+            return GRAMMAR_V13                # an intraday event sentence exists only in bg13: always a new candidate
         if self.block in BG12_BLOCKS:
             return GRAMMAR_V12                # a bg12 block exists only in bg12: always a new candidate
         if self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG:
@@ -676,6 +679,8 @@ def grammar(agent: str, version: str | None = None) -> list:
         return _grammar_bg11(agent)
     if version == GRAMMAR_V12:
         return _grammar_bg12(agent)
+    if version == GRAMMAR_V13:
+        return _grammar_bg13(agent)
     if version not in (GRAMMAR_V2, GRAMMAR_V3):
         raise KeyError(version)
     out = []
@@ -787,6 +792,28 @@ def _grammar_bg9(agent: str) -> list:
                                 if ex[0] == "opt_signal":
                                     ex = ("opt_signal", "vix_pct50")
                                 rows.append((inst, "opt", b.name, p, "close", ex, f"{st}:{exp}"))
+    extra = []
+    for row in rows:
+        for u in universes_for(agent, row[2], row[0]):
+            extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+def _grammar_bg13(agent: str) -> list:
+    """bg12 byte for byte, then (intraday only) the BLOCKS_BG8 scheduled-event blocks (pre_results, div_runup) traded
+    INTRADAY the morning after the signal (entries 09:15 / 09:20, every intraday exit, NIFTY100 / NIFTY200, c10):
+    the event run-up captured one session at a time, closed the same day (bg7's previous-evening rule)."""
+    base = grammar(agent, GRAMMAR_V12)
+    if agent != "intraday":
+        return base
+    rows = []
+    for b in BLOCKS_BG8:
+        for p in b.combos():
+            for en in ("o0915", "o0920"):
+                for ex in _exits(agent):
+                    if ex[0] == "time" and ENTRY_MIN[ex[1]] <= ENTRY_MIN[en] + 30:
+                        continue
+                    rows.append(("STOCKS", "mis", b.name, p, en, ex, ""))
     extra = []
     for row in rows:
         for u in universes_for(agent, row[2], row[0]):
