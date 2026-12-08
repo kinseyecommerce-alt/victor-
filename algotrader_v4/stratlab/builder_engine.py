@@ -776,6 +776,59 @@ def r_bollinger(ctx, k: float, mode: str):
     return F._out(ok & (P.c > mid + k * sd) & (P.c < sma), -1, _fin(z))
 
 
+# ── bg14: index-futures trend rules on NIFTY 50's daily close (EMA cross, MACD, time-series momentum) ───────────
+def r_idx_ema_cross(ctx, pair: str, mode: str):
+    """NIFTY 50: EMA(fast) crosses EMA(slow) today (up -> long index futures / down -> short)."""
+    _o, c = _nifty(ctx)
+    f, sl = (int(v) for v in pair.split("_"))
+    c2 = c[None, :]
+    d = _ema(c2, f) - _ema(c2, sl)
+    d1 = F.lag(d, 1)
+    ok = np.isfinite(d) & np.isfinite(d1)
+    rank = _fin(np.abs(d) / c2)
+    if mode == "up":
+        return F._out(ok & (d > 0) & (d1 <= 0), 1, rank)
+    return F._out(ok & (d < 0) & (d1 >= 0), -1, rank)
+
+
+def r_idx_macd(ctx, zero: str, mode: str):
+    """NIFTY 50: MACD(12, 26) crosses its 9-session signal today (up -> long / down -> short); zero "trend" = only
+    while MACD is on the trade's side of zero."""
+    _o, c = _nifty(ctx)
+    c2 = c[None, :]
+    m = _ema(c2, 12) - _ema(c2, 26)
+    h = m - _ema(m, 9)
+    h1 = F.lag(h, 1)
+    ok = np.isfinite(h) & np.isfinite(h1)
+    rank = _fin(np.abs(h) / c2)
+    if mode == "up":
+        ok &= (h > 0) & (h1 <= 0)
+        if zero == "trend":
+            ok &= m > 0
+        return F._out(ok, 1, rank)
+    ok &= (h < 0) & (h1 >= 0)
+    if zero == "trend":
+        ok &= m < 0
+    return F._out(ok, -1, rank)
+
+
+def r_idx_tsmom(ctx, L: int, mode: str, vol: str):
+    """Time-series momentum (Moskowitz-Ooi-Pedersen 2012) on NIFTY 50: the L-session return turns positive today
+    (up -> long) / negative (down -> short); vol "calm" = only while India VIX is below the 80th percentile of its
+    previous 252 sessions."""
+    _o, c = _nifty(ctx)
+    c2 = c[None, :]
+    r = c2 / F.lag(c2, int(L)) - 1.0
+    r1 = F.lag(r, 1)
+    ok = np.isfinite(r) & np.isfinite(r1)
+    if vol == "calm":
+        vp = np.asarray(ctx.d("vix_pct"), float)[None, :]
+        ok &= np.isfinite(vp) & (vp < 0.8)
+    if mode == "up":
+        return F._out(ok & (r > 0) & (r1 <= 0), 1, _fin(np.abs(r)))
+    return F._out(ok & (r < 0) & (r1 >= 0), -1, _fin(np.abs(r)))
+
+
 EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
@@ -788,7 +841,8 @@ EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_
          "r_pair_rev": r_pair_rev, "r_vrp_rich": r_vrp_rich,
          "r_rel_open30": r_rel_open30, "r_overnight_mom": r_overnight_mom, "r_max_lottery": r_max_lottery,
          "r_ema_cross": r_ema_cross, "r_macd_cross": r_macd_cross, "r_supertrend": r_supertrend,
-         "r_bollinger": r_bollinger}
+         "r_bollinger": r_bollinger, "r_idx_ema_cross": r_idx_ema_cross, "r_idx_macd": r_idx_macd,
+         "r_idx_tsmom": r_idx_tsmom}
 
 
 def block_fn(name: str):
