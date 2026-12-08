@@ -664,6 +664,21 @@ def test_builder_promoted_agent_trades_the_registry_rules_with_their_own_exits()
         out = asyncio.run(a.enter(day))
         assert out["entered"] == ["bldA:AAA"] and out["skipped"] == {"bldA:BBB": "sebi: kill switch active"}, out
         assert seen == [("bld_promoted", "AAA")]
+    # an operator-paused promoted strategy (VALIDATED_BUILDER_PROMOTED_PAUSED) opens nothing; the others still do
+    assert type(settings)().validated_builder_promoted_paused == "" and BP.paused_ids() == set(), "nothing paused"
+    rules2 = [dict(r) for r in rules] + [dict(rules[0], id="bldD", universe_names=["AAA", "BBB"])]
+    with isolated_book(), kite_paper(), patch.object(settings, "validated_builder_promoted_enabled", True), \
+            patch.object(settings, "validated_builder_promoted_paused", " bldA , bldX"), \
+            patch.object(BP, "promoted_rules", lambda: [dict(r) for r in rules2]), \
+            patch.object(BP, "market_labels", lambda d: {20261125: "HIGH_VOL"}), \
+            patch.object(BP, "prev_closes", lambda names, d: {k: v for k, v in pcs.items() if k in names}), \
+            patch.object(BP.VD, "quotes", lambda ins: quotes), \
+            patch.object(BP.VD, "price_adjusting_actions", lambda s, d: []):
+        a.state.running = True
+        assert BP.paused_ids() == {"bldA", "bldX"}
+        out = asyncio.run(a.enter(day))
+        assert out["entered"] == ["bldD:BBB", "bldD:AAA"], out
+        assert {r["id"]: r["paused"] for r in a.get_status()["rules"]}["bldA"] is True
 
 def test_builder_promoted_shares_a_binding_cap_in_turns():
     import agents.builder_promoted as BP

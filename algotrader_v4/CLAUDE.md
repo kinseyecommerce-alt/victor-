@@ -188,7 +188,9 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   name, `MAX_PER_DAY`, no special session; entry at the 09:15 auction print (09:15:05, inside `_validated_open`); exit
   = `builder_engine.walk_session` on the day's Kite minute bars after the rule's deadline (jobs `validated_bld_exit`
   09:16-09:59 and 15:16-15:25); size = the candidate's size regime (`trade_qty`). Live-only guards: corporate action
-  on the day; `VALIDATED_BUILDER_PROMOTED_MAX_GROSS` (Rs 50 lakh) over all strategies. Open positions are listed in
+  on the day; `VALIDATED_BUILDER_PROMOTED_MAX_GROSS` (Rs 50 lakh) over all strategies; `VALIDATED_BUILDER_PROMOTED_PAUSED`
+  (comma-separated promoted ids, default empty): an operator-paused strategy opens no new position (its open positions
+  still exit by its rule; the status lists it `paused: true`); `VALIDATED_BUILDER_PROMOTED_NOTIONAL_SCALE` sizes trades. Open positions are listed in
   `overnight_holdings()` so the 15:15 square-off leaves them to their own exit. `VALIDATED_BUILDER_PROMOTED_ENABLED`
   default false. Parity: `parity_builder_promoted.py` (own process; `t_bp_lab_parity`): 20,320 engine entries of the
   eight server promotions of 23-25 Nov matched (prices / ids replayed from the seeds). Not executable as tested
