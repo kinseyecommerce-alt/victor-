@@ -77,9 +77,10 @@ GRAMMAR_V10 = "bg10"
 GRAMMAR_V11 = "bg11"
 GRAMMAR_V12 = "bg12"
 GRAMMAR_V13 = "bg13"
+GRAMMAR_V14 = "bg14"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
-            GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13)
-GRAMMAR_VERSION = GRAMMAR_V13             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14)
+GRAMMAR_VERSION = GRAMMAR_V14             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -406,6 +407,27 @@ BLOCKS_BG12 = [
 ]
 BG12_BLOCKS = frozenset(b.name for b in BLOCKS_BG12)
 BLOCK.update({b.name: b for b in BLOCKS_BG12})
+S_IDXTREND = ("Index trend rules: an EMA cross or MACD turn on NIFTY starts a move that continues; time-series momentum "
+              "(Moskowitz, Ooi and Pedersen 2012): an index whose 3 / 6 / 12-month return turns up keeps rising for "
+              "weeks, and one that turns down keeps falling.")
+# builder/v14 (bg14): index-futures trend rules for the futures agent (NIFTY / BANKNIFTY on NIFTY 50's daily close)
+BLOCKS_BG14 = [
+    _b("idx_ema_up", "idx_daily", "be:r_idx_ema_cross", {"pair": ("10_30", "20_50"), "mode": ("up",)}, "", "long",
+       S_IDXTREND, "NIFTY 50's EMA({pair}) fast crosses above slow today"),
+    _b("idx_ema_down", "idx_daily", "be:r_idx_ema_cross", {"pair": ("10_30", "20_50"), "mode": ("down",)}, "",
+       "short", S_IDXTREND, "NIFTY 50's EMA({pair}) fast crosses below slow today"),
+    _b("idx_macd_up", "idx_daily", "be:r_idx_macd", {"zero": ("any", "trend"), "mode": ("up",)}, "", "long",
+       S_IDXTREND, "NIFTY 50's MACD(12, 26) crosses above its 9-day signal today ({zero})"),
+    _b("idx_macd_down", "idx_daily", "be:r_idx_macd", {"zero": ("any", "trend"), "mode": ("down",)}, "", "short",
+       S_IDXTREND, "NIFTY 50's MACD(12, 26) crosses below its 9-day signal today ({zero})"),
+    _b("idx_tsmom_up", "idx_daily", "be:r_idx_tsmom", {"L": (63, 126, 252), "mode": ("up",), "vol": ("any", "calm")},
+       "", "long", S_IDXTREND, "NIFTY 50's {L}-session return turns positive today ({vol}: calm = VIX below its 80th pct)"),
+    _b("idx_tsmom_down", "idx_daily", "be:r_idx_tsmom", {"L": (63, 126, 252), "mode": ("down",), "vol": ("any", "calm")},
+       "", "short", S_IDXTREND, "NIFTY 50's {L}-session return turns negative today ({vol}: calm = VIX below its 80th pct)"),
+]
+BG14_BLOCKS = frozenset(b.name for b in BLOCKS_BG14)
+BLOCK.update({b.name: b for b in BLOCKS_BG14})
+TSMOM_EXITS = [("hold", 20), ("hold", 40), ("hold", 60), ("signal_d", "sma10", 60)]
 # builder/v11 (bg11): the futures agent's BUY side. Until bg10 the futures agent took only the sell / against / day
 # side of the daily stock blocks; every long-only daily stock block (bg1 .. bg10; scheduled-event blocks excluded:
 # a stock future carries no dividend and the event exits are CNC-specific) is added as a stock-FUTURES long.
@@ -480,6 +502,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.block in BG14_BLOCKS:
+            return GRAMMAR_V14                # a bg14 block exists only in bg14: always a new candidate
         if self.block in BG8_BLOCKS and self.agent == "intraday":
             return GRAMMAR_V13                # an intraday event sentence exists only in bg13: always a new candidate
         if self.block in BG12_BLOCKS:
@@ -523,7 +547,7 @@ class Candidate:
     def v1_key(self) -> str | None:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
-        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS or (
+        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS or (
                 self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
             return None                      # a re-sized bg3 / a bg4 trailing sentence is new: no twin in bg1 / bg2
         if not self.universe:
@@ -681,6 +705,8 @@ def grammar(agent: str, version: str | None = None) -> list:
         return _grammar_bg12(agent)
     if version == GRAMMAR_V13:
         return _grammar_bg13(agent)
+    if version == GRAMMAR_V14:
+        return _grammar_bg14(agent)
     if version not in (GRAMMAR_V2, GRAMMAR_V3):
         raise KeyError(version)
     out = []
@@ -796,6 +822,26 @@ def _grammar_bg9(agent: str) -> list:
     for row in rows:
         for u in universes_for(agent, row[2], row[0]):
             extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+def _grammar_bg14(agent: str) -> list:
+    """bg13 byte for byte, then (futures agent only) the BLOCKS_BG14 index-futures trend sentences on NIFTY and
+    BANKNIFTY (NIFTY 50's signal, as every earlier index block), next open: EMA / MACD blocks with every futures exit,
+    the time-series-momentum blocks with the long holds TSMOM_EXITS (20 / 40 / 60 sessions, the sma10 signal within
+    60); universe INDEX, size: 1 real lot (index futures keep their builder/v1 size)."""
+    base = grammar(agent, GRAMMAR_V13)
+    if agent != "futures":
+        return base
+    extra = []
+    for b in BLOCKS_BG14:
+        exits = TSMOM_EXITS if b.name.startswith("idx_tsmom") else _exits(agent)
+        for inst in ("NIFTY", "BANKNIFTY"):
+            for p in b.combos():
+                for ex in exits:
+                    row = (inst, "fut", b.name, p, "next_open", ex, "")
+                    for u in universes_for(agent, b.name, inst):
+                        extra.append(row + (u, size_regime(agent, b.name, p, inst)))
     return base + extra
 
 

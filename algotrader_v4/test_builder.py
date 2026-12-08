@@ -3116,7 +3116,7 @@ def test_bg13_is_bg12_plus_intraday_events():
                for c in c13)
     assert all(c.version == "bg8" for m in G.MARKET_TYPES for c in G.cell_grammar("swing", m, "bg13")
                if c.block in G.BG8_BLOCKS), "the swing event sentences keep their bg8 keys"
-    for v in G.VERSIONS[:-1]:
+    for v in G.VERSIONS[:G.VERSIONS.index("bg13")]:
         assert not any(r[2] in G.BG8_BLOCKS for r in G.grammar("intraday", v)), v
 
 
@@ -3130,6 +3130,54 @@ def test_rule_v13_pinned_and_v12_unchanged():
         if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
                 not k.startswith("candidate_note"):
             assert r.get(k) == r12[k], k
+
+
+def test_bg14_index_trend_signals():
+    import numpy as np
+    T_ = 400
+    c = np.r_[np.linspace(100, 80, 200), np.linspace(80, 120, 200)]
+    P = _P6(np.full((1, T_), 100.0))
+    P.nifty = {"o": c.copy(), "c": c}
+    C = _C6(P)
+    C._c["d:vix_pct"] = np.where(np.arange(T_) < 300, 0.5, 0.9)
+    t, sd, _r, _h = BE.r_idx_tsmom(C, 63, "up", "any")
+    days = np.where(t[0])[0]
+    assert len(days) == 1 and 200 < days[0] < 263 and sd[0, days[0]] == 1, days
+    assert not BE.r_idx_tsmom(C, 63, "down", "any")[0][0, 100:].any(), "no down turn after the first one"
+    tc = BE.r_idx_tsmom(C, 63, "up", "calm")[0]
+    assert (tc[0] == t[0]).all() if days[0] < 300 else not tc[0].any()
+    te, se, _r, _h = BE.r_idx_ema_cross(C, "10_30", "up")
+    de = np.where(te[0])[0]
+    assert len(de) == 1 and 200 < de[0] < 230 and (se[te] == 1).all()
+    tm = BE.r_idx_macd(C, "any", "up")[0]
+    assert tm[0, 200:].any() and not tm[0, 60:195].any()
+
+
+def test_bg14_is_bg13_plus_index_futures_trend():
+    for a in G.AGENTS:
+        g13, g14 = G.grammar(a, "bg13"), G.grammar(a, "bg14")
+        assert g14[:len(g13)] == g13, a
+        assert len(g14) - len(g13) == (256 if a == "futures" else 0), (a, len(g14) - len(g13))
+    assert 4 * sum(G.grammar_sizes("bg14").values()) == 77580 == 76556 + 1024
+    c14 = [c for m in G.MARKET_TYPES for c in G.cell_grammar("futures", m, "bg14") if c.version == "bg14"]
+    assert len(c14) == 1024 and all(json.loads(c.key)[0] == "bg14" and c.v1_key is None for c in c14)
+    assert {c.instrument for c in c14} == {"NIFTY", "BANKNIFTY"} and {c.size for c in c14} == {""}
+    assert {c.exit for c in c14 if c.block.startswith("idx_tsmom")} == set(G.TSMOM_EXITS)
+    assert {G.BLOCK[c.block].side for c in c14} == {"long", "short"}
+    for v in G.VERSIONS[:-1]:
+        assert not any(r[2] in G.BG14_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
+
+
+def test_rule_v14_pinned_and_v13_unchanged():
+    r = B.load_rule(B.RULE_FILE_V14)
+    assert r["_sha256"] == B.RULE_SHA256_V14 == hashlib.sha256((HERE / "builder_rule_v14.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v14" and r["supersedes"]["sha256"] == B.RULE_SHA256_V13
+    assert r["grammar"]["version"] == "bg14" and r["grammar"]["sha256"] == G.grammar_sha256("bg14")
+    r13 = B.load_rule(B.RULE_FILE_V13)
+    for k in r13:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r13[k], k
 
 
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]

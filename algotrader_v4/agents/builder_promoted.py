@@ -190,6 +190,13 @@ def promoted_rules() -> list[dict]:
     return out
 
 
+def paused_ids() -> set:
+    """Promoted strategies the operator paused (VALIDATED_BUILDER_PROMOTED_PAUSED, comma-separated ids): they open no
+    new position; positions already open still exit by their own rule (exits never consult this list)."""
+    raw = str(getattr(settings, "validated_builder_promoted_paused", "") or "")
+    return {x.strip() for x in raw.split(",") if x.strip()}
+
+
 def _server_source():
     from stratlab.builder_server_panels import ServerSource
     return ServerSource()
@@ -398,8 +405,11 @@ class BuilderPromotedAgent(ValidatedAgent):
             out["reason"] = block
             return out
         rules = await asyncio.to_thread(promoted_rules)
-        self.last_rules = [{k: r.get(k) for k in ("id", "ok", "why", "universe")} for r in rules]
-        live = [r for r in rules if r.get("ok")]
+        paused = paused_ids()
+        for r in rules:
+            r["paused"] = r.get("id") in paused
+        self.last_rules = [{k: r.get(k) for k in ("id", "ok", "why", "universe", "paused")} for r in rules]
+        live = [r for r in rules if r.get("ok") and not r["paused"]]
         swing = [r for r in live if is_swing(G.Candidate.from_json(r["cand"]))]
         live = [r for r in live if r not in swing]
         if swing:
