@@ -3184,13 +3184,14 @@ def test_bg15_minute_fields_from_bars():
     import numpy as np
     from stratlab import data as D
     from stratlab import datagen_features as F
+    from stratlab import minute_extra as MX
     # one session: 09:15 .. 11:05, prices rising 0.1 per minute, h = c + 0.5, l = c - 0.5, volume 10
     tt = np.arange(555, 666)
     c = 100.0 + 0.1 * np.arange(len(tt))
     sd = D.SymbolData("AAA", np.full(len(tt), 20250106, np.int32), tt.astype(np.int16), c - 0.05, c + 0.5, c - 0.5,
                       c, np.full(len(tt), 10.0), np.array([0]), np.array([len(tt)]), np.array([20250106], np.int32))
-    z = F.session_summary(sd)
-    assert set(F.EXTRA_MIN_FIELDS) <= set(z) and not set(F.EXTRA_MIN_FIELDS) & set(F.MIN_FIELDS)
+    z = MX.session_summary(sd)
+    assert set(MX.EXTRA_MIN_FIELDS) <= set(z) and not set(MX.EXTRA_MIN_FIELDS) & set(F.MIN_FIELDS)
     assert abs(z["h0929"][0] - (c[14] + 0.5)) < 1e-9 and abs(z["l0929"][0] - (c[0] - 0.5)) < 1e-9
     assert abs(z["h0944"][0] - (c[29] + 0.5)) < 1e-9 and abs(z["l0944"][0] - (c[0] - 0.5)) < 1e-9
     assert abs(z["vw0944"][0] - np.mean(c[:30])) < 1e-9, "VWAP of (h+l+c)/3 with equal volume"
@@ -3199,7 +3200,7 @@ def test_bg15_minute_fields_from_bars():
     sd2 = D.SymbolData("AAA", np.full(len(tt) - 1, 20250106, np.int32), tt[1:].astype(np.int16), c[1:], c[1:] + 0.5,
                        c[1:] - 0.5, c[1:], np.full(len(tt) - 1, 10.0), np.array([0]), np.array([len(tt) - 1]),
                        np.array([20250106], np.int32))
-    z2 = F.session_summary(sd2)
+    z2 = MX.session_summary(sd2)
     assert np.isnan(z2["h0929"][0]) and np.isnan(z2["vw0944"][0])
 
 
@@ -3242,18 +3243,19 @@ def test_bg15_bundle_carries_the_minute_fields_and_old_bundles_still_load():
     import shutil
     from stratlab import builder_bundle as BB
     from stratlab import datagen_features as F
+    from stratlab import minute_extra as MX
     d = os.path.join(_TMP, "bundle15")
     shutil.rmtree(d, ignore_errors=True)
     BB.write_bundle(syn_source(), d)
     M = BB.BundleSource(d).ctx().minute
     src = syn_source().ctx().minute
-    for k in F.EXTRA_MIN_FIELDS:
+    for k in MX.EXTRA_MIN_FIELDS:
         assert np.allclose(np.nan_to_num(M.f[k], nan=-1), np.nan_to_num(src.f[k], nan=-1)), k
     # an older bundle (no mx_ arrays) loads with the base fields only
     z = dict(np.load(os.path.join(d, "arrays.npz"), allow_pickle=True))
     old = {k: v for k, v in z.items() if not k.startswith("mx_")}
     M2 = F.MinutePanel(list(old["msyms"]), old["mcal"], {k: old["m_" + k] for k in F.MIN_FIELDS}, set(), {})
-    assert not set(F.EXTRA_MIN_FIELDS) & set(M2.f)
+    assert not set(MX.EXTRA_MIN_FIELDS) & set(M2.f)
 
 
 def test_bg15_is_bg14_plus_opening_range_vwap():

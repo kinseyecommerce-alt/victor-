@@ -27,6 +27,7 @@ import shutil
 import numpy as np
 
 from . import datagen_features as F
+from . import minute_extra as MX
 
 D_FEATURES = ("dp", "doi", "ban", "react")
 DAILY_KEYS = ("o", "h", "l", "c", "v", "member", "fo")
@@ -76,7 +77,7 @@ def write_bundle(src, dest: str, log=None) -> dict:
         arr["d_" + k] = getattr(P, k)
     for k in MIN_FIELDS:
         arr["m_" + k] = M.f[k]
-    for k in F.EXTRA_MIN_FIELDS:                         # bg15 (optional: an older source may not provide them)
+    for k in MX.EXTRA_MIN_FIELDS:                         # bg15 (optional: an older source may not provide them)
         if k in M.f:
             arr["mx_" + k] = M.f[k]
     for k in D_FEATURES:
@@ -176,7 +177,7 @@ class BundleSource:
                              z["d_member"], z["d_fo"], {"o": z["nifty_o"], "c": z["nifty_c"]}, {"c": z["vix_c"]}, excl)
             dirty = {int(k): np.asarray(v, np.int64) for k, v in json.loads(str(z["dirty"])).items()}
             mf = {k: z["m_" + k] for k in MIN_FIELDS}
-            mf.update({k: z["mx_" + k] for k in F.EXTRA_MIN_FIELDS if "mx_" + k in z.files})   # bundles before bg15: none
+            mf.update({k: z["mx_" + k] for k in MX.EXTRA_MIN_FIELDS if "mx_" + k in z.files})   # bundles before bg15: none
             M = F.MinutePanel(list(z["msyms"]), z["mcal"], mf, set(int(x) for x in z["special"]), dirty)
             ctx = F.Ctx(P, M)
             for k in D_FEATURES:
