@@ -76,6 +76,9 @@ def write_bundle(src, dest: str, log=None) -> dict:
         arr["d_" + k] = getattr(P, k)
     for k in MIN_FIELDS:
         arr["m_" + k] = M.f[k]
+    for k in F.EXTRA_MIN_FIELDS:                         # bg15 (optional: an older source may not provide them)
+        if k in M.f:
+            arr["mx_" + k] = M.f[k]
     for k in D_FEATURES:
         arr["f_" + k] = ctx.d(k)
     deals = ctx.d("deals")
@@ -172,8 +175,9 @@ class BundleSource:
             P = F.DailyPanel(list(z["syms"]), z["cal"], *(z["d_" + k] for k in ("o", "h", "l", "c", "v")),
                              z["d_member"], z["d_fo"], {"o": z["nifty_o"], "c": z["nifty_c"]}, {"c": z["vix_c"]}, excl)
             dirty = {int(k): np.asarray(v, np.int64) for k, v in json.loads(str(z["dirty"])).items()}
-            M = F.MinutePanel(list(z["msyms"]), z["mcal"], {k: z["m_" + k] for k in MIN_FIELDS},
-                              set(int(x) for x in z["special"]), dirty)
+            mf = {k: z["m_" + k] for k in MIN_FIELDS}
+            mf.update({k: z["mx_" + k] for k in F.EXTRA_MIN_FIELDS if "mx_" + k in z.files})   # bundles before bg15: none
+            M = F.MinutePanel(list(z["msyms"]), z["mcal"], mf, set(int(x) for x in z["special"]), dirty)
             ctx = F.Ctx(P, M)
             for k in D_FEATURES:
                 ctx._c["d:" + k] = z["f_" + k]

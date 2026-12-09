@@ -60,6 +60,13 @@ CLOSE_FIELDS = {"c0919": 559, "c0929": 569, "c0944": 584, "c1429": 869, "c1520":
 VOL_FIELDS = {"v_0915_0929": (555, 569), "v_0915_0944": (555, 584), "v_1430_1520": (870, 920),
               "v_0915_1520": (555, 920), "v_day": (555, 929)}
 MIN_FIELDS = ("pc", "o0915") + tuple(OPEN_FIELDS) + tuple(CLOSE_FIELDS) + tuple(VOL_FIELDS) + ("nb",)
+# extra per-session fields (builder/v15: opening range, VWAP, an 11:00 checkpoint). Kept OUT of MIN_FIELDS so the lab's
+# caches, the datagen tests and every bundle frozen before v15 keep their exact layout; carried as optional fields.
+X_OPEN_FIELDS = {"o1100": 660}
+X_CLOSE_FIELDS = {"c1059": 659}
+RANGE_FIELDS = {"h0929": (555, 569, "h"), "l0929": (555, 569, "l"), "h0944": (555, 584, "h"), "l0944": (555, 584, "l")}
+VWAP_FIELDS = {"vw0944": (555, 584)}
+EXTRA_MIN_FIELDS = tuple(X_OPEN_FIELDS) + tuple(X_CLOSE_FIELDS) + tuple(RANGE_FIELDS) + tuple(VWAP_FIELDS)
 
 
 def _cache(name: str) -> str:
@@ -457,7 +464,7 @@ def index_expiries() -> dict:
 def session_summary(sd) -> dict:
     """Per session of one minute SymbolData: the MIN_FIELDS (see the module docstring) + `days`."""
     n = sd.n_sessions
-    out = {k: np.full(n, np.nan) for k in MIN_FIELDS}
+    out = {k: np.full(n, np.nan) for k in MIN_FIELDS + EXTRA_MIN_FIELDS}
     out["days"] = sd.days.astype(np.int64)
     for k in range(n):
         a, b = int(sd.starts[k]), int(sd.ends[k])
@@ -479,6 +486,27 @@ def session_summary(sd) -> dict:
             j0, j1 = int(np.searchsorted(tt, lo)), int(np.searchsorted(tt, hi, side="right"))
             out[f][k] = cv[j1] - cv[j0]
         out["nb"][k] = b - a
+        for f, m in X_OPEN_FIELDS.items():
+            j = int(np.searchsorted(tt, m))
+            if j < len(tt) and tt[j] < m + 10:
+                out[f][k] = float(sd.o[a + j])
+        for f, m in X_CLOSE_FIELDS.items():
+            j = int(np.searchsorted(tt, m, side="right")) - 1
+            if j >= 0:
+                out[f][k] = float(sd.c[a + j])
+        for f, (lo, hi, which) in RANGE_FIELDS.items():
+            j0, j1 = int(np.searchsorted(tt, lo)), int(np.searchsorted(tt, hi, side="right"))
+            if j1 > j0 and tt[j0] == lo:                     # the range needs the session's 09:15 bar
+                seg = (sd.h if which == "h" else sd.l)[a + j0:a + j1].astype(float)
+                out[f][k] = float(np.nanmax(seg) if which == "h" else np.nanmin(seg))
+        for f, (lo, hi) in VWAP_FIELDS.items():
+            j0, j1 = int(np.searchsorted(tt, lo)), int(np.searchsorted(tt, hi, side="right"))
+            if j1 > j0 and tt[j0] == lo:
+                sl = slice(a + j0, a + j1)
+                tp = (sd.h[sl].astype(float) + sd.l[sl].astype(float) + sd.c[sl].astype(float)) / 3.0
+                vv = sd.v[sl].astype(float)
+                if np.nansum(vv) > 0:
+                    out[f][k] = float(np.nansum(tp * vv) / np.nansum(vv))
     return out
 
 

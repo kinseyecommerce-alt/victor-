@@ -139,19 +139,19 @@ def walk_of(c: G.Candidate) -> tuple:
     """The builder's walk tuple of a candidate's exit (builder_engine.Engine._plan_minute). A "time" exit (the engine
     books the open of the first bar at / after 14:30 or 15:15, the panel's o1430 / o1515) is the time_min walk that
     ends at that minute."""
-    m0 = G.ENTRY_MIN[c.entry]
+    m0 = G.ENTRY_ALL[c.entry]
     if c.exit[0] == "time":
-        return (m0, "time_min", G.ENTRY_MIN[c.exit[1]] - m0)
+        return (m0, "time_min", G.ENTRY_ALL[c.exit[1]] - m0)
     return (m0, c.exit[0]) + tuple(c.exit[1:])
 
 
 def exit_deadline_min(c: G.Candidate) -> int:
     """Minutes after midnight at which the rule's own exit is due at the latest (walk_session's deadline)."""
-    m0, kind = G.ENTRY_MIN[c.entry], c.exit[0]
+    m0, kind = G.ENTRY_ALL[c.entry], c.exit[0]
     if kind == "time_min":
         d = m0 + int(c.exit[1])
     elif kind == "time":
-        d = G.ENTRY_MIN[c.exit[1]]
+        d = G.ENTRY_ALL[c.exit[1]]
     elif kind == "signal_min":
         d = m0 + int(c.exit[2])
     elif kind == "bracket_min":
