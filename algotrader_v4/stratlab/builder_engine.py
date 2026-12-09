@@ -873,6 +873,241 @@ def r_vwap_dev(ctx, x: float, mode: str):
     return F._out(trig, F._sgn(dev) if mode == "cont" else -F._sgn(dev), np.abs(dev))
 
 
+# ── bg16: more classic indicators (Donchian, Stochastic, CCI, ADX / DI, Keltner, inside bar, narrow CPR), daily ───
+def _wilder(x, n: int) -> np.ndarray:
+    import pandas as pd
+    return pd.DataFrame(np.asarray(x, float).T).ewm(alpha=1.0 / n, adjust=False, min_periods=n,
+                                                     ignore_na=True).mean().to_numpy().T
+
+
+def _true_range(P) -> np.ndarray:
+    h, l, c = (np.asarray(x, float) for x in (P.h, P.l, P.c))
+    pc = F.lag(c, 1)
+    with np.errstate(invalid="ignore"):
+        tr = np.nanmax(np.stack([h - l, np.abs(h - pc), np.abs(l - pc)]), axis=0)
+    return np.where(np.isfinite(h) & np.isfinite(l), tr, np.nan)
+
+
+def r_donchian(ctx, n: int, mode: str):
+    """Donchian / Turtle breakout: today's close above the highest high of the previous n sessions (up: long) / below
+    the lowest low (down: short); no volume condition (bg6's breakout20 has one)."""
+    P = ctx.daily
+    n = int(n)
+    hi = _roll(P.h, n, "max", n, include_current=False)
+    lo = _roll(P.l, n, "min", n, include_current=False)
+    ok = ca_clean(P, n + 1) & np.isfinite(hi) & np.isfinite(lo) & np.isfinite(P.c)
+    if mode == "up":
+        return F._out(ok & (P.c > hi), 1, _fin(P.c / hi - 1.0))
+    return F._out(ok & (P.c < lo), -1, _fin(1.0 - P.c / lo))
+
+
+def r_stoch(ctx, lvl: float, mode: str):
+    """Stochastic(14, 3, 3): slow %K crosses above slow %D while %K <= lvl (up: long) / crosses below while
+    %K >= 100 - lvl (down: short)."""
+    P = ctx.daily
+    hh = _roll(P.h, 14, "max", 14)
+    ll = _roll(P.l, 14, "min", 14)
+    rng = hh - ll
+    with np.errstate(divide="ignore", invalid="ignore"):
+        fk = 100.0 * (P.c - ll) / np.where(rng > 0, rng, np.nan)
+    k = _roll(fk, 3, "mean", 3)
+    d = _roll(k, 3, "mean", 3)
+    x, x1 = k - d, F.lag(k - d, 1)
+    ok = ca_clean(P, 21) & np.isfinite(x) & np.isfinite(x1)
+    if mode == "up":
+        return F._out(ok & (x > 0) & (x1 <= 0) & (k <= lvl + 1e-9), 1, _fin(lvl - k))
+    return F._out(ok & (x < 0) & (x1 >= 0) & (k >= 100.0 - lvl - 1e-9), -1, _fin(k - (100.0 - lvl)))
+
+
+def r_cci(ctx, thr: float, mode: str):
+    """CCI(20) on the typical price (h+l+c)/3 / (0.015 x mean absolute deviation): crosses back above -thr today
+    (up: long) / back below +thr (down: short)."""
+    import pandas as pd
+    P = ctx.daily
+    tp = (np.asarray(P.h, float) + np.asarray(P.l, float) + np.asarray(P.c, float)) / 3.0
+    df = pd.DataFrame(tp.T)
+    sma = df.rolling(20, min_periods=20).mean()
+    mad = df.rolling(20, min_periods=20).apply(lambda a: np.mean(np.abs(a - a.mean())), raw=True)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cci = ((df - sma) / (0.015 * mad.where(mad > 0))).to_numpy().T
+    c1 = F.lag(cci, 1)
+    ok = ca_clean(P, 21) & np.isfinite(cci) & np.isfinite(c1)
+    if mode == "up":
+        return F._out(ok & (cci > -thr) & (c1 <= -thr), 1, _fin(-c1))
+    return F._out(ok & (cci < thr) & (c1 >= thr), -1, _fin(c1))
+
+
+def r_adx_di(ctx, adx: float, mode: str):
+    """ADX(14) / DI (Wilder): +DI crosses above -DI today while ADX >= adx (up: long) / -DI above +DI (down: short)."""
+    P = ctx.daily
+    h, l = np.asarray(P.h, float), np.asarray(P.l, float)
+    up, dn = h - F.lag(h, 1), F.lag(l, 1) - l
+    pdm = np.where(np.isfinite(up) & np.isfinite(dn) & (up > dn) & (up > 0), up, 0.0)
+    mdm = np.where(np.isfinite(up) & np.isfinite(dn) & (dn > up) & (dn > 0), dn, 0.0)
+    bad = ~(np.isfinite(h) & np.isfinite(l))
+    pdm[bad], mdm[bad] = np.nan, np.nan
+    atr = _wilder(_true_range(P), 14)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pdi = 100.0 * _wilder(pdm, 14) / atr
+        mdi = 100.0 * _wilder(mdm, 14) / atr
+        dx = 100.0 * np.abs(pdi - mdi) / (pdi + mdi)
+    ax = _wilder(dx, 14)
+    s, s1 = pdi - mdi, F.lag(pdi - mdi, 1)
+    ok = ca_clean(P, 40) & np.isfinite(s) & np.isfinite(s1) & np.isfinite(ax) & (ax >= adx - 1e-9)
+    if mode == "up":
+        return F._out(ok & (s > 0) & (s1 <= 0), 1, _fin(ax))
+    return F._out(ok & (s < 0) & (s1 >= 0), -1, _fin(ax))
+
+
+def r_keltner(ctx, m: float, mode: str):
+    """Keltner breakout: today's close above EMA(20) + m x ATR(10) (up: long) / below EMA(20) - m x ATR(10) (down:
+    short), and yesterday's close was inside that band (a fresh break)."""
+    P = ctx.daily
+    mid = _ema(P.c, 20)
+    atr = _wilder(_true_range(P), 10)
+    ub, lb = mid + m * atr, mid - m * atr
+    c1, ub1, lb1 = F.lag(P.c, 1), F.lag(ub, 1), F.lag(lb, 1)
+    ok = ca_clean(P, 21) & np.isfinite(ub) & np.isfinite(lb) & np.isfinite(ub1) & np.isfinite(c1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rk = np.abs(P.c - mid) / atr
+    if mode == "up":
+        return F._out(ok & (P.c > ub) & (c1 <= ub1), 1, _fin(rk))
+    return F._out(ok & (P.c < lb) & (c1 >= lb1), -1, _fin(rk))
+
+
+def r_inside_bar(ctx, trend: str, mode: str):
+    """Inside-bar breakout: yesterday's range was inside the day before's (the mother bar); today's close breaks the
+    mother bar's high (up: long) / low (down: short); trend "ma50" = only on the side of the 50-session mean."""
+    P = ctx.daily
+    h1, l1, h2, l2 = F.lag(P.h, 1), F.lag(P.l, 1), F.lag(P.h, 2), F.lag(P.l, 2)
+    ok = ca_clean(P, 3) & np.isfinite(h1) & np.isfinite(h2) & np.isfinite(P.c) & (h1 < h2) & (l1 > l2)
+    sma = _roll(P.c, 50, "mean", 45)
+    if mode == "up":
+        ok = ok & (P.c > h2)
+        if trend == "ma50":
+            ok &= np.isfinite(sma) & (P.c > sma)
+        return F._out(ok, 1, _fin(P.c / h2 - 1.0))
+    ok = ok & (P.c < l2)
+    if trend == "ma50":
+        ok &= np.isfinite(sma) & (P.c < sma)
+    return F._out(ok, -1, _fin(1.0 - P.c / l2))
+
+
+def r_cpr_narrow(ctx, x: float, mode: str):
+    """Narrow central pivot range for the next session (pivot = (h+l+c)/3, BC = (h+l)/2, TC = 2 x pivot - BC, from
+    today's bar): width |TC - BC| / close <= x, and today closed above TC (up: long) / below BC (down: short)."""
+    P = ctx.daily
+    h, l, c = (np.asarray(v, float) for v in (P.h, P.l, P.c))
+    pv = (h + l + c) / 3.0
+    bc = (h + l) / 2.0
+    tc = 2.0 * pv - bc
+    top, bot = np.maximum(tc, bc), np.minimum(tc, bc)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w = (top - bot) / c
+    ok = ca_clean(P, 1) & np.isfinite(w) & (w <= x + 1e-12)
+    if mode == "up":
+        return F._out(ok & (c > top), 1, _fin(-w))
+    return F._out(ok & (c < bot), -1, _fin(-w))
+
+
+# ── bg17: opening relative strength 5 / 15 min, the 15-minute shock, Williams %R, index RSI(14) / Bollinger / Donchian ──
+_REL_WIN = {"5": "c0919", "15": "c0929"}
+
+
+def r_rel_open(ctx, win: str, x: float, mode: str):
+    """The stock's 09:15 open -> close of the first `win` minutes (09:19 / 09:29) minus NIFTY 50's is >= x in size:
+    with it (cont) / against it (fade) from 09:20 / 09:30 (bg10's rel_open30 on a shorter window)."""
+    M = ctx.minute
+    Fm = M.f
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = Fm[_REL_WIN[str(win)]] / Fm["o0915"] - 1.0
+    rel = r - r[M.six["_NIFTY50_min"]][None, :]
+    trig = F._stock_rows(M, np.isfinite(rel) & (np.abs(rel) >= x - 1e-12) & (np.abs(r) <= F.MAX_GAP)
+                         & ctx.m("prev_ok"))
+    return F._out(trig, F._sgn(rel) if mode == "cont" else -F._sgn(rel), np.abs(rel))
+
+
+def r_open15(ctx, r: float, mode: str):
+    """No real gap (|gap| < 0.5 %) but the first 15 minutes (09:15 open -> 09:29 close) move >= r: continue / fade
+    from 09:30 (datagen's open5 shock on 15 minutes)."""
+    M = ctx.minute
+    gap = ctx.m("gap")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r15 = M.f["c0929"] / M.f["o0915"] - 1.0
+    trig = F._stock_rows(M, np.isfinite(r15) & (np.abs(gap) < 0.005) & (np.abs(r15) >= r - 1e-12)
+                         & (np.abs(r15) <= F.MAX_GAP) & ctx.m("prev_ok"))
+    return F._out(trig, F._sgn(r15) if mode == "cont" else -F._sgn(r15), np.abs(r15))
+
+
+def r_willr(ctx, thr: float, mode: str):
+    """Williams %R(14) <= -100 + thr while the close is above its 200-session mean (low: long) / >= -thr while below
+    it (high: short)."""
+    P = ctx.daily
+    hh = _roll(P.h, 14, "max", 14)
+    ll = _roll(P.l, 14, "min", 14)
+    rng = hh - ll
+    with np.errstate(divide="ignore", invalid="ignore"):
+        wr = -100.0 * (hh - P.c) / np.where(rng > 0, rng, np.nan)
+    sma = _roll(P.c, 200, "mean", 180)
+    ok = ca_clean(P, 201) & np.isfinite(wr) & np.isfinite(sma)
+    if mode == "low":
+        return F._out(ok & (wr <= -100.0 + thr + 1e-9) & (P.c > sma), 1, _fin(-wr))
+    return F._out(ok & (wr >= -thr - 1e-9) & (P.c < sma), -1, _fin(wr + 100.0))
+
+
+def rsi_n(c, n: int) -> np.ndarray:
+    """Wilder RSI(n) of each row's closes (NaN until defined)."""
+    import pandas as pd
+    df = pd.DataFrame(np.asarray(c, float).T)
+    d = df.diff()
+    up = d.clip(lower=0).ewm(alpha=1.0 / n, adjust=False, min_periods=n).mean()
+    dn = (-d.clip(upper=0)).ewm(alpha=1.0 / n, adjust=False, min_periods=n).mean()
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = 100.0 - 100.0 / (1.0 + up / dn)
+    r = r.where(~((dn == 0) & (up > 0)), 100.0).where(~((dn == 0) & (up == 0)), 50.0)
+    return r.to_numpy().T
+
+
+def r_idx_rsi14(ctx, lvl: float, mode: str):
+    """NIFTY 50's RSI(14) crosses back above lvl today (up: long) / back below 100 - lvl (down: short)."""
+    _o, c = _nifty(ctx)
+    r = rsi_n(c[None, :], 14)[0]
+    r1 = np.r_[np.nan, r[:-1]]
+    ok = np.isfinite(r) & np.isfinite(r1)
+    if mode == "up":
+        return F._out(_row(ok & (r > lvl) & (r1 <= lvl)) > 0, 1, _row(r))
+    hi = 100.0 - lvl
+    return F._out(_row(ok & (r < hi) & (r1 >= hi)) > 0, -1, _row(r))
+
+
+def r_idx_boll(ctx, k: float, mode: str):
+    """NIFTY 50 closes below its lower Bollinger band (20, k) while above its 200-session mean (low: long) / above the
+    upper band while below it (high: short)."""
+    _o, c = _nifty(ctx)
+    c2 = c[None, :]
+    mid = _roll(c2, 20, "mean", 20)[0]
+    sd = _roll(c2, 20, "std", 20)[0]
+    sma = _roll(c2, 200, "mean", 180)[0]
+    ok = np.isfinite(mid) & np.isfinite(sd) & np.isfinite(sma) & (sd > 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z = (c - mid) / sd
+    if mode == "low":
+        return F._out(_row(ok & (c < mid - k * sd) & (c > sma)) > 0, 1, _row(_fin(-z)))
+    return F._out(_row(ok & (c > mid + k * sd) & (c < sma)) > 0, -1, _row(_fin(z)))
+
+
+def r_idx_donchian(ctx, n: int, mode: str):
+    """NIFTY 50 closes above the highest (up: long) / below the lowest (down: short) close of the previous n sessions."""
+    _o, c = _nifty(ctx)
+    c2 = c[None, :]
+    n = int(n)
+    if mode == "up":
+        hi = _roll(c2, n, "max", n, include_current=False)[0]
+        return F._out(_row(np.isfinite(hi) & (c > hi)) > 0, 1, _row(_fin(c / hi - 1.0)))
+    lo = _roll(c2, n, "min", n, include_current=False)[0]
+    return F._out(_row(np.isfinite(lo) & (c < lo)) > 0, -1, _row(_fin(1.0 - c / lo)))
+
+
 EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
@@ -886,7 +1121,11 @@ EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_
          "r_rel_open30": r_rel_open30, "r_overnight_mom": r_overnight_mom, "r_max_lottery": r_max_lottery,
          "r_ema_cross": r_ema_cross, "r_macd_cross": r_macd_cross, "r_supertrend": r_supertrend,
          "r_bollinger": r_bollinger, "r_idx_ema_cross": r_idx_ema_cross, "r_idx_macd": r_idx_macd,
-         "r_idx_tsmom": r_idx_tsmom, "r_orb": r_orb, "r_vwap_dev": r_vwap_dev}
+         "r_idx_tsmom": r_idx_tsmom, "r_orb": r_orb, "r_vwap_dev": r_vwap_dev,
+         "r_donchian": r_donchian, "r_stoch": r_stoch, "r_cci": r_cci, "r_adx_di": r_adx_di,
+         "r_keltner": r_keltner, "r_inside_bar": r_inside_bar, "r_cpr_narrow": r_cpr_narrow,
+         "r_rel_open": r_rel_open, "r_open15": r_open15, "r_willr": r_willr, "r_idx_rsi14": r_idx_rsi14,
+         "r_idx_boll": r_idx_boll, "r_idx_donchian": r_idx_donchian}
 
 
 def block_fn(name: str):
