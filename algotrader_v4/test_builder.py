@@ -3354,6 +3354,107 @@ def test_rule_v16_pinned_and_v15_unchanged():
             assert r.get(k) == r15[k], k
 
 
+def test_bg17_signals():
+    import numpy as np
+    # Williams %R: a one-day drop inside a long up-trend -> long that day only; never short inside an up-trend
+    c = np.linspace(100, 200, 260)
+    c[240] = c[239] * 0.95
+    tw, sw, _r, _h = BE.r_willr(_C6(_P6([c])), 5.0, "low")
+    assert list(np.where(tw[0])[0]) == [240] and sw[0, 240] == 1
+    assert not BE.r_willr(_C6(_P6([c])), 5.0, "high")[0].any()
+
+    # opening relative strength (5 / 15 minutes) and the 15-minute shock on a hand-built minute panel
+    class _M:
+        pass
+    M = _M()
+    M.syms = ["AAA", "BBB", "_NIFTY50_min"]
+    M.six = {sym: i for i, sym in enumerate(M.syms)}
+    M.stocks = [0, 1]
+    o = np.full((3, 3), 100.0)
+    c5 = np.array([[100.8, 100.0, 100.0], [99.6, 100.0, 100.0], [100.2, 100.0, 100.0]])
+    c15 = np.array([[101.5, 100.0, 98.0], [100.0, 100.0, 100.0], [100.2, 100.0, 100.0]])
+    pc = np.array([[100.0, 100.0, 100.0], [100.0, 100.0, 100.0], [100.0, 100.0, 100.0]])
+    pc[0, 2] = 101.0                                  # AAA gaps -1 % on day 2: not an open15 shock
+    M.f = {"o0915": o, "c0919": c5, "c0929": c15, "pc": pc}
+    M.shape = o.shape
+
+    class _CM:
+        minute = M
+
+        def m(self, name):
+            if name == "prev_ok":
+                return np.ones(o.shape, bool)
+            assert name == "gap"
+            return M.f["o0915"] / M.f["pc"] - 1.0
+    t, sd, _r, _h = BE.r_rel_open(_CM(), "5", 0.006, "cont")
+    # AAA +0.8 % vs NIFTY +0.2 % -> +0.6 % (long); BBB -0.4 % vs +0.2 % -> -0.6 % (short); the index never trades
+    assert t[0, 0] and sd[0, 0] == 1 and t[1, 0] and sd[1, 0] == -1 and not t[2].any() and not t[:, 1:].any()
+    tf, sf, _r, _h = BE.r_rel_open(_CM(), "5", 0.006, "fade")
+    assert (tf == t).all() and (sf[t] == -sd[t]).all()
+    t15, s15, _r, _h = BE.r_rel_open(_CM(), "15", 0.01, "cont")
+    assert t15[0, 0] and s15[0, 0] == 1 and not t15[1].any()
+    to, so, _r, _h = BE.r_open15(_CM(), 0.01, "cont")
+    assert to[0, 0] and so[0, 0] == 1 and not to[0, 2], "a gap day is not a 15-minute shock"
+    assert not to[1].any() and not to[2].any()
+
+    # index rules on NIFTY 50's close
+    T_ = 260
+    v = np.r_[np.linspace(200, 100, 130), np.linspace(100, 200, 130)]
+    P = _P6([v])
+    P.nifty = {"o": v.copy(), "c": v}
+    tr, sr, _r, _h = BE.r_idx_rsi14(_C6(P), 30.0, "up")
+    dr = np.where(tr[0])[0]
+    assert len(dr) == 1 and 129 < dr[0] < 150 and sr[0, dr[0]] == 1, dr
+    assert not BE.r_idx_rsi14(_C6(P), 30.0, "down")[0][0, 20:129].any()
+    u = np.linspace(100, 200, T_)
+    u[240] = u[239] * 0.92
+    P2 = _P6([u])
+    P2.nifty = {"o": u.copy(), "c": u}
+    tb, sb, _r, _h = BE.r_idx_boll(_C6(P2), 2.0, "low")
+    assert list(np.where(tb[0])[0]) == [240] and sb[0, 240] == 1
+    assert not BE.r_idx_boll(_C6(P2), 2.0, "high")[0].any()
+    st = np.full(200, 100.0)
+    st[150:] = 105.0
+    P3 = _P6([st])
+    P3.nifty = {"o": st.copy(), "c": st}
+    td, sdn, _r, _h = BE.r_idx_donchian(_C6(P3), 55, "up")
+    assert list(np.where(td[0])[0]) == [150] and sdn[0, 150] == 1
+
+
+def test_bg17_gives_every_agent_new_sentences():
+    want = {"swing": 240, "futures": 360, "intraday": 480, "scalping": 216, "options": 1536}
+    for a in G.AGENTS:
+        g16, g17 = G.grammar(a, "bg16"), G.grammar(a, "bg17")
+        assert g17[:len(g16)] == g16, a
+        assert len(g17) - len(g16) == want[a], (a, len(g17) - len(g16))
+    assert 4 * sum(G.grammar_sizes("bg17").values()) == 106380 == 95052 + 4 * sum(want.values())
+    c17 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg17") if c.version == "bg17"]
+    assert len(c17) == 11328 and all(json.loads(c.key)[0] == "bg17" and c.v1_key is None for c in c17)
+    assert {c.agent for c in c17} == set(G.AGENTS), "every agent gets new sentences"
+    opt = [c for c in c17 if c.agent == "options"]
+    assert {c.block for c in opt} == {b.name for b in G.BLOCKS_BG14 + G.BLOCKS_BG17_IDX}
+    assert all(c.version == "bg14" for m in G.MARKET_TYPES for c in G.cell_grammar("futures", m, "bg17")
+               if c.block in G.BG14_BLOCKS), "the futures agent's bg14 sentences keep their keys"
+    assert {c.instrument for c in c17 if c.agent == "futures"} == {"STOCKS", "NIFTY", "BANKNIFTY"}
+    assert all(not (c.exit[0] == "time" and G.ENTRY_ALL[c.exit[1]] <= G.ENTRY_ALL[c.entry] + 30) for c in c17
+               if c.agent in ("intraday", "scalping"))
+    for v in G.VERSIONS[:G.VERSIONS.index("bg17")]:
+        assert not any(r[2] in G.BG17_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
+        assert not any(r[2] in G.BG14_BLOCKS for r in G.grammar("options", v)), v
+
+
+def test_rule_v17_pinned_and_v16_unchanged():
+    r = B.load_rule(B.RULE_FILE_V17)
+    assert r["_sha256"] == B.RULE_SHA256_V17 == hashlib.sha256((HERE / "builder_rule_v17.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v17" and r["supersedes"]["sha256"] == B.RULE_SHA256_V16
+    assert r["grammar"]["version"] == "bg17" and r["grammar"]["sha256"] == G.grammar_sha256("bg17")
+    r16 = B.load_rule(B.RULE_FILE_V16)
+    for k in r16:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r16[k], k
+
+
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
 
 

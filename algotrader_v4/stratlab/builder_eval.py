@@ -108,7 +108,7 @@ def planted_candidates(rule: dict) -> dict:
                                                          G.GRAMMAR_V9, G.GRAMMAR_V10,
                                                          G.GRAMMAR_V11, G.GRAMMAR_V12,
                                                          G.GRAMMAR_V13, G.GRAMMAR_V14,
-                                                         G.GRAMMAR_V15, G.GRAMMAR_V16)   # bg4 / bg5 = bg3 + trailing exits
+                                                         G.GRAMMAR_V15, G.GRAMMAR_V16, G.GRAMMAR_V17)   # bg4 / bg5 = bg3 + trailing exits
     for agent, d in rule["controls"]["planted"]["carriers"].items():
         params = tuple(tuple(p) for p in d.get("params", []))
         size = G.size_regime(agent, d["block"], params, d["instrument"]) if sized else ""
