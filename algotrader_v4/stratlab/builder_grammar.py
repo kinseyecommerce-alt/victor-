@@ -78,9 +78,10 @@ GRAMMAR_V11 = "bg11"
 GRAMMAR_V12 = "bg12"
 GRAMMAR_V13 = "bg13"
 GRAMMAR_V14 = "bg14"
+GRAMMAR_V15 = "bg15"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
-            GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14)
-GRAMMAR_VERSION = GRAMMAR_V14             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14, GRAMMAR_V15)
+GRAMMAR_VERSION = GRAMMAR_V15             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -114,6 +115,11 @@ BATCH_SIZE = len(AGENTS) * len(MARKET_TYPES) * PER_CELL          # 400
 
 ENTRY_MIN = {"o0915": 555, "o0920": 560, "o0930": 570, "o0945": 585, "o1430": 870, "o1515": 915, "o1521": 921}
 HHMM = {k: f"{v // 60:02d}:{v % 60:02d}" for k, v in ENTRY_MIN.items()}
+# bg15: an extra 11:00 entry for the 30-minute opening-range block. Kept out of ENTRY_MIN (which the live agent
+# fingerprints); the engine and the grammar's time-exit filter read ENTRY_ALL.
+EXTRA_ENTRY_MIN = {"o1100": 660}
+ENTRY_ALL = {**ENTRY_MIN, **EXTRA_ENTRY_MIN}
+HHMM.update({k: f"{v // 60:02d}:{v % 60:02d}" for k, v in EXTRA_ENTRY_MIN.items()})
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -428,6 +434,22 @@ BLOCKS_BG14 = [
 BG14_BLOCKS = frozenset(b.name for b in BLOCKS_BG14)
 BLOCK.update({b.name: b for b in BLOCKS_BG14})
 TSMOM_EXITS = [("hold", 20), ("hold", 40), ("hold", 60), ("signal_d", "sma10", 60)]
+S_ORB = ("The opening range (the first 15 / 30 minutes' high and low) is where overnight orders clear; a break of it "
+         "on the stock's own momentum continues (the most common Indian intraday rule) or, when it fails, reverts. "
+         "VWAP is the session's fair price: a stock stretched far from it either keeps running (informed flow) or "
+         "snaps back (liquidity demand).")
+# builder/v15 (bg15): opening-range breakout and VWAP-deviation blocks (minute grid; intraday + scalping) on the
+# optional minute fields datagen_features.EXTRA_MIN_FIELDS
+BLOCKS_BG15 = [
+    _b("orb15", "minute", "be:r_orb", {"rng": ("15",), "buf": (0.0, 0.002), "mode": ("cont", "fade")}, "o0945",
+       "mode", S_ORB, "the 09:44 close is beyond the 09:15-09:29 range by >= {buf:%} ({mode} from 09:45)"),
+    _b("orb30", "minute", "be:r_orb", {"rng": ("30",), "buf": (0.0, 0.002), "mode": ("cont", "fade")}, "o1100",
+       "mode", S_ORB, "the 10:59 close is beyond the 09:15-09:44 range by >= {buf:%} ({mode} from 11:00)"),
+    _b("vwap_dev", "minute", "be:r_vwap_dev", {"x": (0.005, 0.01), "mode": ("cont", "fade")}, "o0945", "mode", S_ORB,
+       "the 09:44 close is >= {x:%} away from the 09:15-09:44 VWAP ({mode} from 09:45)"),
+]
+BG15_BLOCKS = frozenset(b.name for b in BLOCKS_BG15)
+BLOCK.update({b.name: b for b in BLOCKS_BG15})
 # builder/v11 (bg11): the futures agent's BUY side. Until bg10 the futures agent took only the sell / against / day
 # side of the daily stock blocks; every long-only daily stock block (bg1 .. bg10; scheduled-event blocks excluded:
 # a stock future carries no dividend and the event exits are CNC-specific) is added as a stock-FUTURES long.
@@ -502,6 +524,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.block in BG15_BLOCKS:
+            return GRAMMAR_V15                # a bg15 block exists only in bg15: always a new candidate
         if self.block in BG14_BLOCKS:
             return GRAMMAR_V14                # a bg14 block exists only in bg14: always a new candidate
         if self.block in BG8_BLOCKS and self.agent == "intraday":
@@ -547,7 +571,7 @@ class Candidate:
     def v1_key(self) -> str | None:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
-        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS or (
+        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS or (
                 self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
             return None                      # a re-sized bg3 / a bg4 trailing sentence is new: no twin in bg1 / bg2
         if not self.universe:
@@ -707,6 +731,8 @@ def grammar(agent: str, version: str | None = None) -> list:
         return _grammar_bg13(agent)
     if version == GRAMMAR_V14:
         return _grammar_bg14(agent)
+    if version == GRAMMAR_V15:
+        return _grammar_bg15(agent)
     if version not in (GRAMMAR_V2, GRAMMAR_V3):
         raise KeyError(version)
     out = []
@@ -818,6 +844,27 @@ def _grammar_bg9(agent: str) -> list:
                                 if ex[0] == "opt_signal":
                                     ex = ("opt_signal", "vix_pct50")
                                 rows.append((inst, "opt", b.name, p, "close", ex, f"{st}:{exp}"))
+    extra = []
+    for row in rows:
+        for u in universes_for(agent, row[2], row[0]):
+            extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+def _grammar_bg15(agent: str) -> list:
+    """bg14 byte for byte, then (intraday, scalping) the BLOCKS_BG15 minute sentences from each block's ready time
+    (09:45 / 11:00) with the agent's exits (a time exit must be > 30 minutes after the entry; ENTRY_ALL), NIFTY100 /
+    NIFTY200, c10."""
+    base = grammar(agent, GRAMMAR_V14)
+    if agent not in ("intraday", "scalping"):
+        return base
+    rows = []
+    for b in BLOCKS_BG15:
+        for p in b.combos():
+            for ex in _exits(agent):
+                if ex[0] == "time" and ENTRY_ALL[ex[1]] <= ENTRY_ALL[b.ready] + 30:
+                    continue
+                rows.append(("STOCKS", "mis", b.name, p, b.ready, ex, ""))
     extra = []
     for row in rows:
         for u in universes_for(agent, row[2], row[0]):

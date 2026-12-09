@@ -3164,7 +3164,7 @@ def test_bg14_is_bg13_plus_index_futures_trend():
     assert {c.instrument for c in c14} == {"NIFTY", "BANKNIFTY"} and {c.size for c in c14} == {""}
     assert {c.exit for c in c14 if c.block.startswith("idx_tsmom")} == set(G.TSMOM_EXITS)
     assert {G.BLOCK[c.block].side for c in c14} == {"long", "short"}
-    for v in G.VERSIONS[:-1]:
+    for v in G.VERSIONS[:G.VERSIONS.index("bg14")]:
         assert not any(r[2] in G.BG14_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
 
 
@@ -3178,6 +3178,111 @@ def test_rule_v14_pinned_and_v13_unchanged():
         if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
                 not k.startswith("candidate_note"):
             assert r.get(k) == r13[k], k
+
+
+def test_bg15_minute_fields_from_bars():
+    import numpy as np
+    from stratlab import data as D
+    from stratlab import datagen_features as F
+    from stratlab import minute_extra as MX
+    # one session: 09:15 .. 11:05, prices rising 0.1 per minute, h = c + 0.5, l = c - 0.5, volume 10
+    tt = np.arange(555, 666)
+    c = 100.0 + 0.1 * np.arange(len(tt))
+    sd = D.SymbolData("AAA", np.full(len(tt), 20250106, np.int32), tt.astype(np.int16), c - 0.05, c + 0.5, c - 0.5,
+                      c, np.full(len(tt), 10.0), np.array([0]), np.array([len(tt)]), np.array([20250106], np.int32))
+    z = MX.session_summary(sd)
+    assert set(MX.EXTRA_MIN_FIELDS) <= set(z) and not set(MX.EXTRA_MIN_FIELDS) & set(F.MIN_FIELDS)
+    assert abs(z["h0929"][0] - (c[14] + 0.5)) < 1e-9 and abs(z["l0929"][0] - (c[0] - 0.5)) < 1e-9
+    assert abs(z["h0944"][0] - (c[29] + 0.5)) < 1e-9 and abs(z["l0944"][0] - (c[0] - 0.5)) < 1e-9
+    assert abs(z["vw0944"][0] - np.mean(c[:30])) < 1e-9, "VWAP of (h+l+c)/3 with equal volume"
+    assert abs(z["c1059"][0] - c[104]) < 1e-9 and abs(z["o1100"][0] - (c[105] - 0.05)) < 1e-9
+    # a session without its 09:15 bar has no opening range
+    sd2 = D.SymbolData("AAA", np.full(len(tt) - 1, 20250106, np.int32), tt[1:].astype(np.int16), c[1:], c[1:] + 0.5,
+                       c[1:] - 0.5, c[1:], np.full(len(tt) - 1, 10.0), np.array([0]), np.array([len(tt) - 1]),
+                       np.array([20250106], np.int32))
+    z2 = MX.session_summary(sd2)
+    assert np.isnan(z2["h0929"][0]) and np.isnan(z2["vw0944"][0])
+
+
+def test_bg15_orb_and_vwap_signals():
+    import numpy as np
+
+    class _M:
+        pass
+    M = _M()
+    M.syms = ["AAA", "BBB", "_NIFTY50_min"]
+    M.six = {s: i for i, s in enumerate(M.syms)}
+    M.stocks = [0, 1]
+    M.shape = (3, 2)
+    M.f = {"pc": np.full((3, 2), 100.0), "h0929": np.full((3, 2), 101.0), "l0929": np.full((3, 2), 99.0),
+           "c0944": np.array([[101.5, 100.5], [98.0, 100.0], [102.0, 102.0]]), "h0944": np.full((3, 2), 102.0),
+           "l0944": np.full((3, 2), 98.5), "c1059": np.array([[103.0, 100.0], [97.0, 98.0], [100.0, 100.0]]),
+           "vw0944": np.full((3, 2), 100.0)}
+
+    class _CM:
+        minute = M
+
+        def m(self, name):
+            return np.ones(M.shape, bool)
+    t, sd, rk, _h = BE.r_orb(_CM(), "15", 0.0, "cont")
+    assert t[0, 0] and sd[0, 0] == 1 and t[1, 0] and sd[1, 0] == -1 and not t[0, 1] and not t[1, 1]
+    assert not t[2].any(), "index rows never trade"
+    assert BE.r_orb(_CM(), "15", 0.006, "cont")[0][0, 0] is np.False_ or not BE.r_orb(_CM(), "15", 0.006, "cont")[0][0, 0]
+    tf, sf, _r, _h = BE.r_orb(_CM(), "15", 0.0, "fade")
+    assert (tf == t).all() and (sf[t] == -sd[t]).all()
+    t3, s3, _r, _h = BE.r_orb(_CM(), "30", 0.0, "cont")
+    assert t3[0, 0] and s3[0, 0] == 1 and t3[1, 0] and s3[1, 0] == -1 and not t3[0, 1] and t3[1, 1] and s3[1, 1] == -1
+    tv, sv, rv, _h = BE.r_vwap_dev(_CM(), 0.01, "fade")
+    assert tv[0, 0] and sv[0, 0] == -1 and tv[1, 0] and sv[1, 0] == 1 and not tv[0, 1]
+    del M.f["h0929"]                         # a bundle frozen before bg15: no range fields -> no signal at all
+    assert not BE.r_orb(_CM(), "15", 0.0, "cont")[0].any()
+
+
+def test_bg15_bundle_carries_the_minute_fields_and_old_bundles_still_load():
+    import numpy as np
+    import shutil
+    from stratlab import builder_bundle as BB
+    from stratlab import datagen_features as F
+    from stratlab import minute_extra as MX
+    d = os.path.join(_TMP, "bundle15")
+    shutil.rmtree(d, ignore_errors=True)
+    BB.write_bundle(syn_source(), d)
+    M = BB.BundleSource(d).ctx().minute
+    src = syn_source().ctx().minute
+    for k in MX.EXTRA_MIN_FIELDS:
+        assert np.allclose(np.nan_to_num(M.f[k], nan=-1), np.nan_to_num(src.f[k], nan=-1)), k
+    # an older bundle (no mx_ arrays) loads with the base fields only
+    z = dict(np.load(os.path.join(d, "arrays.npz"), allow_pickle=True))
+    old = {k: v for k, v in z.items() if not k.startswith("mx_")}
+    M2 = F.MinutePanel(list(old["msyms"]), old["mcal"], {k: old["m_" + k] for k in F.MIN_FIELDS}, set(), {})
+    assert not set(MX.EXTRA_MIN_FIELDS) & set(M2.f)
+
+
+def test_bg15_is_bg14_plus_opening_range_vwap():
+    want = {"intraday": 288, "scalping": 216, "swing": 0, "options": 0, "futures": 0}
+    for a in G.AGENTS:
+        g14, g15 = G.grammar(a, "bg14"), G.grammar(a, "bg15")
+        assert g15[:len(g14)] == g14, a
+        assert len(g15) - len(g14) == want[a], (a, len(g15) - len(g14))
+    assert 4 * sum(G.grammar_sizes("bg15").values()) == 79596 == 77580 + 4 * sum(want.values())
+    c15 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg15") if c.version == "bg15"]
+    assert len(c15) == 2016 and all(json.loads(c.key)[0] == "bg15" and c.v1_key is None for c in c15)
+    assert {c.entry for c in c15} == {"o0945", "o1100"} and "o1100" not in G.ENTRY_MIN, "live fingerprint unchanged"
+    assert all(not (c.exit[0] == "time" and G.ENTRY_ALL[c.exit[1]] <= G.ENTRY_ALL[c.entry] + 30) for c in c15)
+    for v in G.VERSIONS[:-1]:
+        assert not any(r[2] in G.BG15_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
+
+
+def test_rule_v15_pinned_and_v14_unchanged():
+    r = B.load_rule(B.RULE_FILE_V15)
+    assert r["_sha256"] == B.RULE_SHA256_V15 == hashlib.sha256((HERE / "builder_rule_v15.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v15" and r["supersedes"]["sha256"] == B.RULE_SHA256_V14
+    assert r["grammar"]["version"] == "bg15" and r["grammar"]["sha256"] == G.grammar_sha256("bg15")
+    r14 = B.load_rule(B.RULE_FILE_V14)
+    for k in r14:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r14[k], k
 
 
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]

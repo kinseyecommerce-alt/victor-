@@ -107,6 +107,9 @@ RULE_SHA256_V13 = "c90d21ce3a5df1e3f6d39a98e413e15961ea6da2ab79ec0963dfc29aa6809
 # builder/v14 (8 Dec 2026): bg13 + index-futures trend rules (EMA cross, MACD, time-series momentum)
 RULE_FILE_V14 = HERE / "builder_rule_v14.json"
 RULE_SHA256_V14 = "5d6d38d5b2eea6f9f74d7fbea1431888218a63bc93b859939213f23a80d22859"
+# builder/v15 (9 Dec 2026): bg14 + opening-range breakout / VWAP deviation (intraday, scalping; new minute fields)
+RULE_FILE_V15 = HERE / "builder_rule_v15.json"
+RULE_SHA256_V15 = "ff74f0baecf6308a5b98e5045775f7193769dfb6aba53fb6605b11feea6048b6"
 # the pinned versions in order: a registry may only move forward along this chain (record "rule_upgrade")
 RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RULE_SHA256_V2),
          ("builder/v3", RULE_FILE_V3, RULE_SHA256_V3), ("builder/v4", RULE_FILE_V4, RULE_SHA256_V4),
@@ -118,7 +121,8 @@ RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RU
          ("builder/v11", RULE_FILE_V11, RULE_SHA256_V11),
          ("builder/v12", RULE_FILE_V12, RULE_SHA256_V12),
          ("builder/v13", RULE_FILE_V13, RULE_SHA256_V13),
-         ("builder/v14", RULE_FILE_V14, RULE_SHA256_V14))
+         ("builder/v14", RULE_FILE_V14, RULE_SHA256_V14),
+         ("builder/v15", RULE_FILE_V15, RULE_SHA256_V15))
 CURRENT_RULE_FILE, CURRENT_RULE_SHA256 = RULES[-1][1], RULES[-1][2]
 DEFAULT_MAX_MB = 400.0
 MAX_ATTEMPTS = 3            # failed evaluation runs of one batch before it is recorded `failed` (bookkeeping, not a gate)

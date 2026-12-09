@@ -35,6 +35,7 @@ import os
 import numpy as np
 
 from . import datagen_features as F
+from . import minute_extra as MX
 from .builder_source import file_id
 
 TOP_N = 500
@@ -416,19 +417,19 @@ class ServerSource:
         man = os.path.join(self.minute_root, "manifest.json")
         base = set(self.universe_lists()["base"])
         sig = _sig([file_id(man), file_id(os.path.join(self.minute_root, "bars")), self.upto, names, sorted(base),
-                    "mp2"])
+                    "mp3"])
         cpath = os.path.join(_cache_root(), f"server_minsum_{sig}.npz")
         if os.path.exists(cpath):
             z = np.load(cpath, allow_pickle=True)
             syms, cal = list(z["syms"]), z["cal"]
-            fields = {k: z[k] for k in F.MIN_FIELDS}
+            fields = {k: z[k] for k in F.MIN_FIELDS + MX.EXTRA_MIN_FIELDS if k in z.files}
             special = set(int(x) for x in z["special"])
             return F.MinutePanel(syms, cal, fields, special, {})
         per = {}
         for s in names:
             sd = st.load_symbol(s, upto=self.upto)
             if sd is not None:
-                per[s] = F.session_summary(sd)
+                per[s] = MX.session_summary(sd)
         nidx = per.get("_NIFTY50_min")
         cal = set()
         for v in per.values():
@@ -436,12 +437,13 @@ class ServerSource:
         cal = np.asarray(sorted(cal), np.int64)
         syms = [s for s in names if s in per and not s.startswith("_")] + [x for x in F.INDEX_MIN if x in per]
         S, T = len(syms), len(cal)
-        fields = {k: np.full((S, T), np.nan) for k in F.MIN_FIELDS}
+        fields = {k: np.full((S, T), np.nan) for k in F.MIN_FIELDS + MX.EXTRA_MIN_FIELDS}
         for i, s in enumerate(syms):
             z = per[s]
             j = np.searchsorted(cal, z["days"])
-            for k in F.MIN_FIELDS:
-                fields[k][i, j] = z[k]
+            for k in F.MIN_FIELDS + MX.EXTRA_MIN_FIELDS:
+                if k in z:
+                    fields[k][i, j] = z[k]
         # special sessions from the BASE names only (the 97): names added later (NIFTY 200, recent listings with no
         # bars before their listing) never change which sessions are special
         brows = [i for i, s in enumerate(syms) if not s.startswith("_") and s in base]

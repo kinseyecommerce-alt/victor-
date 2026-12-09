@@ -82,7 +82,7 @@ class SizeMismatch(RuntimeError):
 def trade_notional(c: G.Candidate, kind: str, sizes: dict | None = None) -> float:
     """Rs of one stock trade of candidate c booked at cost kind `kind`."""
     return float((sizes or SIZE_TABLES)[c.size][kind])
-ENTRY_MIN = G.ENTRY_MIN
+ENTRY_MIN = G.ENTRY_ALL               # ENTRY_MIN + the bg15 11:00 entry (lookups only)
 SQUARE_MIN = 915
 SCALP_MAX_MIN = 30
 
@@ -829,6 +829,50 @@ def r_idx_tsmom(ctx, L: int, mode: str, vol: str):
     return F._out(ok & (r < 0) & (r1 >= 0), -1, _fin(np.abs(r)))
 
 
+# ── bg15: opening-range breakout / VWAP deviation (minute grid, stocks; optional fields EXTRA_MIN_FIELDS) ────────
+def _mfield(M, name):
+    v = M.f.get(name)
+    return None if v is None else np.asarray(v, float)
+
+
+def r_orb(ctx, rng: str, buf: float, mode: str):
+    """Opening-range breakout: the 09:44 close (rng "15") / 10:59 close (rng "30") is beyond the 09:15-09:29 /
+    09:15-09:44 high or low by >= buf: with the break (cont) / against it (fade) from 09:45 / 11:00. No signal on a
+    session without the range fields (a bundle frozen before bg15)."""
+    M = ctx.minute
+    hk, lk, ck = ("h0929", "l0929", "c0944") if rng == "15" else ("h0944", "l0944", "c1059")
+    hi, lo, cc, pc = _mfield(M, hk), _mfield(M, lk), _mfield(M, ck), _mfield(M, "pc")
+    if hi is None or lo is None or cc is None:
+        z = np.zeros(M.shape, bool)
+        return F._out(z, 0, np.zeros(M.shape))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        up = cc / hi - 1.0
+        dn = lo / cc - 1.0
+        mv = np.abs(cc / pc - 1.0)
+    ok = np.isfinite(up) & np.isfinite(dn) & (mv <= F.MAX_GAP) & ctx.m("prev_ok")
+    brk_up = ok & (up >= buf - 1e-12) & (up > 0)
+    brk_dn = ok & (dn >= buf - 1e-12) & (dn > 0)
+    trig = F._stock_rows(M, brk_up | brk_dn)
+    dirn = np.where(brk_up, 1, np.where(brk_dn, -1, 0))
+    side = dirn if mode == "cont" else -dirn
+    return F._out(trig, side, np.where(brk_up, up, np.where(brk_dn, dn, np.nan)))
+
+
+def r_vwap_dev(ctx, x: float, mode: str):
+    """VWAP deviation: the 09:44 close is >= x above / below the 09:15-09:44 VWAP: with it (cont) / back to it (fade)
+    from 09:45."""
+    M = ctx.minute
+    vw, cc, pc = _mfield(M, "vw0944"), _mfield(M, "c0944"), _mfield(M, "pc")
+    if vw is None or cc is None:
+        z = np.zeros(M.shape, bool)
+        return F._out(z, 0, np.zeros(M.shape))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        dev = cc / vw - 1.0
+        mv = np.abs(cc / pc - 1.0)
+    trig = F._stock_rows(M, np.isfinite(dev) & (np.abs(dev) >= x - 1e-12) & (mv <= F.MAX_GAP) & ctx.m("prev_ok"))
+    return F._out(trig, F._sgn(dev) if mode == "cont" else -F._sgn(dev), np.abs(dev))
+
+
 EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
@@ -842,7 +886,7 @@ EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_
          "r_rel_open30": r_rel_open30, "r_overnight_mom": r_overnight_mom, "r_max_lottery": r_max_lottery,
          "r_ema_cross": r_ema_cross, "r_macd_cross": r_macd_cross, "r_supertrend": r_supertrend,
          "r_bollinger": r_bollinger, "r_idx_ema_cross": r_idx_ema_cross, "r_idx_macd": r_idx_macd,
-         "r_idx_tsmom": r_idx_tsmom}
+         "r_idx_tsmom": r_idx_tsmom, "r_orb": r_orb, "r_vwap_dev": r_vwap_dev}
 
 
 def block_fn(name: str):
