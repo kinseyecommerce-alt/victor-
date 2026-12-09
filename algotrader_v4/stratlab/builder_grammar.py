@@ -79,9 +79,11 @@ GRAMMAR_V12 = "bg12"
 GRAMMAR_V13 = "bg13"
 GRAMMAR_V14 = "bg14"
 GRAMMAR_V15 = "bg15"
+GRAMMAR_V16 = "bg16"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
-            GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14, GRAMMAR_V15)
-GRAMMAR_VERSION = GRAMMAR_V15             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14, GRAMMAR_V15,
+            GRAMMAR_V16)
+GRAMMAR_VERSION = GRAMMAR_V16             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -450,6 +452,44 @@ BLOCKS_BG15 = [
 ]
 BG15_BLOCKS = frozenset(b.name for b in BLOCKS_BG15)
 BLOCK.update({b.name: b for b in BLOCKS_BG15})
+S_TA2 = ("More of the classic indicators found in public Indian algo-trading repositories (Donchian / Turtle channel "
+         "breakouts, Stochastic, CCI, ADX / DI, Keltner channels, inside-bar breakouts, the narrow central pivot "
+         "range): trend followers say a break / cross starts a move that continues, the oscillators say an extreme "
+         "turning back reverts. Included because they are popular, judged by the same gates as every other sentence: "
+         "no published result is relied on.")
+# builder/v16 (bg16): more classic indicators, both sides (swing, futures both sides, intraday the next morning).
+BLOCKS_BG16 = [
+    _b("donchian_up", "daily", "be:r_donchian", {"n": (20, 55), "mode": ("up",)}, "", "long", S_TA2,
+       "the close is above the highest high of the previous {n} sessions"),
+    _b("donchian_down", "daily", "be:r_donchian", {"n": (20, 55), "mode": ("down",)}, "", "short", S_TA2,
+       "the close is below the lowest low of the previous {n} sessions"),
+    _b("stoch_up", "daily", "be:r_stoch", {"lvl": (20.0, 30.0), "mode": ("up",)}, "", "long", S_TA2,
+       "Stochastic(14, 3, 3) %K crosses above %D at or below {lvl}"),
+    _b("stoch_down", "daily", "be:r_stoch", {"lvl": (20.0, 30.0), "mode": ("down",)}, "", "short", S_TA2,
+       "Stochastic(14, 3, 3) %K crosses below %D at or above 100 - {lvl}"),
+    _b("cci_up", "daily", "be:r_cci", {"thr": (100.0, 200.0), "mode": ("up",)}, "", "long", S_TA2,
+       "CCI(20) crosses back above -{thr} today"),
+    _b("cci_down", "daily", "be:r_cci", {"thr": (100.0, 200.0), "mode": ("down",)}, "", "short", S_TA2,
+       "CCI(20) crosses back below +{thr} today"),
+    _b("adx_di_up", "daily", "be:r_adx_di", {"adx": (20.0, 25.0), "mode": ("up",)}, "", "long", S_TA2,
+       "+DI crosses above -DI today while ADX(14) >= {adx}"),
+    _b("adx_di_down", "daily", "be:r_adx_di", {"adx": (20.0, 25.0), "mode": ("down",)}, "", "short", S_TA2,
+       "-DI crosses above +DI today while ADX(14) >= {adx}"),
+    _b("keltner_up", "daily", "be:r_keltner", {"m": (1.5, 2.0), "mode": ("up",)}, "", "long", S_TA2,
+       "the close breaks above EMA(20) + {m} x ATR(10) today"),
+    _b("keltner_down", "daily", "be:r_keltner", {"m": (1.5, 2.0), "mode": ("down",)}, "", "short", S_TA2,
+       "the close breaks below EMA(20) - {m} x ATR(10) today"),
+    _b("inside_bar_up", "daily", "be:r_inside_bar", {"trend": ("any", "ma50"), "mode": ("up",)}, "", "long", S_TA2,
+       "after an inside bar the close breaks the mother bar's high (trend {trend})"),
+    _b("inside_bar_down", "daily", "be:r_inside_bar", {"trend": ("any", "ma50"), "mode": ("down",)}, "", "short",
+       S_TA2, "after an inside bar the close breaks the mother bar's low (trend {trend})"),
+    _b("cpr_narrow_up", "daily", "be:r_cpr_narrow", {"x": (0.001, 0.0025), "mode": ("up",)}, "", "long", S_TA2,
+       "the next session's central pivot range is <= {x:%} wide and the close is above it"),
+    _b("cpr_narrow_down", "daily", "be:r_cpr_narrow", {"x": (0.001, 0.0025), "mode": ("down",)}, "", "short", S_TA2,
+       "the next session's central pivot range is <= {x:%} wide and the close is below it"),
+]
+BG16_BLOCKS = frozenset(b.name for b in BLOCKS_BG16)
+BLOCK.update({b.name: b for b in BLOCKS_BG16})
 # builder/v11 (bg11): the futures agent's BUY side. Until bg10 the futures agent took only the sell / against / day
 # side of the daily stock blocks; every long-only daily stock block (bg1 .. bg10; scheduled-event blocks excluded:
 # a stock future carries no dividend and the event exits are CNC-specific) is added as a stock-FUTURES long.
@@ -524,6 +564,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.block in BG16_BLOCKS:
+            return GRAMMAR_V16                # a bg16 block exists only in bg16: always a new candidate
         if self.block in BG15_BLOCKS:
             return GRAMMAR_V15                # a bg15 block exists only in bg15: always a new candidate
         if self.block in BG14_BLOCKS:
@@ -571,7 +613,7 @@ class Candidate:
     def v1_key(self) -> str | None:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
-        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS or (
+        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS or (
                 self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
             return None                      # a re-sized bg3 / a bg4 trailing sentence is new: no twin in bg1 / bg2
         if not self.universe:
@@ -733,6 +775,8 @@ def grammar(agent: str, version: str | None = None) -> list:
         return _grammar_bg14(agent)
     if version == GRAMMAR_V15:
         return _grammar_bg15(agent)
+    if version == GRAMMAR_V16:
+        return _grammar_bg16(agent)
     if version not in (GRAMMAR_V2, GRAMMAR_V3):
         raise KeyError(version)
     out = []
@@ -844,6 +888,37 @@ def _grammar_bg9(agent: str) -> list:
                                 if ex[0] == "opt_signal":
                                     ex = ("opt_signal", "vix_pct50")
                                 rows.append((inst, "opt", b.name, p, "close", ex, f"{st}:{exp}"))
+    extra = []
+    for row in rows:
+        for u in universes_for(agent, row[2], row[0]):
+            extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+def _grammar_bg16(agent: str) -> list:
+    """bg15 byte for byte, then the BLOCKS_BG16 sentences under bg12's layout:
+      swing      every block under bg1's daily rules (longs CNC, shorts stock futures; every exit)
+      futures    the sell-side blocks under bg1's rules, then the buy-side blocks as stock-futures longs (as bg11)
+      intraday   every block traded the next morning (entries 09:15 / 09:20, bg7's previous-evening rule)"""
+    base = grammar(agent, GRAMMAR_V15)
+    rows = []
+    if agent in ("swing", "futures"):
+        rows += _grammar_bg1(agent, BLOCKS_BG16)
+    if agent == "futures":
+        for b in BLOCKS_BG16:
+            if b.side != "long":
+                continue
+            for p in b.combos():
+                for ex in _exits(agent):
+                    rows.append(("STOCKS", "fut", b.name, p, "next_open", ex, ""))
+    if agent == "intraday":
+        for b in BLOCKS_BG16:
+            for p in b.combos():
+                for en in ("o0915", "o0920"):
+                    for ex in _exits(agent):
+                        if ex[0] == "time" and ENTRY_MIN[ex[1]] <= ENTRY_MIN[en] + 30:
+                            continue
+                        rows.append(("STOCKS", "mis", b.name, p, en, ex, ""))
     extra = []
     for row in rows:
         for u in universes_for(agent, row[2], row[0]):

@@ -3269,7 +3269,7 @@ def test_bg15_is_bg14_plus_opening_range_vwap():
     assert len(c15) == 2016 and all(json.loads(c.key)[0] == "bg15" and c.v1_key is None for c in c15)
     assert {c.entry for c in c15} == {"o0945", "o1100"} and "o1100" not in G.ENTRY_MIN, "live fingerprint unchanged"
     assert all(not (c.exit[0] == "time" and G.ENTRY_ALL[c.exit[1]] <= G.ENTRY_ALL[c.entry] + 30) for c in c15)
-    for v in G.VERSIONS[:-1]:
+    for v in G.VERSIONS[:G.VERSIONS.index("bg15")]:
         assert not any(r[2] in G.BG15_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
 
 
@@ -3283,6 +3283,75 @@ def test_rule_v15_pinned_and_v14_unchanged():
         if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
                 not k.startswith("candidate_note"):
             assert r.get(k) == r14[k], k
+
+
+def test_bg16_indicator_signals():
+    import numpy as np
+    # Donchian: flat, then a step up / down -> one signal on the step day
+    c = np.full(120, 100.0)
+    c[80:] = 110.0
+    t, sd, _r, _h = BE.r_donchian(_C6(_P6([c])), 20, "up")
+    assert list(np.where(t[0])[0]) == [80] and sd[0, 80] == 1
+    assert not BE.r_donchian(_C6(_P6([c])), 20, "down")[0].any()
+    c2 = c.copy()
+    c2[80:] = 90.0
+    t2, s2, _r, _h = BE.r_donchian(_C6(_P6([c2])), 55, "down")
+    assert list(np.where(t2[0])[0]) == [80] and s2[0, 80] == -1
+    # oscillators on a decline then a rise: each up signal fires once near the turn, never in the decline
+    v = np.r_[np.linspace(200, 100, 130), np.linspace(100, 200, 130)]
+    P = _P6([v], h=[v * 1.01], l=[v * 0.99])
+    for fn, arg in ((BE.r_stoch, 20.0), (BE.r_cci, 100.0), (BE.r_adx_di, 20.0)):
+        t, sd, _r, _h = fn(_C6(P), arg, "up")
+        d = np.where(t[0])[0]
+        assert len(d) >= 1 and all(128 <= x <= 160 for x in d) and (sd[t] == 1).all(), (fn.__name__, d)
+        assert not fn(_C6(P), arg, "down")[0][0, 40:128].any(), fn.__name__
+    # Keltner: a quiet range, then a jump: fires on the jump day only (a fresh break)
+    k = np.full(120, 100.0)
+    k[100:] = 106.0
+    tk, sk, _r, _h = BE.r_keltner(_C6(_P6([k], h=[k + 1.0], l=[k - 1.0])), 1.5, "up")
+    assert list(np.where(tk[0])[0]) == [100] and sk[0, 100] == 1
+    # inside bar: mother bar at 50, inside bar at 51, close above the mother's high at 52
+    c3 = np.full(80, 100.0)
+    h3, l3 = c3 + 1.0, c3 - 1.0
+    h3[50], l3[50] = 105.0, 95.0
+    h3[51], l3[51] = 103.0, 97.0
+    c3[52], h3[52], l3[52] = 106.0, 106.5, 104.0
+    ti, si, _r, _h = BE.r_inside_bar(_C6(_P6([c3], h=[h3], l=[l3])), "any", "up")
+    assert list(np.where(ti[0])[0]) == [52] and si[0, 52] == 1
+    # narrow CPR: h 101 / l 99 / c 100.2 -> width 0.13 %, close above TC: long at 0.25 %, nothing at 0.1 %
+    c4 = np.full(30, 100.2)
+    P4 = _P6([c4], h=[np.full(30, 101.0)], l=[np.full(30, 99.0)])
+    assert BE.r_cpr_narrow(_C6(P4), 0.0025, "up")[0][0].all()
+    assert not BE.r_cpr_narrow(_C6(P4), 0.001, "up")[0].any()
+    assert not BE.r_cpr_narrow(_C6(P4), 0.0025, "down")[0].any()
+
+
+def test_bg16_is_bg15_plus_more_classic_indicators():
+    from agents import builder_promoted as BP
+    want = {"swing": 1680, "futures": 840, "intraday": 1344, "scalping": 0, "options": 0}
+    for a in G.AGENTS:
+        g15, g16 = G.grammar(a, "bg15"), G.grammar(a, "bg16")
+        assert g16[:len(g15)] == g15, a
+        assert len(g16) - len(g15) == want[a], (a, len(g16) - len(g15))
+    assert 4 * sum(G.grammar_sizes("bg16").values()) == 95052 == 79596 + 4 * sum(want.values())
+    c16 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg16") if c.version == "bg16"]
+    assert len(c16) == 15456 and all(json.loads(c.key)[0] == "bg16" and c.v1_key is None for c in c16)
+    assert {G.BLOCK[c.block].side for c in c16 if c.agent == "futures"} == {"long", "short"}
+    assert all(BP.supported(c) == (True, "") for c in c16 if c.agent in ("swing", "futures"))
+    for v in G.VERSIONS[:G.VERSIONS.index("bg16")]:
+        assert not any(r[2] in G.BG16_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
+
+
+def test_rule_v16_pinned_and_v15_unchanged():
+    r = B.load_rule(B.RULE_FILE_V16)
+    assert r["_sha256"] == B.RULE_SHA256_V16 == hashlib.sha256((HERE / "builder_rule_v16.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v16" and r["supersedes"]["sha256"] == B.RULE_SHA256_V15
+    assert r["grammar"]["version"] == "bg16" and r["grammar"]["sha256"] == G.grammar_sha256("bg16")
+    r15 = B.load_rule(B.RULE_FILE_V15)
+    for k in r15:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r15[k], k
 
 
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
