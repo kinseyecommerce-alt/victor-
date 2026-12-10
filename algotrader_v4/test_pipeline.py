@@ -5341,6 +5341,164 @@ run("options_r3 wc_fri: lab parity on the 3-year NIFTY data (15:00 plan vs every
 run("builder promoted strategies: live decisions == the builder engine on the 3-year lab data", t_bp_lab_parity)
 
 
+section("CANDIDATE AGENT — STRADDLE920-sl50-expiry NIFTY expiry-day 09:20 straddle (agents/candidate_straddle.py)")
+import agents.candidate_straddle as _STX
+from stratlab import straddle920 as _S920
+
+
+def t_stx_rule_parity():
+    """The agent's ATM strike, size and stop trigger equal the study's (sim_leg) on 3,000 random leg paths."""
+    import random as _rnd
+    assert _STX.STOP == 0.5 and _STX.VARIANT.days == "expiry" and _STX.LAB_ID == "STRADDLE920-sl50-expiry"
+    assert _STX.atm_strike(25_024.9) == 25_000 and _STX.atm_strike(25_025.1) == 25_050
+    for spot in (15_000.0, 20_000.0, 25_000.0, 30_000.0):
+        for d in (date(2024, 3, 1), date(2025, 6, 2), date(2026, 1, 6)):
+            assert _STX.straddle_qty(spot, _S920.lot_size(d)) == _S920.units_for(spot, d), (spot, d)
+    r = _rnd.Random(7)
+    n_stop = 0
+    for _ in range(3000):
+        o0 = r.uniform(20, 200)
+        px, bars = o0, {}
+        for m in range(_S920.ENTRY, 15 * 60 + 30):
+            o = px if m > _S920.ENTRY else o0
+            h = o * (1 + abs(r.gauss(0, 0.04)))
+            l = o * (1 - abs(r.gauss(0, 0.04)))
+            c = r.uniform(l, h)
+            bars[m] = (o, h, l, c)
+            px = c * (1 + r.gauss(0, 0.01))
+        sell, buy, m_exit, stopped = _S920.sim_leg(bars, o0, _STX.STOP)
+        m_live = _STX.stop_trigger([(m, b[0], b[1]) for m, b in bars.items()], _STX.stop_level(o0))
+        if stopped:
+            n_stop += 1
+            assert m_live == m_exit, (m_live, m_exit)
+        else:
+            assert m_live is None, m_live
+    assert n_stop > 300, n_stop
+
+
+_STX_DAY = date(2026, 11, 17)          # Tue: a NIFTY weekly expiry
+
+
+def _stx_quotes(spot=25_000.0, legs=None):
+    def fn(instruments):
+        out = {}
+        for ins in instruments:
+            sym = ins.split(":", 1)[1]
+            if sym == "NIFTY 50":
+                out[sym] = {"ltp": spot, "open": spot, "prev_close": spot, "bid": 0, "ask": 0, "volume": 0}
+            elif sym.startswith("NIFTY") and (legs is None or sym in legs):
+                m = (legs or {}).get(sym, 100.0)
+                out[sym] = {"ltp": m, "open": 0, "prev_close": 0, "bid": round(m - 0.5, 2), "ask": round(m + 0.5, 2),
+                            "volume": 1000}
+        return out
+    return fn
+
+
+@_ctx_va.contextmanager
+def _stx_env(now, quotes=None, bars=None, settle=None):
+    from agents.strategy_agents import ALL_AGENTS as _ALL
+    clk = [now]
+    qfn = [quotes or _stx_quotes()]
+    bars = bars if bars is not None else {}
+    p, _ = _fresh_perf()
+    a = _STX.ExpiryStraddleAgent()
+    a.state.running = True
+    prev = {k: getattr(settings, k) for k in ("trading_mode", "paper_data_source", "validated_only",
+                                             "validated_straddle_exp_enabled")}
+    prev_en = _bs_va.is_agent_enabled("opt_straddle_exp")
+    with _pb_isolated():
+        prev_agent = _ALL.get("opt_straddle_exp")
+        _ALL["opt_straddle_exp"] = a
+        settings.trading_mode, settings.paper_data_source = "PAPER", "KITE"
+        settings.validated_only, settings.validated_straddle_exp_enabled = True, True
+        _bs_va._agent_enabled["opt_straddle_exp"] = True
+        try:
+            with _patch.object(_STX, "now_ist", side_effect=lambda: clk[0]), \
+                 _patch.object(_perf_mod, "now_ist", side_effect=lambda: clk[0]), \
+                 _patch.object(_pb, "now_ist", side_effect=lambda: clk[0]), \
+                 _patch.object(_perf_mod, "performance", p), \
+                 _patch.object(_STX.VD, "quotes", side_effect=lambda ins: qfn[0](ins)), \
+                 _patch.object(_ORS_vs, "_instruments", side_effect=lambda: _vs_instruments(exp=_STX_DAY)), \
+                 _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: list(bars.get(sym, []))), \
+                 _patch.object(_STX, "nifty_settle_close", side_effect=lambda d: settle), \
+                 _patch.object(_sebi_x, "pre_order_check", return_value=(True, "ALGO-STX-015", "ok")):
+                yield a, clk, p, qfn
+        finally:
+            _ALL["opt_straddle_exp"] = prev_agent
+            for k, v in prev.items():
+                setattr(settings, k, v)
+            _bs_va._agent_enabled["opt_straddle_exp"] = prev_en
+
+
+def t_stx_live_path():
+    """09:20 on an expiry day: CE + PE of the ATM strike sold at the bid, 1 lot (65) at NIFTY 25,000; a leg whose bar
+    reached entry x 1.5 is bought back, the other leg runs to 15:15; the broker square-off leaves both alone; each leg
+    is booked once."""
+    import platform_scheduler as _mav_stx
+    ce, pe = _vs_tsym("CE", 25_000, _STX_DAY), _vs_tsym("PE", 25_000, _STX_DAY)
+    with _stx_env(_vs_at(_STX_DAY, 9, 20, 0)) as (a, clk, p, qfn):
+        out = asyncio.run(a.decide_and_enter())
+        assert sorted(out["opened"]) == sorted([ce, pe]), out
+        orders = _vs_orders("VAL-STX-S")
+        assert len(orders) == 2 and all(o["product"] == "NRML" and o["quantity"] == 65 and
+                                        o["transaction_type"] == "SELL" for o in orders), orders
+        legs = {x.symbol: x for x in a.positions()}
+        assert legs[ce].entry_px == 99.5 and legs[ce].meta["stop_px"] == 150.0
+        assert asyncio.run(a.decide_and_enter())["reason"] == "already_entered"
+        # 10:05: the CE's 10:02 bar reached 151 -> bought back; the PE stays
+        clk[0] = _vs_at(_STX_DAY, 10, 5, 15)
+        a_bars = {ce: [(600, 120.0, 130.0), (602, 140.0, 151.0)], pe: [(600, 90.0, 95.0)]}
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: a_bars.get(sym, [])):
+            hit = asyncio.run(a.check_stops())
+        assert hit == [ce] and [x.symbol for x in a.positions()] == [pe], hit
+        assert a.deviations.get("stop_fill_lag") == 1
+        # the 15:15 broker square-off leaves the PE; the agent's own 15:15 exit buys it back
+        clk[0] = _vs_at(_STX_DAY, 15, 15)
+        with _patch.object(_mav_stx, "send_telegram", _noop_async):
+            _mav_stx.PlatformScheduler.squareoff_book()
+        assert len(a.positions()) == 1
+        assert asyncio.run(a.exit_due()) == [pe] and not a.positions()
+        rows = [t for t in p.trades if t["strategy"] == "opt_straddle_exp"]
+        assert len(rows) == 2 and {t["symbol"] for t in rows} == {ce, pe} and all(t["product"] == "NRML" for t in rows)
+        assert all(_vs_rows(s)[0]["quantity"] == 0 for s in (ce, pe)), "paper rows flat"
+
+
+def t_stx_days_blocks_and_settlement():
+    # not an expiry day: nothing at all
+    with _stx_env(_vs_at(date(2026, 11, 16), 9, 20)) as (a, clk, p, qfn):
+        out = asyncio.run(a.decide_and_enter())
+        assert out["reason"] == "not_expiry_day" and not _vs_orders("VAL-STX-S") and a.done_today("entry")
+    # off by default (kill switch), LIVE refused, late window
+    with _stx_env(_vs_at(_STX_DAY, 9, 20)) as (a, clk, p, qfn):
+        settings.validated_straddle_exp_enabled = False
+        assert asyncio.run(a.decide_and_enter())["reason"] == "kill_switch"
+        settings.validated_straddle_exp_enabled = True
+        settings.trading_mode = "LIVE"
+        assert asyncio.run(a.decide_and_enter())["reason"] == "live_mode_refused"
+        settings.trading_mode = "PAPER"
+        clk[0] = _vs_at(_STX_DAY, 9, 21, 5)
+        assert asyncio.run(a.decide_and_enter())["reason"] == "entry_window_missed" and not a.positions()
+    # a missing leg quote: no order at all
+    ce = _vs_tsym("CE", 25_000, _STX_DAY)
+    with _stx_env(_vs_at(_STX_DAY, 9, 20), quotes=_stx_quotes(legs={ce: 100.0})) as (a, clk, p, qfn):
+        assert asyncio.run(a.decide_and_enter())["reason"] == "no_data:leg_quote" and not _vs_orders("VAL-STX-S")
+    # the process was down at 15:15: after 15:30 the legs settle once at intrinsic (NIFTY 25,120 -> CE 120, PE 0)
+    with _stx_env(_vs_at(_STX_DAY, 9, 20), settle=25_120.0) as (a, clk, p, qfn):
+        asyncio.run(a.decide_and_enter())
+        clk[0] = _vs_at(_STX_DAY, 15, 41)
+        res = asyncio.run(a.settle_due())
+        assert len(res) == 2 and not a.positions()
+        rows = {t["symbol"]: t for t in p.trades if t["strategy"] == "opt_straddle_exp"}
+        assert rows[ce]["exit"] == 120.0 and rows[_vs_tsym("PE", 25_000, _STX_DAY)]["exit"] == 0.0
+        assert a.deviations.get("missed_exit") == 2 and asyncio.run(a.settle_due()) == []
+
+
+run("straddle candidate: ATM / size / per-leg stop == the study (stratlab/straddle920) on 3,000 paths", t_stx_rule_parity)
+run("straddle candidate LIVE PATH: 09:20 sell CE+PE, leg stop, square-off untouched, 15:15 exit", t_stx_live_path)
+run("straddle candidate: expiry days only, off by default, LIVE refused, no partial entry, missed exit settles",
+    t_stx_days_blocks_and_settlement)
+
+
 # ══════════════════════════════════════════════════════════════════════════
 section("VALIDATED AGENTS — integration: VALIDATED_ONLY switch, scheduler, status")
 # ══════════════════════════════════════════════════════════════════════════

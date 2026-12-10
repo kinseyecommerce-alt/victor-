@@ -114,6 +114,9 @@ class Settings(BaseSettings):
     validated_wcfri_max_margin: float = 100_000.0
     validated_wcfri_max_loss: float = 40_000.0
     validated_wcfri_dd_kill: float = 60_000.0
+    # STRADDLE920-sl50-expiry candidate (agents/candidate_straddle.py): PAPER only, off by default
+    validated_straddle_exp_enabled: bool = False
+    validated_straddle_exp_dd_kill: float = 60_000.0     # ~2 x the study's worst single day without a stop
     # the builder's promoted strategies (agents/builder_promoted.py), off by default
     validated_builder_promoted_enabled: bool = False
     validated_builder_promoted_max_gross: float = 5_000_000.0   # all promoted strategies together, open at once
