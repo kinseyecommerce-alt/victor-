@@ -3455,6 +3455,134 @@ def test_rule_v17_pinned_and_v16_unchanged():
             assert r.get(k) == r16[k], k
 
 
+def test_bg18_signals():
+    import numpy as np
+    # consolidation breakout: 20 quiet sessions (span 2 %), then a close above their high -> long that day
+    c = np.full(80, 100.0)
+    c[60] = 104.0
+    P = _P6([c], h=[np.where(np.arange(80) == 60, 104.5, 101.0)], l=[np.full(80, 99.0)])
+    t, sd, _r, _h = BE.r_consol(_C6(P), 0.08, "up")
+    assert list(np.where(t[0])[0]) == [60] and sd[0, 60] == 1
+    assert not BE.r_consol(_C6(P), 0.08, "down")[0].any() and not BE.r_consol(_C6(P), 0.01, "up")[0].any()
+    # momentum gainer: 3 green sessions, rising closes, opens >= previous close
+    c2 = np.full(40, 100.0)
+    o2 = c2.copy()
+    for k, (oo, cc) in enumerate(((100.0, 101.0), (101.0, 102.0), (102.0, 103.0))):
+        o2[30 + k], c2[30 + k] = oo, cc
+    c2[33:] = 103.0
+    o2[33:] = 103.0
+    P2 = _P6([c2], h=[c2 + 0.5], l=[o2 - 0.5])
+    P2.o = o2
+    tm, sm, _r, _h = BE.r_mom3(_C6(P2), "any", "up")
+    assert list(np.where(tm[0])[0]) == [32] and sm[0, 32] == 1
+    assert not BE.r_mom3(_C6(P2), "rising", "up")[0].any(), "flat volume is not rising"
+    # oscillator / trend rules on a decline then a rise: up signals only around or after the turn
+    v = np.r_[np.linspace(200, 100, 130), np.linspace(100, 200, 130)]
+    P3 = _P6([v], h=[v * 1.01], l=[v * 0.999])
+    P3.o = np.r_[v[:1], v[:-1]][None, :]
+    for fn, arg in ((BE.r_rsi_sma, 50.0), (BE.r_psar, 20.0), (BE.r_ichimoku, "any")):
+        t, sd, _r, _h = fn(_C6(P3), arg, "up")
+        d = np.where(t[0])[0]
+        assert len(d) >= 1 and all(d >= 125) and (sd[t] == 1).all(), (fn.__name__, d)
+        dn = fn(_C6(P3), arg, "down")[0][0]
+        assert not dn[140:].any(), (fn.__name__, np.where(dn)[0])
+    # Heikin-Ashi: a decline, then a gap-up day whose low stays above the HA open -> the first green candle without
+    # a lower wick, after a red one: long that day only
+    hv = np.r_[np.linspace(200, 100, 40), np.full(10, 111.0)]
+    Ph = _P6([hv], h=[hv * 1.01], l=[hv * 0.99])
+    Ph.o = np.r_[hv[:1], hv[:-1]][None, :]
+    Ph.o[0, 40], Ph.h[0, 40], Ph.l[0, 40], Ph.c[0, 40] = 108.0, 112.0, 107.0, 111.0
+    th, shh, _r, _h = BE.r_heikin(_C6(Ph), 1, "up")
+    assert list(np.where(th[0])[0]) == [40] and shh[0, 40] == 1, np.where(th[0])[0]
+    assert not BE.r_heikin(_C6(Ph), 1, "down")[0][0, 30:].any()
+    # trend template: a long steady rise turns it on once (never on the way down)
+    u = np.r_[np.linspace(150, 100, 150), np.linspace(100, 220, 200)]
+    tt, st_, _r, _h = BE.r_trend_template(_C6(_P6([u], h=[u * 1.005], l=[u * 0.995])), 0.25, "up")
+    d = np.where(tt[0])[0]
+    assert len(d) == 1 and d[0] > 250 and st_[0, d[0]] == 1, d
+    # MA bounce: a close resting on SMA(20) for 3 sessions, then up and above it
+    w = np.full(60, 100.0)
+    w[50] = 101.0
+    tb, sb, _r, _h = BE.r_ma_bounce(_C6(_P6([w])), 20, "up")
+    assert list(np.where(tb[0])[0]) == [50] and sb[0, 50] == 1
+    # Heikin-Ashi of a constant bar is flat (no turn) and ha_open follows the recursion
+    ho, hc, hh, hl = BE.heikin_ashi(_P6([np.full(10, 100.0)]))
+    assert np.allclose(ho, 100.0) and np.allclose(hc, 100.0)
+
+    # minute: open = low / high (09:15-09:29) and the morning surge on a hand-built minute panel
+    class _M:
+        pass
+    M = _M()
+    M.syms = ["AAA", "BBB", "CCC", "_NIFTY50_min"]
+    M.six = {sym: i for i, sym in enumerate(M.syms)}
+    M.stocks = [0, 1, 2]
+    one = np.ones((4, 1))
+    M.f = {"o0915": one * 100.0, "pc": one * 100.0,
+           "l0929": np.array([[100.0], [98.0], [99.0], [99.0]]), "h0929": np.array([[102.0], [100.0], [101.0], [101.0]]),
+           "c0929": np.array([[101.5], [98.5], [100.5], [100.0]]),
+           "c1059": np.array([[104.0], [95.0], [101.0], [100.0]])}
+    M.shape = (4, 1)
+
+    class _CM:
+        minute = M
+
+        def m(self, name):
+            assert name == "prev_ok"
+            return np.ones(M.shape, bool)
+    to, so, _r, _h = BE.r_ohl(_CM(), 0.001, "cont")
+    assert to[0, 0] and so[0, 0] == 1 and to[1, 0] and so[1, 0] == -1 and not to[2, 0] and not to[3, 0]
+    tf, sf, _r, _h = BE.r_ohl(_CM(), 0.001, "fade")
+    assert (tf == to).all() and (sf[to] == -so[to]).all()
+    ts, ss, _r, _h = BE.r_surge(_CM(), 0.03, "fade")
+    assert ts[0, 0] and ss[0, 0] == -1 and ts[1, 0] and ss[1, 0] == 1 and not ts[2, 0] and not ts[3, 0]
+    M.f.pop("c1059")
+    assert not BE.r_surge(_CM(), 0.03, "cont")[0].any(), "no field (an older bundle): no signal"
+
+    # index: RSI vs its average after a decline, and a tight-range breakout on NIFTY 50's closes
+    P5 = _P6([v])
+    P5.nifty = {"o": v.copy(), "c": v}
+    ti, si, _r, _h = BE.r_idx_rsi_sma(_C6(P5), 50.0, "up")
+    d = np.where(ti[0])[0]
+    assert len(d) >= 1 and all(d >= 125) and (si[ti] == 1).all(), d
+    q = np.full(60, 100.0)
+    q[40] = 103.0
+    P6 = _P6([q])
+    P6.nifty = {"o": q.copy(), "c": q}
+    tq, sq, _r, _h = BE.r_idx_consol(_C6(P6), 0.04, "up")
+    assert list(np.where(tq[0])[0]) == [40] and sq[0, 40] == 1
+
+
+def test_bg18_gives_every_agent_github_rules():
+    want = {"swing": 1800, "futures": 1060, "intraday": 1632, "scalping": 144, "options": 384}
+    for a in G.AGENTS:
+        g17, g18 = G.grammar(a, "bg17"), G.grammar(a, "bg18")
+        assert g18[:len(g17)] == g17, a
+        assert len(g18) - len(g17) == want[a], (a, len(g18) - len(g17))
+    assert 4 * sum(G.grammar_sizes("bg18").values()) == 126460 == 106380 + 4 * sum(want.values())
+    c18 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg18") if c.version == "bg18"]
+    assert len(c18) == 20080 and all(json.loads(c.key)[0] == "bg18" and c.v1_key is None for c in c18)
+    assert {c.agent for c in c18} == set(G.AGENTS), "every agent gets new sentences"
+    assert {c.block for c in c18 if c.agent == "options"} == {b.name for b in G.BLOCKS_BG18_IDX}
+    assert {c.instrument for c in c18 if c.agent == "futures"} == {"STOCKS", "NIFTY", "BANKNIFTY"}
+    assert all(not (c.exit[0] == "time" and G.ENTRY_ALL[c.exit[1]] <= G.ENTRY_ALL[c.entry] + 30) for c in c18
+               if c.agent in ("intraday", "scalping"))
+    assert all(BE.EXTRA[G.BLOCK[b].fn.split(":", 1)[1]] for b in G.BG18_BLOCKS)
+    for v in G.VERSIONS[:G.VERSIONS.index("bg18")]:
+        assert not any(r[2] in G.BG18_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
+
+
+def test_rule_v18_pinned_and_v17_unchanged():
+    r = B.load_rule(B.RULE_FILE_V18)
+    assert r["_sha256"] == B.RULE_SHA256_V18 == hashlib.sha256((HERE / "builder_rule_v18.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v18" and r["supersedes"]["sha256"] == B.RULE_SHA256_V17
+    assert r["grammar"]["version"] == "bg18" and r["grammar"]["sha256"] == G.grammar_sha256("bg18")
+    r17 = B.load_rule(B.RULE_FILE_V17)
+    for k in r17:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r17[k], k
+
+
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
 
 

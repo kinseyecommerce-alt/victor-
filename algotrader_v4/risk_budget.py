@@ -193,6 +193,7 @@ def _hard_caps(a) -> dict:
              "opt_wcfri": {"lots": settings.validated_wcfri_lots, "max_margin": settings.validated_wcfri_max_margin,
                            "max_loss": settings.validated_wcfri_max_loss},
              "bld_promoted": {"max_gross": settings.validated_builder_promoted_max_gross},
+             "opt_straddle_exp": {"dd_kill": settings.validated_straddle_exp_dd_kill},
              "pead_h60": {"max_gross": settings.validated_pead_max_gross,
                           "max_positions": settings.validated_pead_max_positions}}.get(n, {})
     return {**st, **extra}

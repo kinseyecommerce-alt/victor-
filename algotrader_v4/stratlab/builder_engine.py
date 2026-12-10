@@ -1108,6 +1108,294 @@ def r_idx_donchian(ctx, n: int, mode: str):
     return F._out(_row(np.isfinite(lo) & (c < lo)) > 0, -1, _row(_fin(1.0 - c / lo)))
 
 
+# ── bg18: rules from public Indian algo repositories (survey 10 Dec 2026): consolidation breakouts (VCP / Darvas),
+#    the trend template, momentum-gainer candles, RSI vs its own average, MA bounces, Ichimoku, Parabolic SAR,
+#    Heikin-Ashi turns (daily stock); open = high / low and the morning surge (minute); NIFTY RSI-average and
+#    consolidation breakouts (index) ──────────────────────────────────────────────────────────────────────────────
+def r_consol(ctx, x: float, mode: str):
+    """Consolidation (VCP / Darvas box) breakout: the previous 20 sessions' range (highest high / lowest low - 1) is
+    <= x and today's close breaks above that high (up: long) / below that low (down: short)."""
+    P = ctx.daily
+    hi = _roll(P.h, 20, "max", 20, include_current=False)
+    lo = _roll(P.l, 20, "min", 20, include_current=False)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rng = hi / lo - 1.0
+    ok = ca_clean(P, 21) & np.isfinite(rng) & (rng <= x + 1e-12) & np.isfinite(P.c)
+    if mode == "up":
+        return F._out(ok & (P.c > hi), 1, _fin(-rng))
+    return F._out(ok & (P.c < lo), -1, _fin(-rng))
+
+
+def r_trend_template(ctx, near: float, mode: str = "up"):
+    """Minervini's trend template turns true today (false yesterday): close > SMA50 > SMA150 > SMA200, SMA200 above
+    its value 20 sessions ago, close >= 1.3 x the 250-session low and within `near` of the 250-session high: long."""
+    P = ctx.daily
+    s50, s150, s200 = _roll(P.c, 50, "mean", 45), _roll(P.c, 150, "mean", 135), _roll(P.c, 200, "mean", 180)
+    hi = _roll(P.h, 250, "max", 200)
+    lo = _roll(P.l, 250, "min", 200)
+    with np.errstate(invalid="ignore"):
+        t = (np.isfinite(s200) & np.isfinite(F.lag(s200, 20)) & (P.c > s50) & (s50 > s150) & (s150 > s200)
+             & (s200 > F.lag(s200, 20)) & (P.c >= 1.3 * lo) & (P.c >= (1.0 - near) * hi))
+    t1 = F.lag(t.astype(float), 1)
+    ok = ca_clean(P, 251) & t & (t1 == 0)
+    return F._out(ok, 1, _fin(P.c / hi))
+
+
+def r_mom3(ctx, vol: str, mode: str):
+    """Momentum gainer: 3 sessions in a row green (close > open) with rising closes, each open >= the previous close
+    (up: long; down: 3 red, falling closes, each open <= the previous close: short); vol "rising": volumes rise too."""
+    P = ctx.daily
+    ok = ca_clean(P, 4)
+    for k in range(3):
+        o, c, pc = (P.o, P.c, F.lag(P.c, 1)) if k == 0 else (F.lag(P.o, k), F.lag(P.c, k), F.lag(P.c, k + 1))
+        with np.errstate(invalid="ignore"):
+            ok = ok & ((c > o) & (c > pc) & (o >= pc) if mode == "up" else (c < o) & (c < pc) & (o <= pc))
+        if vol == "rising":
+            with np.errstate(invalid="ignore"):
+                ok = ok & ((P.v if k == 0 else F.lag(P.v, k)) > F.lag(P.v, k + 1))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r3 = P.c / F.lag(P.c, 3) - 1.0
+    return F._out(ok, 1 if mode == "up" else -1, _fin(np.abs(r3)))
+
+
+def r_rsi_sma(ctx, lvl: float, mode: str):
+    """RSI(14) crosses above its own 9-session average while RSI <= lvl (up: long) / below it while RSI >= 100 - lvl
+    (down: short)."""
+    P = ctx.daily
+    r = rsi_n(P.c, 14)
+    sm = _roll(r, 9, "mean", 9)
+    x, x1 = r - sm, F.lag(r - sm, 1)
+    ok = ca_clean(P, 30) & np.isfinite(x) & np.isfinite(x1)
+    if mode == "up":
+        return F._out(ok & (x > 0) & (x1 <= 0) & (r <= lvl + 1e-9), 1, _fin(lvl - r))
+    return F._out(ok & (x < 0) & (x1 >= 0) & (r >= 100.0 - lvl - 1e-9), -1, _fin(r - (100.0 - lvl)))
+
+
+def r_ma_bounce(ctx, n: int, mode: str):
+    """Reversal at a moving average: the last 3 closes are within 1.5 % of SMA(n) and today's close is above it and
+    up on the day (up: long) / below it and down on the day (down: short)."""
+    P = ctx.daily
+    n = int(n)
+    sma = _roll(P.c, n, "mean", int(n * 0.9))
+    ok = ca_clean(P, n + 1) & np.isfinite(sma)
+    for k in range(3):
+        ck, sk = (P.c, sma) if k == 0 else (F.lag(P.c, k), F.lag(sma, k))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ok = ok & (np.abs(ck / sk - 1.0) <= 0.015)
+    c1 = F.lag(P.c, 1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        d = np.abs(P.c / sma - 1.0)
+    if mode == "up":
+        return F._out(ok & (P.c > sma) & (P.c > c1), 1, _fin(-d))
+    return F._out(ok & (P.c < sma) & (P.c < c1), -1, _fin(-d))
+
+
+def r_ichimoku(ctx, tk: str, mode: str):
+    """Ichimoku (9, 26, 52): today's close breaks above the cloud (up: long) / below it (down: short) after closing
+    inside or beyond it on the other side yesterday; tk "cross" also needs Tenkan above (below) Kijun."""
+    P = ctx.daily
+    def mid(n):
+        return (_roll(P.h, n, "max", n) + _roll(P.l, n, "min", n)) / 2.0
+    ten, kij = mid(9), mid(26)
+    sa = F.lag((ten + kij) / 2.0, 26)
+    sb = F.lag(mid(52), 26)
+    top, bot = np.fmax(sa, sb), np.fmin(sa, sb)
+    top = np.where(np.isfinite(sa) & np.isfinite(sb), top, np.nan)
+    bot = np.where(np.isfinite(sa) & np.isfinite(sb), bot, np.nan)
+    c1 = F.lag(P.c, 1)
+    ok = ca_clean(P, 80) & np.isfinite(top) & np.isfinite(F.lag(top, 1)) & np.isfinite(c1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if mode == "up":
+            ok = ok & (P.c > top) & (c1 <= F.lag(top, 1))
+            if tk == "cross":
+                ok = ok & (ten > kij)
+            return F._out(ok, 1, _fin(P.c / top - 1.0))
+        ok = ok & (P.c < bot) & (c1 >= F.lag(bot, 1))
+        if tk == "cross":
+            ok = ok & (ten < kij)
+        return F._out(ok, -1, _fin(1.0 - P.c / bot))
+
+
+def _adx14(P) -> np.ndarray:
+    h, l = np.asarray(P.h, float), np.asarray(P.l, float)
+    up, dn = h - F.lag(h, 1), F.lag(l, 1) - l
+    pdm = np.where(np.isfinite(up) & np.isfinite(dn) & (up > dn) & (up > 0), up, 0.0)
+    mdm = np.where(np.isfinite(up) & np.isfinite(dn) & (dn > up) & (dn > 0), dn, 0.0)
+    bad = ~(np.isfinite(h) & np.isfinite(l))
+    pdm[bad], mdm[bad] = np.nan, np.nan
+    atr = _wilder(_true_range(P), 14)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pdi = 100.0 * _wilder(pdm, 14) / atr
+        mdi = 100.0 * _wilder(mdm, 14) / atr
+        dx = 100.0 * np.abs(pdi - mdi) / (pdi + mdi)
+    return _wilder(dx, 14)
+
+
+def psar_dir(ctx, step: float = 0.02, cap: float = 0.2) -> np.ndarray:
+    """[symbols x sessions] Parabolic SAR (Wilder, step 0.02, max 0.2) trend: +1 up, -1 down, 0 undefined; sessions
+    in order, a NaN bar keeps the state."""
+    key = f"d:psar:{step}:{cap}"
+    if key in ctx._c:
+        return ctx._c[key]
+    P = ctx.daily
+    h, l = np.asarray(P.h, float), np.asarray(P.l, float)
+    S, T = h.shape
+    out = np.zeros((S, T), np.int8)
+    dr = np.zeros(S, np.int8)
+    sar = np.full(S, np.nan)
+    ep = np.full(S, np.nan)
+    af = np.full(S, step)
+    ph, pl = np.full(S, np.nan), np.full(S, np.nan)
+    for t in range(T):
+        hh, ll = h[:, t], l[:, t]
+        good = np.isfinite(hh) & np.isfinite(ll)
+        start = good & (dr == 0) & np.isfinite(ph)
+        # start: up if today's high is above yesterday's high
+        su = start & (hh >= ph)
+        sd = start & ~su
+        dr = np.where(su, 1, np.where(sd, -1, dr)).astype(np.int8)
+        sar = np.where(su, pl, np.where(sd, ph, sar))
+        ep = np.where(su, hh, np.where(sd, ll, ep))
+        af = np.where(start, step, af)
+        run = good & ~start & (dr != 0)
+        nsar = sar + af * (ep - sar)
+        upr, dnr = run & (dr == 1), run & (dr == -1)
+        nsar = np.where(upr, np.fmin(nsar, np.fmin(pl, np.where(np.isfinite(pl), pl, nsar))), nsar)
+        nsar = np.where(dnr, np.fmax(nsar, np.fmax(ph, np.where(np.isfinite(ph), ph, nsar))), nsar)
+        flip_dn = upr & (ll < nsar)
+        flip_up = dnr & (hh > nsar)
+        new_ep_up = upr & ~flip_dn & (hh > ep)
+        new_ep_dn = dnr & ~flip_up & (ll < ep)
+        af = np.where(new_ep_up | new_ep_dn, np.minimum(af + step, cap), af)
+        ep = np.where(new_ep_up, hh, np.where(new_ep_dn, ll, ep))
+        sar = np.where(run, nsar, sar)
+        sar = np.where(flip_dn, ep, np.where(flip_up, ep, sar))
+        ep = np.where(flip_dn, ll, np.where(flip_up, hh, ep))
+        af = np.where(flip_dn | flip_up, step, af)
+        dr = np.where(flip_dn, -1, np.where(flip_up, 1, dr)).astype(np.int8)
+        out[:, t] = np.where(good, dr, 0)
+        ph, pl = np.where(good, hh, ph), np.where(good, ll, pl)
+    ctx._c[key] = out
+    return out
+
+
+def r_psar(ctx, adx: float, mode: str):
+    """Parabolic SAR flips today (up: long / down: short) while ADX(14) >= adx."""
+    P = ctx.daily
+    d = psar_dir(ctx).astype(float)
+    d1 = F.lag(d, 1)
+    ax = _adx14(P)
+    ok = ca_clean(P, 40) & np.isfinite(ax) & (ax >= adx - 1e-9) & np.isfinite(d1)
+    if mode == "up":
+        return F._out(ok & (d == 1) & (d1 == -1), 1, _fin(ax))
+    return F._out(ok & (d == -1) & (d1 == 1), -1, _fin(ax))
+
+
+def heikin_ashi(P) -> tuple:
+    """(ha_open, ha_close, ha_high, ha_low) of the daily bars (ha_open seeded with (o + c) / 2; a NaN bar re-seeds)."""
+    o, h, l, c = (np.asarray(x, float) for x in (P.o, P.h, P.l, P.c))
+    hc = (o + h + l + c) / 4.0
+    ho = np.full(o.shape, np.nan)
+    for t in range(o.shape[1]):
+        prev = ho[:, t - 1] if t else np.full(o.shape[0], np.nan)
+        pc = hc[:, t - 1] if t else np.full(o.shape[0], np.nan)
+        seed = (o[:, t] + c[:, t]) / 2.0
+        ho[:, t] = np.where(np.isfinite(prev) & np.isfinite(pc), (prev + pc) / 2.0, seed)
+    hh = np.fmax(h, np.fmax(ho, hc))
+    hl = np.fmin(l, np.fmin(ho, hc))
+    return ho, hc, hh, hl
+
+
+def r_heikin(ctx, k: int, mode: str):
+    """Heikin-Ashi turn: today's HA candle is green with no lower wick after k red ones (up: long) / red with no upper
+    wick after k green ones (down: short)."""
+    P = ctx.daily
+    key = "d:ha"
+    if key not in ctx._c:
+        ctx._c[key] = heikin_ashi(P)
+    ho, hc, hh, hl = ctx._c[key]
+    tol = 1e-9 * np.abs(hc)
+    ok = ca_clean(P, int(k) + 2) & np.isfinite(ho) & np.isfinite(hc)
+    with np.errstate(invalid="ignore"):
+        if mode == "up":
+            ok = ok & (hc > ho) & (ho - hl <= tol)
+            for j in range(1, int(k) + 1):
+                ok = ok & (F.lag(hc, j) < F.lag(ho, j))
+        else:
+            ok = ok & (hc < ho) & (hh - ho <= tol)
+            for j in range(1, int(k) + 1):
+                ok = ok & (F.lag(hc, j) > F.lag(ho, j))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        body = np.abs(hc / ho - 1.0)
+    return F._out(ok, 1 if mode == "up" else -1, _fin(body))
+
+
+def r_ohl(ctx, tol: float, mode: str):
+    """Open = Low / Open = High: the 09:15 open is within tol of the 09:15-09:29 low and the 09:29 close is above the
+    open (long side) / within tol of the high and the close below (short side); cont = that side, fade = against,
+    from 09:30. No signal without the range fields (bundles before bg15)."""
+    M = ctx.minute
+    o, hi, lo, cc, pc = (_mfield(M, k) for k in ("o0915", "h0929", "l0929", "c0929", "pc"))
+    if hi is None or lo is None:
+        z = np.zeros(M.shape, bool)
+        return F._out(z, 0, np.zeros(M.shape))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        at_lo = (o - lo) / o <= tol + 1e-12
+        at_hi = (hi - o) / o <= tol + 1e-12
+        mv = np.abs(cc / pc - 1.0)
+        r = cc / o - 1.0
+    ok = np.isfinite(r) & (mv <= F.MAX_GAP) & ctx.m("prev_ok")
+    lng = ok & at_lo & ~at_hi & (cc > o)
+    sht = ok & at_hi & ~at_lo & (cc < o)
+    trig = F._stock_rows(M, lng | sht)
+    dirn = np.where(lng, 1, np.where(sht, -1, 0))
+    return F._out(trig, dirn if mode == "cont" else -dirn, np.abs(r))
+
+
+def r_surge(ctx, x: float, mode: str):
+    """Morning surge: by 10:59 the stock is >= x from the previous close (either side): with it (cont) / against it
+    (fade, the repositories' 'morning surge short' and its mirror) from 11:00."""
+    M = ctx.minute
+    cc, pc = _mfield(M, "c1059"), _mfield(M, "pc")
+    if cc is None:
+        z = np.zeros(M.shape, bool)
+        return F._out(z, 0, np.zeros(M.shape))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = cc / pc - 1.0
+    trig = F._stock_rows(M, np.isfinite(r) & (np.abs(r) >= x - 1e-12) & (np.abs(r) <= F.MAX_GAP) & ctx.m("prev_ok"))
+    return F._out(trig, F._sgn(r) if mode == "cont" else -F._sgn(r), np.abs(r))
+
+
+def r_idx_rsi_sma(ctx, lvl: float, mode: str):
+    """NIFTY 50's RSI(14) crosses above its 9-session average while <= lvl (up: long) / below it while >= 100 - lvl
+    (down: short)."""
+    _o, c = _nifty(ctx)
+    r = rsi_n(c[None, :], 14)
+    sm = _roll(r, 9, "mean", 9)
+    x = (r - sm)[0]
+    x1 = np.r_[np.nan, x[:-1]]
+    r = r[0]
+    ok = np.isfinite(x) & np.isfinite(x1)
+    if mode == "up":
+        return F._out(_row(ok & (x > 0) & (x1 <= 0) & (r <= lvl + 1e-9)) > 0, 1, _row(r))
+    return F._out(_row(ok & (x < 0) & (x1 >= 0) & (r >= 100.0 - lvl - 1e-9)) > 0, -1, _row(r))
+
+
+def r_idx_consol(ctx, x: float, mode: str):
+    """NIFTY 50's previous 20 closes span <= x (highest / lowest - 1) and today's close breaks above the highest (up:
+    long) / below the lowest (down: short)."""
+    _o, c = _nifty(ctx)
+    c2 = c[None, :]
+    hi = _roll(c2, 20, "max", 20, include_current=False)[0]
+    lo = _roll(c2, 20, "min", 20, include_current=False)[0]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rng = hi / lo - 1.0
+    ok = np.isfinite(rng) & (rng <= x + 1e-12)
+    if mode == "up":
+        return F._out(_row(ok & (c > hi)) > 0, 1, _row(_fin(-rng)))
+    return F._out(_row(ok & (c < lo)) > 0, -1, _row(_fin(-rng)))
+
+
 EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
@@ -1125,7 +1413,10 @@ EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_
          "r_donchian": r_donchian, "r_stoch": r_stoch, "r_cci": r_cci, "r_adx_di": r_adx_di,
          "r_keltner": r_keltner, "r_inside_bar": r_inside_bar, "r_cpr_narrow": r_cpr_narrow,
          "r_rel_open": r_rel_open, "r_open15": r_open15, "r_willr": r_willr, "r_idx_rsi14": r_idx_rsi14,
-         "r_idx_boll": r_idx_boll, "r_idx_donchian": r_idx_donchian}
+         "r_idx_boll": r_idx_boll, "r_idx_donchian": r_idx_donchian,
+         "r_consol": r_consol, "r_trend_template": r_trend_template, "r_mom3": r_mom3, "r_rsi_sma": r_rsi_sma,
+         "r_ma_bounce": r_ma_bounce, "r_ichimoku": r_ichimoku, "r_psar": r_psar, "r_heikin": r_heikin,
+         "r_ohl": r_ohl, "r_surge": r_surge, "r_idx_rsi_sma": r_idx_rsi_sma, "r_idx_consol": r_idx_consol}
 
 
 def block_fn(name: str):

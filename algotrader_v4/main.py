@@ -163,6 +163,7 @@ class AgentEnablesRequest(BaseModel):
     opt_ic2510: bool | None = None    # VALIDATED_IC2510_ENABLED
     opt_wcfri: bool | None = None     # VALIDATED_WCFRI_ENABLED
     bld_promoted: bool | None = None  # VALIDATED_BUILDER_PROMOTED_ENABLED
+    opt_straddle_exp: bool | None = None  # VALIDATED_STRADDLE_EXP_ENABLED
     pead_h60: bool | None = None      # VALIDATED_PEAD_ENABLED stays the master flag
 
 
