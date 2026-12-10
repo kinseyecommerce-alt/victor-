@@ -1572,6 +1572,627 @@ def r_idx_ma_bounce(ctx, n: int, mode: str):
         t = ok & ((c2 > sma) & (c2 > c1) if mode == "up" else (c2 < sma) & (c2 < c1))
     return F._out(t, 1 if mode == "up" else -1, _fin(-d))
 
+
+# ── bg20: regular calendar / anomaly rules for every agent: the stock turn of the month (weekday count, so the
+#    backtest and the live forward run decide identically), the Monday reversal of a large Friday move (stocks and
+#    NIFTY), the low-volatility anomaly (a stock entering the calm end of the cross-section above its 200-day mean),
+#    the afternoon trend (09:44 -> 14:29, from 14:30) and a calm-VIX NIFTY trend entry ──────────────────────────────
+def _weekday(cal) -> np.ndarray:
+    return (_cal_dates(cal).astype("datetime64[D]").view("int64") - 4) % 7      # 1970-01-01 was a Thursday: Mon = 0
+
+
+def _weekdays_left_in_month(cal) -> np.ndarray:
+    """Weekdays AFTER each session's date up to the end of its calendar month (weekends only, no holiday calendar)."""
+    d = _cal_dates(cal).astype("datetime64[D]")
+    nxt = (d.astype("datetime64[M]") + 1).astype("datetime64[D]")
+    return np.busday_count(d + 1, nxt)
+
+
+def r_tom_stock(ctx, off: int, trend: str):
+    """Turn of the month (stocks): the evening when `off` weekdays of the calendar month are left after today (enter at
+    the next open, ride into the new month); trend "sma200": the close above its 200-session mean. Long."""
+    P = ctx.daily
+    left = _weekdays_left_in_month(P.cal)
+    day = (left == int(off))[None, :]
+    ok = np.broadcast_to(day, P.shape) & np.isfinite(P.c)
+    if trend == "sma200":
+        sma = _roll(P.c, 200, "mean", 180)
+        with np.errstate(invalid="ignore"):
+            ok = ok & ca_clean(P, 201) & (P.c > sma)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r20 = P.c / F.lag(P.c, 20) - 1.0
+    return F._out(ok, 1, _fin(-np.abs(np.nan_to_num(r20, nan=0.0)) + 1.0))
+
+
+def r_weekend_rev(ctx, x: float, mode: str):
+    """Monday reversal: on a Friday the stock moved >= x (down: fell -> long at Monday's open; up: rose -> short)."""
+    P = ctx.daily
+    fri = np.broadcast_to((_weekday(P.cal) == 4)[None, :], P.shape)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = P.c / F.lag(P.c, 1) - 1.0
+    ok = fri & ca_clean(P, 2) & np.isfinite(r) & (np.abs(r) <= 0.20)
+    if mode == "down":
+        return F._out(ok & (r <= -x + 1e-12), 1, _fin(-r))
+    return F._out(ok & (r >= x - 1e-12), -1, _fin(r))
+
+
+def r_low_vol(ctx, q: float, mode: str = "up"):
+    """Low-volatility anomaly: the stock's 60-session volatility of daily log returns enters the lowest q of all stocks
+    with one that day (it was above yesterday) while the close is above its 200-session mean: long."""
+    P = ctx.daily
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lr = np.log(P.c / F.lag(P.c, 1))
+    vol = _roll(lr, 60, "std", 55)
+    ok_clean = ca_clean(P, 201)
+    vol = np.where(ok_clean, vol, np.nan)
+    import pandas as pd
+    pct = pd.DataFrame(vol).rank(axis=0, pct=True).to_numpy()
+    sma = _roll(P.c, 200, "mean", 180)
+    with np.errstate(invalid="ignore"):
+        inn = np.isfinite(pct) & (pct <= q + 1e-12)
+        was = F.lag(inn.astype(float), 1)
+        ok = inn & (was == 0) & (P.c > sma)
+    return F._out(ok, 1, _fin(-vol))
+
+
+def r_aft_trend(ctx, x: float, mode: str):
+    """Afternoon trend: from the 09:44 close to the 14:29 close the stock moved >= x (either side) and is still on
+    the same side of yesterday's close: with it (cont) / against it (fade) from 14:30."""
+    M = ctx.minute
+    c1, c2, pc = _mfield(M, "c0944"), _mfield(M, "c1429"), _mfield(M, "pc")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = c2 / c1 - 1.0
+        d = c2 / pc - 1.0
+    ok = (np.isfinite(r) & np.isfinite(d) & (np.abs(r) >= x - 1e-12) & (np.sign(r) == np.sign(d))
+          & (np.abs(d) <= F.MAX_GAP) & ctx.m("prev_ok"))
+    trig = F._stock_rows(M, ok)
+    return F._out(trig, F._sgn(r) if mode == "cont" else -F._sgn(r), np.abs(r))
+
+
+def r_idx_weekend_rev(ctx, x: float, mode: str):
+    """NIFTY 50 Monday reversal: on a Friday NIFTY moved >= x (down: fell -> long at the next open; up: short)."""
+    _o, c = _nifty(ctx)
+    fri = _weekday(ctx.daily.cal) == 4
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = c / np.r_[np.nan, c[:-1]] - 1.0
+    ok = fri & np.isfinite(r)
+    if mode == "down":
+        return F._out(_row(ok & (r <= -x + 1e-12)) > 0, 1, _row(_fin(-r)))
+    return F._out(_row(ok & (r >= x - 1e-12)) > 0, -1, _row(_fin(r)))
+
+
+def r_idx_calm(ctx, p: float, mode: str = "up"):
+    """Calm-market trend: India VIX's 252-session percentile falls to <= p today (it was above yesterday) while NIFTY 50
+    closes above its 50-session mean: long."""
+    vp = np.asarray(ctx.d("vix_pct"), float)
+    _o, c = _nifty(ctx)
+    sma = _roll(c[None, :], 50, "mean", 45)[0]
+    vp1 = np.r_[np.nan, vp[:-1]]
+    with np.errstate(invalid="ignore"):
+        ok = np.isfinite(vp) & np.isfinite(vp1) & (vp <= p + 1e-12) & (vp1 > p + 1e-12) & (c > sma)
+    return F._out(_row(ok) > 0, 1, _row(_fin(1.0 - vp)))
+
+
+# ── builder/v21 (bg21): rules from the wider internet survey (10 Dec 2026; rules only, no published result used) ──
+BM_KINDS = {"buyback": ("buyback", "buy back", "buy-back"), "bonus": ("bonus",)}
+
+
+def bm_next_kind(ctx, kind: str) -> np.ndarray:
+    """bm_next for board meetings whose PURPOSE names `kind` (BM_KINDS: buyback / bonus; results or not): [symbols x
+    sessions] int16 weekdays from session t to the next such meeting whose notice was public by t's close, 0 = none.
+    Frozen in the batch bundle as f_bm_<kind>."""
+    key = "d:bm_" + kind
+    if key in ctx._c:
+        return ctx._c[key]
+    import csv
+    import gzip
+    words = BM_KINDS[kind]
+    P = ctx.daily
+    cal = np.asarray(P.cal, np.int64)
+    T = len(cal)
+    out = np.zeros(P.shape, np.int16)
+    path = os.path.join(F.EVENTS, "boardmeet.csv.gz")
+    if os.path.exists(path) and T:
+        dates = _cal_dates(cal)
+        closes = cal * 10000 + 1530
+        with gzip.open(path, "rt", newline="") as fh:
+            for r in csv.DictReader(fh):
+                pur = (r.get("purpose") or "").lower()
+                if not any(w in pur for w in words):
+                    continue
+                s_ = P.six.get((r.get("symbol") or "").strip().upper())
+                nt, md = r.get("notice_ts") or "", r.get("meeting_date") or ""
+                if s_ is None or len(nt) < 16 or len(md) < 10:
+                    continue
+                ts = int(nt[0:4] + nt[5:7] + nt[8:10] + nt[11:13] + nt[14:16])
+                m = int(md.replace("-", ""))
+                j = int(np.searchsorted(closes, ts, side="right"))
+                k = int(np.searchsorted(cal, m))
+                if j >= min(k, T):
+                    continue
+                nb = np.busday_count(dates[j:min(k, T)], _d64(m)).astype(np.int16)
+                cur = out[s_, j:min(k, T)]
+                out[s_, j:min(k, T)] = np.where((cur == 0) | ((nb > 0) & (nb < cur)), nb, cur)
+    ctx._c[key] = out
+    return out
+
+
+def r_pre_meeting(ctx, kind: str, lead: int, mode: str):
+    """Board-meeting run-up for a buyback / bonus proposal (Indian practitioner rule): such a meeting is 2 .. lead
+    weekdays away (notice public by today's close): buy at the next open; pre = sell at the close before the meeting
+    (hold weekdays - 1), post = at the close of the session after it (hold weekdays + 1); the "event" exit."""
+    nb = bm_next_kind(ctx, kind).astype(np.int64)
+    trig = (nb >= 2) & (nb <= int(lead))
+    hold = np.where(trig, nb - 1 if mode == "pre" else nb + 1, 0).astype(np.int32)
+    return F._out(trig, 1, np.where(trig, 1.0 / np.maximum(nb, 1), np.nan), hold)
+
+
+def r_fip_mom(ctx, q: float, idt: float):
+    """Frog-in-the-pan momentum (Da, Gurun and Warachka 2014): the 12-1 return (close 21 sessions ago over the close
+    252 sessions ago) enters the top q of the cross-section while its information discreteness ID = sign(ret) x
+    (share of down days - share of up days) over those sessions is <= idt (a continuous, quiet climb). Long."""
+    P = ctx.daily
+    c21, c252 = F.lag(P.c, 21), F.lag(P.c, 252)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ret = c21 / c252 - 1.0
+        r1 = P.c / F.lag(P.c, 1) - 1.0
+    up = _roll(np.where(np.isfinite(r1), (r1 > 0).astype(float), np.nan), 231, "mean", 200)
+    dn = _roll(np.where(np.isfinite(r1), (r1 < 0).astype(float), np.nan), 231, "mean", 200)
+    up, dn = F.lag(up, 21), F.lag(dn, 21)
+    idv = np.sign(ret) * (dn - up)
+    ret = np.where(ca_clean(P, 253), ret, np.nan)
+    import pandas as pd
+    pct = pd.DataFrame(ret).rank(axis=0, pct=True).to_numpy()
+    with np.errstate(invalid="ignore"):
+        inn = np.isfinite(pct) & (pct >= 1.0 - q - 1e-12) & np.isfinite(idv) & (idv <= idt + 1e-12) & (ret > 0)
+        was = F.lag(inn.astype(float), 1)
+        ok = inn & (was == 0)
+    return F._out(ok, 1, _fin(-idv))
+
+
+def r_illiq(ctx, q: float, mv: float):
+    """Amihud illiquidity premium (Amihud 2002): on the first session of each month, buy the stocks in the most
+    illiquid q of the cross-section by the 250-session mean of |daily return| / traded value, among those trading at
+    least mv rupees a day on average (so the trade can be filled). Long."""
+    P = ctx.daily
+    cal = np.asarray(P.cal, np.int64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        val = P.c * P.v
+        r1 = P.c / F.lag(P.c, 1) - 1.0
+        a = np.where((val > 0) & np.isfinite(r1), np.abs(r1) / val, np.nan)
+    ill = _roll(a, 250, "mean", 220)
+    mval = _roll(np.where(val > 0, val, np.nan), 250, "mean", 220)
+    ok_clean = ca_clean(P, 251)
+    ill = np.where(ok_clean & (mval >= mv - 1e-6), ill, np.nan)
+    import pandas as pd
+    pct = pd.DataFrame(ill).rank(axis=0, pct=True).to_numpy()
+    first = np.r_[False, (cal[1:] // 100) != (cal[:-1] // 100)] if len(cal) else np.zeros(0, bool)
+    with np.errstate(invalid="ignore"):
+        ok = first[None, :] & np.isfinite(pct) & (pct >= 1.0 - q - 1e-12)
+    return F._out(ok, 1, _fin(pct))
+
+
+EXPIRY_TUESDAY_FROM = 20250901     # NSE index expiries moved from Thursday to Tuesday (SEBI, 1 Sep 2025)
+
+
+def monthly_expiry(yyyymm: int) -> int:
+    """The nominal NIFTY / BANKNIFTY monthly expiry of a month (no holiday shift): its last Thursday, from Sep 2025
+    its last Tuesday. yyyymmdd."""
+    y, m = divmod(int(yyyymm), 100)
+    end = (np.datetime64(f"{y:04d}-{m:02d}", "M") + 1).astype("datetime64[D]") - 1
+    wd = 3 if y * 100 + m < EXPIRY_TUESDAY_FROM // 100 else 1           # Mon = 0
+    back = (int((end.astype("datetime64[D]").view("int64") - 4) % 7) - wd) % 7   # 1970-01-01 was a Thursday (3)
+    d = end - back
+    return int(str(d).replace("-", ""))
+
+
+def r_idx_expiry_week(ctx, off: int):
+    """Monthly expiry week (Indian practitioner rule): the evening when `off` weekdays lie from today (included) to the
+    nominal monthly expiry (excluded; last Thursday, last Tuesday from Sep 2025; a weekday count, no holiday shift, so
+    the backtest and the live forward run decide identically): long NIFTY from the next open."""
+    cal = np.asarray(ctx.daily.cal, np.int64)
+    _o, c = _nifty(ctx)
+    ok = np.zeros(len(cal), bool)
+    if len(cal):
+        dates = _cal_dates(cal)
+        exp = np.array([monthly_expiry(int(d) // 100) for d in cal], np.int64)
+        exp = np.where(exp < cal, [monthly_expiry(int(d) // 100 + (89 if int(d) // 100 % 100 == 12 else 1))
+                                   for d in cal], exp)
+        left = np.array([np.busday_count(dates[t], _d64(int(exp[t]))) for t in range(len(cal))])
+        ok = (left == int(off)) & np.isfinite(c)
+    return F._out(_row(ok) > 0, 1, _row(np.ones(len(cal))))
+
+
+def r_idx_overnight(ctx, f: str):
+    """Overnight index premium (the night effect: index returns accrue mostly between the close and the next open):
+    buy NIFTY / BANKNIFTY futures at 15:21, sell at the next 09:15 auction; f "up" = only when the index is up on the
+    day at 15:20."""
+    M = ctx.minute
+    c, pc = _mfield(M, "c1520"), _mfield(M, "pc")
+    trig = np.zeros(M.shape, bool)
+    for nm in F.INDEX_MIN:
+        i = M.six[nm]
+        with np.errstate(invalid="ignore"):
+            ok = np.isfinite(c[i]) & np.isfinite(pc[i]) & (pc[i] > 0)
+            if f == "up":
+                ok = ok & (c[i] > pc[i])
+        trig[i] = ok
+    trig &= ctx.m("prev_ok")
+    return F._out(trig, 1, 1.0)
+
+
+
+# ── builder/v22 (bg22): common screener / chart rules still missing (candles, volume, relative strength, squeeze) ──
+def _ret_to(c, k: int):
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return c / F.lag(c, k) - 1.0
+
+
+def r_engulf(ctx, x: float, mode: str):
+    """Engulfing candle after a move: up = yesterday red, today green with its body covering yesterday's body
+    (open <= yesterday's close, close >= yesterday's open) after a 5-session fall to yesterday of >= x: long; down =
+    the mirror image after a rise: short."""
+    P = ctx.daily
+    o, c = np.asarray(P.o, float), np.asarray(P.c, float)
+    o1, c1 = F.lag(o, 1), F.lag(c, 1)
+    r5 = F.lag(_ret_to(c, 5), 1)
+    ok = ca_clean(P, 7)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "up":
+            t = ok & (c1 < o1) & (c > o) & (o <= c1) & (c >= o1) & (r5 <= -x + 1e-12)
+            return F._out(t, 1, _fin((c - o) / (o1 - c1)))
+        t = ok & (c1 > o1) & (c < o) & (o >= c1) & (c <= o1) & (r5 >= x - 1e-12)
+        return F._out(t, -1, _fin((o - c) / (c1 - o1)))
+
+
+def r_hammer(ctx, x: float, mode: str):
+    """Hammer / shooting star after a move: up = the lower shadow >= 2 x the body, the upper shadow <= the body, the
+    close in the top 40 % of the range, after a 5-session fall to today of >= x: long; down = the mirror image (upper
+    shadow, close in the bottom 40 %) after a rise: short."""
+    P = ctx.daily
+    o, h, l, c = (np.asarray(a, float) for a in (P.o, P.h, P.l, P.c))
+    rng = h - l
+    body = np.abs(c - o)
+    lo_sh, up_sh = np.minimum(o, c) - l, h - np.maximum(o, c)
+    r5 = _ret_to(c, 5)
+    ok = ca_clean(P, 6) & (rng > 0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        pos = (c - l) / np.where(rng > 0, rng, np.nan)
+        if mode == "up":
+            t = ok & (lo_sh >= 2 * body) & (up_sh <= body) & (pos >= 0.6) & (r5 <= -x + 1e-12)
+            return F._out(t, 1, _fin(lo_sh / rng))
+        t = ok & (up_sh >= 2 * body) & (lo_sh <= body) & (pos <= 0.4) & (r5 >= x - 1e-12)
+        return F._out(t, -1, _fin(up_sh / rng))
+
+
+def r_pocket_pivot(ctx, n: int):
+    """Pocket pivot (Morales-Kacher): an up close on volume above the largest down-day volume of the previous 10
+    sessions, the close above its n-session mean. Long."""
+    P = ctx.daily
+    c, v = np.asarray(P.c, float), np.asarray(P.v, float)
+    c1 = F.lag(c, 1)
+    with np.errstate(invalid="ignore"):
+        dv = np.where(c < c1, v, 0.0)
+    dv = np.where(np.isfinite(c) & np.isfinite(c1), dv, np.nan)
+    mx = F.lag(_roll(dv, 10, "max", 8), 1)
+    sma = _roll(c, int(n), "mean", int(n))
+    ok = ca_clean(P, max(int(n), 12))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        t = ok & (c > c1) & (mx > 0) & (v > mx) & (c > sma)
+        return F._out(t, 1, _fin(v / mx))
+
+
+def r_rs_line(ctx, n: int, mode: str, lead: str = "any"):
+    """Relative strength line (close / NIFTY 50 close): up = a fresh n-session high of the line today (not
+    yesterday), close above its 50-session mean, lead "lead" = while the price itself is still below its n-session
+    high (the line leads): long; down = a fresh n-session low below the 50-session mean: short."""
+    P = ctx.daily
+    c = np.asarray(P.c, float)
+    _o, nc = _nifty(ctx)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rs = c / nc[None, :]
+    n = int(n)
+    hi, lo = _roll(rs, n, "max", n), _roll(rs, n, "min", n)
+    hi1, lo1 = F.lag(hi, 1), F.lag(lo, 1)
+    sma = _roll(c, 50, "mean", 45)
+    ok = ca_clean(P, n + 1) & np.isfinite(rs)
+    with np.errstate(invalid="ignore"):
+        if mode == "up":
+            t = ok & (rs >= hi - 1e-15) & (rs > hi1) & (c > sma)
+            if lead == "lead":
+                t = t & (c < _roll(c, n, "max", n) - 1e-12)
+            return F._out(t, 1, _fin(rs / hi1))
+        t = ok & (rs <= lo + 1e-15) & (rs < lo1) & (c < sma)
+        return F._out(t, -1, _fin(lo1 / rs))
+
+
+def _squeeze(c, look: int):
+    """(bandwidth squeezed in the last 5 sessions, upper band, lower band) of Bollinger(20, 2) on closes [rows x T]."""
+    sma = _roll(c, 20, "mean", 20)
+    sd = _roll(c, 20, "std", 20)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        bw = 4.0 * sd / sma
+    mn = F.lag(_roll(bw, int(look), "min", int(look)), 1)
+    rec = F.lag(_roll(bw, 5, "min", 5), 1)
+    with np.errstate(invalid="ignore"):
+        sq = np.isfinite(mn) & (rec <= mn * (1.0 + 1e-9))
+    return sq, sma + 2.0 * sd, sma - 2.0 * sd
+
+
+def r_squeeze(ctx, look: int, mode: str):
+    """Bollinger squeeze breakout: the band width (20, 2) hit its lowest of `look` sessions within the last 5
+    sessions, then the close breaks out of the band (up: above the upper band, long; down: below the lower, short),
+    yesterday's close inside it."""
+    P = ctx.daily
+    c = np.asarray(P.c, float)
+    sq, ub, lb = _squeeze(c, look)
+    c1, ub1, lb1 = F.lag(c, 1), F.lag(ub, 1), F.lag(lb, 1)
+    ok = ca_clean(P, int(look) + 21) & sq
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "up":
+            return F._out(ok & (c > ub) & (c1 <= ub1), 1, _fin(c / ub))
+        return F._out(ok & (c < lb) & (c1 >= lb1), -1, _fin(lb / c))
+
+
+def r_mfi(ctx, lvl: float, mode: str):
+    """Money Flow Index(14) on the typical price: crosses back above lvl (up: long) / back below 100 - lvl (down:
+    short)."""
+    P = ctx.daily
+    tp = (np.asarray(P.h, float) + np.asarray(P.l, float) + np.asarray(P.c, float)) / 3.0
+    mf = tp * np.asarray(P.v, float)
+    tp1 = F.lag(tp, 1)
+    ok_v = np.isfinite(tp) & np.isfinite(tp1) & np.isfinite(mf)
+    with np.errstate(invalid="ignore"):
+        pos = np.where(ok_v, np.where(tp > tp1, mf, 0.0), np.nan)
+        neg = np.where(ok_v, np.where(tp < tp1, mf, 0.0), np.nan)
+    sp, sn = _roll(pos, 14, "sum", 14), _roll(neg, 14, "sum", 14)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mfi = 100.0 * sp / (sp + sn)
+    m1 = F.lag(mfi, 1)
+    ok = ca_clean(P, 16) & np.isfinite(mfi) & np.isfinite(m1)
+    with np.errstate(invalid="ignore"):
+        if mode == "up":
+            return F._out(ok & (m1 <= lvl) & (mfi > lvl), 1, _fin(mfi - m1))
+        return F._out(ok & (m1 >= 100.0 - lvl) & (mfi < 100.0 - lvl), -1, _fin(m1 - mfi))
+
+
+def r_obv(ctx, n: int, mode: str):
+    """On-balance volume leads price: up = OBV (over the last n + 1 sessions) makes a fresh n-session high while the
+    close is below its own n-session high (accumulation): long; down = a fresh low while the close is above its
+    n-session low (distribution): short."""
+    P = ctx.daily
+    c, v = np.asarray(P.c, float), np.asarray(P.v, float)
+    n = int(n)
+    with np.errstate(invalid="ignore"):
+        step = np.nan_to_num(np.sign(c - F.lag(c, 1)) * v, nan=0.0)
+    obv = np.cumsum(step, axis=1)
+    hi, lo = _roll(obv, n, "max", n), _roll(obv, n, "min", n)
+    hi1, lo1 = F.lag(hi, 1), F.lag(lo, 1)
+    ok = ca_clean(P, n + 1) & np.isfinite(c)
+    vm = _roll(v, n, "mean", n)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "up":
+            t = ok & (obv >= hi) & (obv > hi1) & (c < _roll(c, n, "max", n) - 1e-12)
+            return F._out(t, 1, _fin((obv - hi1) / vm))
+        t = ok & (obv <= lo) & (obv < lo1) & (c > _roll(c, n, "min", n) + 1e-12)
+        return F._out(t, -1, _fin((lo1 - obv) / vm))
+
+
+def r_idx_engulf(ctx, x: float, mode: str):
+    """NIFTY 50 engulfing day (open / close bodies) after a 5-session move of >= x against it: up long, down short."""
+    o, c = _nifty(ctx)
+    o1, c1 = np.r_[np.nan, o[:-1]], np.r_[np.nan, c[:-1]]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r5 = c1 / np.r_[np.full(6, np.nan), c[:-6]][:len(c)] - 1.0
+        if mode == "up":
+            t = (c1 < o1) & (c > o) & (o <= c1) & (c >= o1) & (r5 <= -x + 1e-12)
+            return F._out(_row(t) > 0, 1, _row(_fin((c - o) / (o1 - c1))))
+        t = (c1 > o1) & (c < o) & (o >= c1) & (c <= o1) & (r5 >= x - 1e-12)
+        return F._out(_row(t) > 0, -1, _row(_fin((o - c) / (c1 - o1))))
+
+
+def r_idx_squeeze(ctx, look: int, mode: str):
+    """NIFTY 50 Bollinger squeeze breakout (r_squeeze on NIFTY 50's closes): up long, down short."""
+    _o, c = _nifty(ctx)
+    c = c[None, :]
+    sq, ub, lb = _squeeze(c, look)
+    c1, ub1, lb1 = F.lag(c, 1), F.lag(ub, 1), F.lag(lb, 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "up":
+            return F._out(sq & (c > ub) & (c1 <= ub1), 1, _fin(c / ub))
+        return F._out(sq & (c < lb) & (c1 >= lb1), -1, _fin(lb / c))
+
+
+
+# ── builder/v23 (bg23): option-chain sentiment from the stored F&O bhavcopy parts (PCR, open-interest walls) ──
+OPT_SENT_KEYS = ("idx_pcr", "idx_cw", "idx_pw", "stk_pcr", "stk_cw", "stk_pw")
+
+
+def _opt_dirs() -> list:
+    out = []
+    for d in (F.OLD_VIEW, F.NSE_NEW):
+        if d and os.path.abspath(d) not in [os.path.abspath(x) for x in out]:
+            out.append(d)
+    return out
+
+
+def opt_sent(ctx) -> dict:
+    """Option-chain sentiment per session from the F&O bhavcopy parts (<nse>/fo_parts/optidx and optstk, both eras):
+      idx_pcr [T]       NIFTY options: put OI / call OI over every expiry at the session's close
+      idx_cw / idx_pw   NIFTY nearest expiry: the strike with the largest call / put OI, as a distance from the
+                        underlying (strike / underlying - 1: unit-free, so a stock's corporate-action adjustment of the
+                        daily panel never mixes with unadjusted strikes)
+      stk_pcr, stk_cw, stk_pw [S x T]  the same per F&O stock (optstk aggregates)
+    NaN where a session has no part. Frozen in the batch bundle as f_os_<key>; any read error -> all NaN (no signal),
+    so a missing or malformed part can never break a batch's freeze."""
+    key = "d:opt_sent"
+    if key in ctx._c:
+        return ctx._c[key]
+    P = ctx.daily
+    T = len(P.cal)
+    out = {k: np.full(T, np.nan) for k in OPT_SENT_KEYS[:3]}
+    out.update({k: np.full(P.shape, np.nan) for k in OPT_SENT_KEYS[3:]})
+    try:
+        import glob
+        import hashlib
+        import json
+        h = hashlib.sha1(json.dumps([list(map(str, P.syms)), [int(x) for x in P.cal], "os1"]).encode())
+        for d in _opt_dirs():
+            for sub in ("optidx", "optstk"):
+                for f in sorted(glob.glob(os.path.join(d, "fo_parts", sub, "*.csv.gz"))):
+                    st = os.stat(f)
+                    h.update(f"{sub}/{os.path.basename(f)}:{st.st_size}:{int(st.st_mtime)}".encode())
+        cpath = F._cache(f"opt_sent_{h.hexdigest()[:16]}.npz")
+        if os.path.exists(cpath):                  # the parts are many small files: read them once per data state
+            z = np.load(cpath)
+            out = {k: z[k] for k in OPT_SENT_KEYS}
+        else:
+            _opt_sent_fill(P, out)
+            try:
+                np.savez_compressed(cpath, **{k: np.asarray(v, np.float32 if k.startswith("stk") else float)
+                                              for k, v in out.items()})
+            except OSError:
+                pass                               # no cache: the next freeze reads the parts again
+    except Exception:  # noqa: BLE001 - research input: no signal rather than a failed freeze
+        out = {k: np.full(T, np.nan) for k in OPT_SENT_KEYS[:3]}
+        out.update({k: np.full(P.shape, np.nan) for k in OPT_SENT_KEYS[3:]})
+    for k in OPT_SENT_KEYS[3:]:
+        out[k] = out[k].astype(np.float32)          # [S x T], mostly NaN: half the memory, compresses to little
+    ctx._c[key] = out
+    return out
+
+
+def _opt_sent_fill(P, out: dict) -> None:
+    import glob
+    import pandas as pd
+    tix = {int(d): i for i, d in enumerate(np.asarray(P.cal, np.int64))}
+    six = P.six if hasattr(P, "six") else {s: i for i, s in enumerate(P.syms)}
+    seen = set()
+    for d in _opt_dirs():
+        for f in sorted(glob.glob(os.path.join(d, "fo_parts", "optidx", "*.csv.gz"))):
+            day = int(os.path.basename(f)[:8])
+            t = tix.get(day)
+            if t is None or ("i", day) in seen:
+                continue
+            seen.add(("i", day))
+            try:
+                df = pd.read_csv(f, usecols=["symbol", "expiry", "strike", "type", "oi", "underlying"],
+                                 dtype={"symbol": str, "type": str, "expiry": str})
+            except Exception:  # noqa: BLE001 - one unreadable part: that session has no index sentiment
+                continue
+            df = df[df["symbol"] == "NIFTY"]
+            if not len(df):
+                continue
+            oi = pd.to_numeric(df["oi"], errors="coerce").fillna(0.0)
+            ce = df["type"].str.upper() == "CE"
+            co, po = float(oi[ce].sum()), float(oi[~ce].sum())
+            if co > 0:
+                out["idx_pcr"][t] = po / co
+            ex = df["expiry"].str.replace("-", "").astype(int)
+            fut = ex >= day
+            if not fut.any():
+                continue
+            m = fut & (ex == ex[fut].min())
+            und = pd.to_numeric(df["underlying"], errors="coerce")[m].median()
+            if not (np.isfinite(und) and und > 0):
+                continue
+            k = pd.to_numeric(df["strike"], errors="coerce")
+            for typ, col in ((ce, "idx_cw"), (~ce, "idx_pw")):
+                mm = m & typ
+                if mm.any() and oi[mm].max() > 0:
+                    out[col][t] = float(k[mm][oi[mm].idxmax()]) / und - 1.0
+        for f in sorted(glob.glob(os.path.join(d, "fo_parts", "optstk", "*.csv.gz"))):
+            day = int(os.path.basename(f)[:8])
+            t = tix.get(day)
+            if t is None or ("s", day) in seen:
+                continue
+            seen.add(("s", day))
+            try:
+                df = pd.read_csv(f, dtype={"symbol": str, "expiry": str})
+            except Exception:  # noqa: BLE001 - one unreadable part: that session has no stock sentiment
+                continue
+            if not len(df) or not {"symbol", "expiry", "call_oi", "put_oi"} <= set(df.columns):
+                continue
+            for c in ("max_call_oi_strike", "max_put_oi_strike", "underlying"):
+                if c not in df.columns:        # older aggregates may lack a column: no wall that day
+                    df[c] = np.nan
+            df["ex"] = df["expiry"].str.replace("-", "").astype(int)
+            for c in ("call_oi", "put_oi", "max_call_oi_strike", "max_put_oi_strike", "underlying"):
+                df[c] = pd.to_numeric(df[c], errors="coerce")
+            tot = df.groupby("symbol")[["call_oi", "put_oi"]].sum()
+            near = df[df["ex"] >= day].sort_values("ex").drop_duplicates("symbol", keep="first").set_index("symbol")
+            for sym, r in tot.iterrows():
+                i = six.get(str(sym).strip().upper())
+                if i is None:
+                    continue
+                if r["call_oi"] > 0:
+                    out["stk_pcr"][i, t] = r["put_oi"] / r["call_oi"]
+                if sym in near.index:
+                    n = near.loc[sym]
+                    u = n["underlying"]
+                    if np.isfinite(u) and u > 0:
+                        out["stk_cw"][i, t] = n["max_call_oi_strike"] / u - 1.0
+                        out["stk_pw"][i, t] = n["max_put_oi_strike"] / u - 1.0
+
+
+def _fresh(x):
+    x = np.asarray(x, bool)
+    return x & ~(F.lag(x.astype(float), 1) > 0)
+
+
+def r_idx_pcr(ctx, p: float, mode: str):
+    """NIFTY put-call ratio (open interest, every expiry) at an extreme of its previous 252 sessions, contrarian:
+    high = PCR percentile rising to >= p (crowded puts) -> long; low = falling to <= 1 - p (crowded calls) -> short."""
+    pcr = opt_sent(ctx)["idx_pcr"]
+    pct = F.trailing_rank_pct(pcr, 252, 200)
+    with np.errstate(invalid="ignore"):
+        if mode == "high":
+            return F._out(_row(_fresh(pct >= p - 1e-12)) > 0, 1, _row(_fin(pct)))
+        return F._out(_row(_fresh(pct <= 1.0 - p + 1e-12)) > 0, -1, _row(_fin(1.0 - pct)))
+
+
+def r_idx_oi_wall(ctx, x: float, mode: str):
+    """NIFTY nearest-expiry open-interest walls (the strikes with the largest call / put OI): support = the index
+    closes within x above the put wall (first day) -> long; resist = within x below the call wall -> short; break_up =
+    the close goes above the call wall (yesterday at or below it) -> long; break_down = below the put wall -> short."""
+    o = opt_sent(ctx)
+    cw, pw = o["idx_cw"], o["idx_pw"]
+    cw1, pw1 = np.r_[np.nan, cw[:-1]], np.r_[np.nan, pw[:-1]]
+    with np.errstate(invalid="ignore"):
+        if mode == "support":
+            return F._out(_row(_fresh((pw <= 0) & (pw >= -x - 1e-12))) > 0, 1, _row(_fin(x + pw)))
+        if mode == "resist":
+            return F._out(_row(_fresh((cw >= 0) & (cw <= x + 1e-12))) > 0, -1, _row(_fin(x - cw)))
+        if mode == "break_up":
+            return F._out(_row((cw < 0) & (cw1 >= 0)) > 0, 1, _row(_fin(-cw)))
+        return F._out(_row((pw > 0) & (pw1 <= 0)) > 0, -1, _row(_fin(pw)))
+
+
+def r_stk_pcr(ctx, p: float, mode: str):
+    """A stock's put-call ratio (open interest, every expiry) at an extreme of its last 120 sessions (today
+    included), contrarian: high (percentile rising to >= p) -> long; low (falling to <= 1 - p) -> short."""
+    import pandas as pd
+    pcr = opt_sent(ctx)["stk_pcr"]
+    pct = pd.DataFrame(pcr.T).rolling(120, min_periods=100).rank(pct=True).to_numpy().T
+    pct = np.where(np.isfinite(pcr), pct, np.nan)
+    with np.errstate(invalid="ignore"):
+        if mode == "high":
+            return F._out(_fresh(pct >= p - 1e-12), 1, _fin(pct))
+        return F._out(_fresh(pct <= 1.0 - p + 1e-12), -1, _fin(1.0 - pct))
+
+
+def r_stk_oi_wall(ctx, mode: str, x: float = 0.0):
+    """A stock's nearest-expiry OI walls: break_up = the close moves above the largest-call-OI strike (yesterday at or
+    below it) -> long (call writers cover); break_down = below the largest-put-OI strike -> short."""
+    o = opt_sent(ctx)
+    cw, pw = o["stk_cw"], o["stk_pw"]
+    cw1, pw1 = F.lag(cw, 1), F.lag(pw, 1)
+    with np.errstate(invalid="ignore"):
+        if mode == "break_up":
+            return F._out((cw < -x) & (cw1 >= 0), 1, _fin(-cw))
+        return F._out((pw > x) & (pw1 <= 0), -1, _fin(pw))
+
+
 EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
@@ -1595,7 +2216,15 @@ EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_
          "r_ohl": r_ohl, "r_surge": r_surge, "r_idx_rsi_sma": r_idx_rsi_sma, "r_idx_consol": r_idx_consol,
          "r_vcp": r_vcp, "r_vol_dry": r_vol_dry, "r_camarilla": r_camarilla, "r_cpr_pos": r_cpr_pos,
          "r_golden": r_golden, "r_pdhl": r_pdhl, "r_candle2": r_candle2, "r_idx_mom3": r_idx_mom3,
-         "r_idx_ma_bounce": r_idx_ma_bounce}
+         "r_idx_ma_bounce": r_idx_ma_bounce,
+         "r_tom_stock": r_tom_stock, "r_weekend_rev": r_weekend_rev, "r_low_vol": r_low_vol,
+         "r_aft_trend": r_aft_trend, "r_idx_weekend_rev": r_idx_weekend_rev, "r_idx_calm": r_idx_calm,
+         "r_pre_meeting": r_pre_meeting, "r_fip_mom": r_fip_mom, "r_illiq": r_illiq,
+         "r_idx_expiry_week": r_idx_expiry_week, "r_idx_overnight": r_idx_overnight,
+         "r_engulf": r_engulf, "r_hammer": r_hammer, "r_pocket_pivot": r_pocket_pivot, "r_rs_line": r_rs_line,
+         "r_squeeze": r_squeeze, "r_mfi": r_mfi, "r_obv": r_obv, "r_idx_engulf": r_idx_engulf,
+         "r_idx_squeeze": r_idx_squeeze, "r_idx_pcr": r_idx_pcr, "r_idx_oi_wall": r_idx_oi_wall,
+         "r_stk_pcr": r_stk_pcr, "r_stk_oi_wall": r_stk_oi_wall}
 
 
 def block_fn(name: str):
