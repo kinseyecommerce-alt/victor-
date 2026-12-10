@@ -3980,6 +3980,115 @@ def test_rule_v21_pinned_and_v20_unchanged():
             assert r.get(k) == r20[k], k
 
 
+
+def test_bg22_signals():
+    import numpy as np
+    base = [100.0] * 10 + [98.0, 96.0, 94.0, 92.0]
+    # engulfing: red day 13, then a green body covering it after an 8 % fall
+    c = np.array(base + [94.0, 94.0, 94.0, 94.0])
+    P = _P6([c])
+    P.o = c.copy()
+    P.o[13], P.o[14] = 93.0, 91.5
+    t, sd, _r, _h = BE.r_engulf(_C6(P), 0.06, "up")
+    assert list(np.where(t[0])[0]) == [14] and sd[0, 14] == 1
+    assert not BE.r_engulf(_C6(P), 0.03, "down")[0].any()
+    # hammer on day 14
+    c = np.array(base + [93.0, 93.0, 93.0])
+    h, l = c * 1.001, c * 0.999
+    h[14], l[14] = 93.2, 89.0
+    P = _P6([c], h=[h], l=[l])
+    P.o[0, 14] = 92.5
+    t, sd, _r, _h = BE.r_hammer(_C6(P), 0.06, "up")
+    assert list(np.where(t[0])[0]) == [14] and sd[0, 14] == 1
+    assert not BE.r_hammer(_C6(P), 0.03, "down")[0].any()
+    # pocket pivot: an up day on 5x volume over a quiet zig-zag
+    T = 80
+    c = 100.0 + 0.1 * (np.arange(T) % 2)
+    c[70] = 102.0
+    v = np.full(T, 1000.0)
+    v[70] = 5000.0
+    for n in (10, 50):
+        t, sd, _r, _h = BE.r_pocket_pivot(_C6(_P6([c], v=[v])), n)
+        assert list(np.where(t[0])[0]) == [70] and sd[0, 70] == 1, n
+    # relative strength line: NIFTY flat, the stock flat then rising from session 150
+    T = 200
+    c = np.where(np.arange(T) < 150, 100.0, 100.0 + 0.5 * (np.arange(T) - 149))
+    P = _P6([c])
+    P.nifty = {"o": np.full(T, 100.0), "c": np.full(T, 100.0)}
+    t, sd, _r, _h = BE.r_rs_line(_C6(P), 55, "up", "any")
+    d = np.where(t[0])[0]
+    assert d[0] == 150 and (d >= 150).all() and (sd[t] == 1).all()
+    assert not BE.r_rs_line(_C6(P), 55, "up", "lead")[0].any(), "the price leads: no lead signal"
+    assert not BE.r_rs_line(_C6(P), 55, "down")[0].any()
+    # squeeze: noisy, then 30 quiet sessions, then a close far above the band
+    rng = np.random.default_rng(5)
+    c = 100.0 + rng.standard_normal(200) * 2.0
+    c[150:180] = 100.0 + 0.01 * (np.arange(30) % 2)
+    c[180] = 103.0
+    c[181:] = 103.0
+    t, sd, _r, _h = BE.r_squeeze(_C6(_P6([c])), 60, "up")
+    assert 180 in np.where(t[0])[0] and sd[0, 180] == 1
+    assert not BE.r_squeeze(_C6(_P6([c])), 60, "down")[0][0, 150:].any()
+    P = _P6([c])
+    P.nifty = {"o": c.copy(), "c": c}
+    ti, si, _r, _h = BE.r_idx_squeeze(_C6(P), 60, "up")
+    assert (ti[0] == t[0]).all()
+    # money flow: 41 falling sessions (to 80 at session 40), then up days from 41: MFI(14) crosses 20 on the third (43)
+    c = np.r_[100.0 - 0.5 * np.arange(41), 80.0 + np.arange(1, 10)]
+    t, sd, _r, _h = BE.r_mfi(_C6(_P6([c], h=[c], l=[c])), 20.0, "up")
+    assert list(np.where(t[0])[0]) == [43], np.where(t[0])
+    # on-balance volume rises while the price drifts down
+    T = 80
+    up = np.arange(T) % 2 == 1
+    c = np.where(up, 101.0, 100.0)
+    v = np.full(T, 1000.0)
+    k = np.arange(40, T)
+    c[40:] = np.where(up[40:], 100.5, 99.9) - 0.05 * (k - 40)
+    v[40:] = np.where(up[40:], 3000.0, 1000.0)
+    t, sd, _r, _h = BE.r_obv(_C6(_P6([c], v=[v])), 20, "up")
+    d = np.where(t[0])[0]
+    assert len(d) and (d >= 40).all() and up[d].all() and (sd[t] == 1).all(), d
+    assert not BE.r_obv(_C6(_P6([c], v=[v])), 20, "down")[0][0, 40:].any()
+    # NIFTY engulfing
+    c = np.array(base + [94.0, 94.0])
+    o = c.copy()
+    o[13], o[14] = 93.0, 91.5
+    P = _P6([c])
+    P.nifty = {"o": o, "c": c}
+    t, sd, _r, _h = BE.r_idx_engulf(_C6(P), 0.02, "up")
+    assert list(np.where(t[0])[0]) == [14] and sd[0, 14] == 1
+
+
+def test_bg22_adds_chart_rules():
+    want = {"swing": 1680, "futures": 1000, "intraday": 1344, "scalping": 0, "options": 384}
+    for a in G.AGENTS:
+        g21, g22 = G.grammar(a, "bg21"), G.grammar(a, "bg22")
+        assert g22[:len(g21)] == g21, a
+        assert len(g22) - len(g21) == want[a], (a, len(g22) - len(g21))
+    assert 4 * sum(G.grammar_sizes("bg22").values()) == 171388 == 153756 + 4 * sum(want.values())
+    c22 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg22") if c.version == "bg22"]
+    assert len(c22) == 17632 == len({c.key for c in c22})
+    assert all(json.loads(c.key)[0] == "bg22" and c.v1_key is None for c in c22)
+    assert {c.block for c in c22 if c.agent == "options"} == {b.name for b in G.BLOCKS_BG22_IDX}
+    assert {c.instrument for c in c22 if c.agent == "futures"} == {"STOCKS", "NIFTY", "BANKNIFTY"}
+    assert all(BE.EXTRA[G.BLOCK[b].fn.split(":", 1)[1]] for b in G.BG22_BLOCKS)
+    for v in G.VERSIONS[:G.VERSIONS.index("bg22")]:
+        assert not any(r[2] in G.BG22_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
+
+
+def test_rule_v22_pinned_and_v21_unchanged():
+    r = B.load_rule(B.RULE_FILE_V22)
+    assert r["_sha256"] == B.RULE_SHA256_V22 == hashlib.sha256((HERE / "builder_rule_v22.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v22" and r["supersedes"]["sha256"] == B.RULE_SHA256_V21
+    assert r["grammar"]["version"] == "bg22" and r["grammar"]["sha256"] == G.grammar_sha256("bg22")
+    r21 = B.load_rule(B.RULE_FILE_V21)
+    assert r21["grammar"]["sha256"] == G.grammar_sha256("bg21"), "bg21 unchanged"
+    for k in r21:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r21[k], k
+
+
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
 
 

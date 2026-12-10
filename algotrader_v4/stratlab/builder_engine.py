@@ -1821,6 +1821,188 @@ def r_idx_overnight(ctx, f: str):
     return F._out(trig, 1, 1.0)
 
 
+
+# ── builder/v22 (bg22): common screener / chart rules still missing (candles, volume, relative strength, squeeze) ──
+def _ret_to(c, k: int):
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return c / F.lag(c, k) - 1.0
+
+
+def r_engulf(ctx, x: float, mode: str):
+    """Engulfing candle after a move: up = yesterday red, today green with its body covering yesterday's body
+    (open <= yesterday's close, close >= yesterday's open) after a 5-session fall to yesterday of >= x: long; down =
+    the mirror image after a rise: short."""
+    P = ctx.daily
+    o, c = np.asarray(P.o, float), np.asarray(P.c, float)
+    o1, c1 = F.lag(o, 1), F.lag(c, 1)
+    r5 = F.lag(_ret_to(c, 5), 1)
+    ok = ca_clean(P, 7)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "up":
+            t = ok & (c1 < o1) & (c > o) & (o <= c1) & (c >= o1) & (r5 <= -x + 1e-12)
+            return F._out(t, 1, _fin((c - o) / (o1 - c1)))
+        t = ok & (c1 > o1) & (c < o) & (o >= c1) & (c <= o1) & (r5 >= x - 1e-12)
+        return F._out(t, -1, _fin((o - c) / (c1 - o1)))
+
+
+def r_hammer(ctx, x: float, mode: str):
+    """Hammer / shooting star after a move: up = the lower shadow >= 2 x the body, the upper shadow <= the body, the
+    close in the top 40 % of the range, after a 5-session fall to today of >= x: long; down = the mirror image (upper
+    shadow, close in the bottom 40 %) after a rise: short."""
+    P = ctx.daily
+    o, h, l, c = (np.asarray(a, float) for a in (P.o, P.h, P.l, P.c))
+    rng = h - l
+    body = np.abs(c - o)
+    lo_sh, up_sh = np.minimum(o, c) - l, h - np.maximum(o, c)
+    r5 = _ret_to(c, 5)
+    ok = ca_clean(P, 6) & (rng > 0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        pos = (c - l) / np.where(rng > 0, rng, np.nan)
+        if mode == "up":
+            t = ok & (lo_sh >= 2 * body) & (up_sh <= body) & (pos >= 0.6) & (r5 <= -x + 1e-12)
+            return F._out(t, 1, _fin(lo_sh / rng))
+        t = ok & (up_sh >= 2 * body) & (lo_sh <= body) & (pos <= 0.4) & (r5 >= x - 1e-12)
+        return F._out(t, -1, _fin(up_sh / rng))
+
+
+def r_pocket_pivot(ctx, n: int):
+    """Pocket pivot (Morales-Kacher): an up close on volume above the largest down-day volume of the previous 10
+    sessions, the close above its n-session mean. Long."""
+    P = ctx.daily
+    c, v = np.asarray(P.c, float), np.asarray(P.v, float)
+    c1 = F.lag(c, 1)
+    with np.errstate(invalid="ignore"):
+        dv = np.where(c < c1, v, 0.0)
+    dv = np.where(np.isfinite(c) & np.isfinite(c1), dv, np.nan)
+    mx = F.lag(_roll(dv, 10, "max", 8), 1)
+    sma = _roll(c, int(n), "mean", int(n))
+    ok = ca_clean(P, max(int(n), 12))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        t = ok & (c > c1) & (mx > 0) & (v > mx) & (c > sma)
+        return F._out(t, 1, _fin(v / mx))
+
+
+def r_rs_line(ctx, n: int, mode: str, lead: str = "any"):
+    """Relative strength line (close / NIFTY 50 close): up = a fresh n-session high of the line today (not
+    yesterday), close above its 50-session mean, lead "lead" = while the price itself is still below its n-session
+    high (the line leads): long; down = a fresh n-session low below the 50-session mean: short."""
+    P = ctx.daily
+    c = np.asarray(P.c, float)
+    _o, nc = _nifty(ctx)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rs = c / nc[None, :]
+    n = int(n)
+    hi, lo = _roll(rs, n, "max", n), _roll(rs, n, "min", n)
+    hi1, lo1 = F.lag(hi, 1), F.lag(lo, 1)
+    sma = _roll(c, 50, "mean", 45)
+    ok = ca_clean(P, n + 1) & np.isfinite(rs)
+    with np.errstate(invalid="ignore"):
+        if mode == "up":
+            t = ok & (rs >= hi - 1e-15) & (rs > hi1) & (c > sma)
+            if lead == "lead":
+                t = t & (c < _roll(c, n, "max", n) - 1e-12)
+            return F._out(t, 1, _fin(rs / hi1))
+        t = ok & (rs <= lo + 1e-15) & (rs < lo1) & (c < sma)
+        return F._out(t, -1, _fin(lo1 / rs))
+
+
+def _squeeze(c, look: int):
+    """(bandwidth squeezed in the last 5 sessions, upper band, lower band) of Bollinger(20, 2) on closes [rows x T]."""
+    sma = _roll(c, 20, "mean", 20)
+    sd = _roll(c, 20, "std", 20)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        bw = 4.0 * sd / sma
+    mn = F.lag(_roll(bw, int(look), "min", int(look)), 1)
+    rec = F.lag(_roll(bw, 5, "min", 5), 1)
+    with np.errstate(invalid="ignore"):
+        sq = np.isfinite(mn) & (rec <= mn * (1.0 + 1e-9))
+    return sq, sma + 2.0 * sd, sma - 2.0 * sd
+
+
+def r_squeeze(ctx, look: int, mode: str):
+    """Bollinger squeeze breakout: the band width (20, 2) hit its lowest of `look` sessions within the last 5
+    sessions, then the close breaks out of the band (up: above the upper band, long; down: below the lower, short),
+    yesterday's close inside it."""
+    P = ctx.daily
+    c = np.asarray(P.c, float)
+    sq, ub, lb = _squeeze(c, look)
+    c1, ub1, lb1 = F.lag(c, 1), F.lag(ub, 1), F.lag(lb, 1)
+    ok = ca_clean(P, int(look) + 21) & sq
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "up":
+            return F._out(ok & (c > ub) & (c1 <= ub1), 1, _fin(c / ub))
+        return F._out(ok & (c < lb) & (c1 >= lb1), -1, _fin(lb / c))
+
+
+def r_mfi(ctx, lvl: float, mode: str):
+    """Money Flow Index(14) on the typical price: crosses back above lvl (up: long) / back below 100 - lvl (down:
+    short)."""
+    P = ctx.daily
+    tp = (np.asarray(P.h, float) + np.asarray(P.l, float) + np.asarray(P.c, float)) / 3.0
+    mf = tp * np.asarray(P.v, float)
+    tp1 = F.lag(tp, 1)
+    ok_v = np.isfinite(tp) & np.isfinite(tp1) & np.isfinite(mf)
+    with np.errstate(invalid="ignore"):
+        pos = np.where(ok_v, np.where(tp > tp1, mf, 0.0), np.nan)
+        neg = np.where(ok_v, np.where(tp < tp1, mf, 0.0), np.nan)
+    sp, sn = _roll(pos, 14, "sum", 14), _roll(neg, 14, "sum", 14)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mfi = 100.0 * sp / (sp + sn)
+    m1 = F.lag(mfi, 1)
+    ok = ca_clean(P, 16) & np.isfinite(mfi) & np.isfinite(m1)
+    with np.errstate(invalid="ignore"):
+        if mode == "up":
+            return F._out(ok & (m1 <= lvl) & (mfi > lvl), 1, _fin(mfi - m1))
+        return F._out(ok & (m1 >= 100.0 - lvl) & (mfi < 100.0 - lvl), -1, _fin(m1 - mfi))
+
+
+def r_obv(ctx, n: int, mode: str):
+    """On-balance volume leads price: up = OBV (over the last n + 1 sessions) makes a fresh n-session high while the
+    close is below its own n-session high (accumulation): long; down = a fresh low while the close is above its
+    n-session low (distribution): short."""
+    P = ctx.daily
+    c, v = np.asarray(P.c, float), np.asarray(P.v, float)
+    n = int(n)
+    with np.errstate(invalid="ignore"):
+        step = np.nan_to_num(np.sign(c - F.lag(c, 1)) * v, nan=0.0)
+    obv = np.cumsum(step, axis=1)
+    hi, lo = _roll(obv, n, "max", n), _roll(obv, n, "min", n)
+    hi1, lo1 = F.lag(hi, 1), F.lag(lo, 1)
+    ok = ca_clean(P, n + 1) & np.isfinite(c)
+    vm = _roll(v, n, "mean", n)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "up":
+            t = ok & (obv >= hi) & (obv > hi1) & (c < _roll(c, n, "max", n) - 1e-12)
+            return F._out(t, 1, _fin((obv - hi1) / vm))
+        t = ok & (obv <= lo) & (obv < lo1) & (c > _roll(c, n, "min", n) + 1e-12)
+        return F._out(t, -1, _fin((lo1 - obv) / vm))
+
+
+def r_idx_engulf(ctx, x: float, mode: str):
+    """NIFTY 50 engulfing day (open / close bodies) after a 5-session move of >= x against it: up long, down short."""
+    o, c = _nifty(ctx)
+    o1, c1 = np.r_[np.nan, o[:-1]], np.r_[np.nan, c[:-1]]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r5 = c1 / np.r_[np.full(6, np.nan), c[:-6]][:len(c)] - 1.0
+        if mode == "up":
+            t = (c1 < o1) & (c > o) & (o <= c1) & (c >= o1) & (r5 <= -x + 1e-12)
+            return F._out(_row(t) > 0, 1, _row(_fin((c - o) / (o1 - c1))))
+        t = (c1 > o1) & (c < o) & (o >= c1) & (c <= o1) & (r5 >= x - 1e-12)
+        return F._out(_row(t) > 0, -1, _row(_fin((o - c) / (c1 - o1))))
+
+
+def r_idx_squeeze(ctx, look: int, mode: str):
+    """NIFTY 50 Bollinger squeeze breakout (r_squeeze on NIFTY 50's closes): up long, down short."""
+    _o, c = _nifty(ctx)
+    c = c[None, :]
+    sq, ub, lb = _squeeze(c, look)
+    c1, ub1, lb1 = F.lag(c, 1), F.lag(ub, 1), F.lag(lb, 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "up":
+            return F._out(sq & (c > ub) & (c1 <= ub1), 1, _fin(c / ub))
+        return F._out(sq & (c < lb) & (c1 >= lb1), -1, _fin(lb / c))
+
+
 EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
@@ -1848,7 +2030,10 @@ EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_
          "r_tom_stock": r_tom_stock, "r_weekend_rev": r_weekend_rev, "r_low_vol": r_low_vol,
          "r_aft_trend": r_aft_trend, "r_idx_weekend_rev": r_idx_weekend_rev, "r_idx_calm": r_idx_calm,
          "r_pre_meeting": r_pre_meeting, "r_fip_mom": r_fip_mom, "r_illiq": r_illiq,
-         "r_idx_expiry_week": r_idx_expiry_week, "r_idx_overnight": r_idx_overnight}
+         "r_idx_expiry_week": r_idx_expiry_week, "r_idx_overnight": r_idx_overnight,
+         "r_engulf": r_engulf, "r_hammer": r_hammer, "r_pocket_pivot": r_pocket_pivot, "r_rs_line": r_rs_line,
+         "r_squeeze": r_squeeze, "r_mfi": r_mfi, "r_obv": r_obv, "r_idx_engulf": r_idx_engulf,
+         "r_idx_squeeze": r_idx_squeeze}
 
 
 def block_fn(name: str):

@@ -85,10 +85,11 @@ GRAMMAR_V18 = "bg18"
 GRAMMAR_V19 = "bg19"
 GRAMMAR_V20 = "bg20"
 GRAMMAR_V21 = "bg21"
+GRAMMAR_V22 = "bg22"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
             GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14, GRAMMAR_V15,
-            GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18, GRAMMAR_V19, GRAMMAR_V20, GRAMMAR_V21)
-GRAMMAR_VERSION = GRAMMAR_V21             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18, GRAMMAR_V19, GRAMMAR_V20, GRAMMAR_V21, GRAMMAR_V22)
+GRAMMAR_VERSION = GRAMMAR_V22             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -706,6 +707,52 @@ BLOCKS_BG21_IDXMIN = [   # index minute: NIFTY / BANKNIFTY futures overnight
 ]
 BG21_BLOCKS = frozenset(b.name for b in BLOCKS_BG21_EVT + BLOCKS_BG21 + BLOCKS_BG21_IDX + BLOCKS_BG21_IDXMIN)
 BLOCK.update({b.name: b for b in BLOCKS_BG21_EVT + BLOCKS_BG21 + BLOCKS_BG21_IDX + BLOCKS_BG21_IDXMIN})
+S_CHART = ("Chart and volume rules found on most Indian screener and charting sites (Chartink, TradingView, "
+           "StockCharts): reversal candles after a move, volume that leads price (pocket pivots, on-balance volume, "
+           "money flow), relative strength against NIFTY 50 and volatility squeezes. Rules only; judged by the same "
+           "gates as every rule.")
+S_CHART_IDX = "NIFTY 50: an engulfing day after a move, and a breakout from a Bollinger squeeze."
+# builder/v22 (bg22): common screener / chart rules still missing (bg18's layout).
+BLOCKS_BG22 = [   # daily stock: swing, futures (both sides), intraday next morning
+    _b("engulf_up", "daily", "be:r_engulf", {"x": (0.03, 0.06), "mode": ("up",)}, "", "long", S_CHART,
+       "a bullish engulfing day after a 5-session fall of >= {x:%}"),
+    _b("engulf_down", "daily", "be:r_engulf", {"x": (0.03, 0.06), "mode": ("down",)}, "", "short", S_CHART,
+       "a bearish engulfing day after a 5-session rise of >= {x:%}"),
+    _b("hammer", "daily", "be:r_hammer", {"x": (0.03, 0.06), "mode": ("up",)}, "", "long", S_CHART,
+       "a hammer after a 5-session fall of >= {x:%}"),
+    _b("shooting_star", "daily", "be:r_hammer", {"x": (0.03, 0.06), "mode": ("down",)}, "", "short", S_CHART,
+       "a shooting star after a 5-session rise of >= {x:%}"),
+    _b("pocket_pivot", "daily", "be:r_pocket_pivot", {"n": (10, 50)}, "", "long", S_CHART,
+       "an up day on more volume than any down day of the last 10, above the {n}-session mean"),
+    _b("rs_high", "daily", "be:r_rs_line", {"n": (55, 120), "mode": ("up",), "lead": ("any", "lead")}, "", "long",
+       S_CHART, "the stock / NIFTY 50 line makes a fresh {n}-session high ({lead}: lead = before the price does)"),
+    _b("rs_low", "daily", "be:r_rs_line", {"n": (55, 120), "mode": ("down",)}, "", "short", S_CHART,
+       "the stock / NIFTY 50 line makes a fresh {n}-session low below the 50-session mean"),
+    _b("squeeze_up", "daily", "be:r_squeeze", {"look": (60, 120), "mode": ("up",)}, "", "long", S_CHART,
+       "after the tightest Bollinger band of {look} sessions, a close above the upper band"),
+    _b("squeeze_down", "daily", "be:r_squeeze", {"look": (60, 120), "mode": ("down",)}, "", "short", S_CHART,
+       "after the tightest Bollinger band of {look} sessions, a close below the lower band"),
+    _b("mfi_up", "daily", "be:r_mfi", {"lvl": (20.0, 30.0), "mode": ("up",)}, "", "long", S_CHART,
+       "Money Flow Index(14) crosses back above {lvl}"),
+    _b("mfi_down", "daily", "be:r_mfi", {"lvl": (20.0, 30.0), "mode": ("down",)}, "", "short", S_CHART,
+       "Money Flow Index(14) crosses back below 100 - {lvl}"),
+    _b("obv_up", "daily", "be:r_obv", {"n": (20, 55), "mode": ("up",)}, "", "long", S_CHART,
+       "on-balance volume makes a fresh {n}-session high before the price"),
+    _b("obv_down", "daily", "be:r_obv", {"n": (20, 55), "mode": ("down",)}, "", "short", S_CHART,
+       "on-balance volume makes a fresh {n}-session low before the price"),
+]
+BLOCKS_BG22_IDX = [   # NIFTY 50 daily: options (directional structures) + index futures
+    _b("idx_engulf_up", "idx_daily", "be:r_idx_engulf", {"x": (0.01, 0.02), "mode": ("up",)}, "", "long",
+       S_CHART_IDX, "NIFTY 50: a bullish engulfing day after a 5-session fall of >= {x:%}"),
+    _b("idx_engulf_down", "idx_daily", "be:r_idx_engulf", {"x": (0.01, 0.02), "mode": ("down",)}, "", "short",
+       S_CHART_IDX, "NIFTY 50: a bearish engulfing day after a 5-session rise of >= {x:%}"),
+    _b("idx_squeeze_up", "idx_daily", "be:r_idx_squeeze", {"look": (60, 120), "mode": ("up",)}, "", "long",
+       S_CHART_IDX, "NIFTY 50: after the tightest Bollinger band of {look} sessions, a close above the upper band"),
+    _b("idx_squeeze_down", "idx_daily", "be:r_idx_squeeze", {"look": (60, 120), "mode": ("down",)}, "", "short",
+       S_CHART_IDX, "NIFTY 50: after the tightest Bollinger band of {look} sessions, a close below the lower band"),
+]
+BG22_BLOCKS = frozenset(b.name for b in BLOCKS_BG22 + BLOCKS_BG22_IDX)
+BLOCK.update({b.name: b for b in BLOCKS_BG22 + BLOCKS_BG22_IDX})
 # builder/v11 (bg11): the futures agent's BUY side. Until bg10 the futures agent took only the sell / against / day
 # side of the daily stock blocks; every long-only daily stock block (bg1 .. bg10; scheduled-event blocks excluded:
 # a stock future carries no dividend and the event exits are CNC-specific) is added as a stock-FUTURES long.
@@ -780,6 +827,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.block in BG22_BLOCKS:
+            return GRAMMAR_V22                # a bg22 block exists only in bg22: always a new candidate
         if self.block in BG21_BLOCKS:
             return GRAMMAR_V21                # a bg21 block exists only in bg21: always a new candidate
         if self.block in BG20_BLOCKS:
@@ -839,7 +888,7 @@ class Candidate:
     def v1_key(self) -> str | None:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
-        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS | BG17_BLOCKS | BG18_BLOCKS | BG19_BLOCKS | BG20_BLOCKS | BG21_BLOCKS or (
+        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS | BG17_BLOCKS | BG18_BLOCKS | BG19_BLOCKS | BG20_BLOCKS | BG21_BLOCKS | BG22_BLOCKS or (
                 self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
             return None                      # a re-sized bg3 / a bg4 trailing sentence is new: no twin in bg1 / bg2
         if not self.universe:
@@ -1013,6 +1062,8 @@ def grammar(agent: str, version: str | None = None) -> list:
         return _grammar_bg20(agent)
     if version == GRAMMAR_V21:
         return _grammar_bg21(agent)
+    if version == GRAMMAR_V22:
+        return _grammar_bg22(agent)
     if version not in (GRAMMAR_V2, GRAMMAR_V3):
         raise KeyError(version)
     out = []
@@ -1124,6 +1175,47 @@ def _grammar_bg9(agent: str) -> list:
                                 if ex[0] == "opt_signal":
                                     ex = ("opt_signal", "vix_pct50")
                                 rows.append((inst, "opt", b.name, p, "close", ex, f"{st}:{exp}"))
+    extra = []
+    for row in rows:
+        for u in universes_for(agent, row[2], row[0]):
+            extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+def _grammar_bg22(agent: str) -> list:
+    """bg21 byte for byte, then common screener / chart rules in bg18's layout:
+      swing      BLOCKS_BG22 under bg1's daily rules (both sides)
+      futures    BLOCKS_BG22 sell side under bg1's rules + buy side as stock-futures longs, and BLOCKS_BG22_IDX as
+                 NIFTY / BANKNIFTY futures (both sides, every futures exit, 1 real lot)
+      intraday   BLOCKS_BG22 the next morning (09:15 / 09:20)
+      options    BLOCKS_BG22_IDX, directional structures, every expiry and exit
+      scalping   nothing (no new minute rule)"""
+    base = grammar(agent, GRAMMAR_V21)
+    rows = []
+    if agent in ("swing", "futures"):
+        rows += _grammar_bg1(agent, BLOCKS_BG22)
+    if agent == "futures":
+        for b in BLOCKS_BG22:
+            if b.side != "long":
+                continue
+            for p in b.combos():
+                for ex in _exits(agent):
+                    rows.append(("STOCKS", "fut", b.name, p, "next_open", ex, ""))
+        for b in BLOCKS_BG22_IDX:
+            for inst in ("NIFTY", "BANKNIFTY"):
+                for p in b.combos():
+                    for ex in _exits(agent):
+                        rows.append((inst, "fut", b.name, p, "next_open", ex, ""))
+    if agent == "intraday":
+        for b in BLOCKS_BG22:
+            for p in b.combos():
+                for en in ("o0915", "o0920"):
+                    for ex in _exits(agent):
+                        if ex[0] == "time" and ENTRY_MIN[ex[1]] <= ENTRY_MIN[en] + 30:
+                            continue
+                        rows.append(("STOCKS", "mis", b.name, p, en, ex, ""))
+    if agent == "options":
+        rows += _grammar_bg1(agent, BLOCKS_BG22_IDX)
     extra = []
     for row in rows:
         for u in universes_for(agent, row[2], row[0]):
