@@ -82,10 +82,11 @@ GRAMMAR_V15 = "bg15"
 GRAMMAR_V16 = "bg16"
 GRAMMAR_V17 = "bg17"
 GRAMMAR_V18 = "bg18"
+GRAMMAR_V19 = "bg19"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
             GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14, GRAMMAR_V15,
-            GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18)
-GRAMMAR_VERSION = GRAMMAR_V18             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18, GRAMMAR_V19)
+GRAMMAR_VERSION = GRAMMAR_V19             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -591,6 +592,56 @@ BLOCKS_BG18_IDX = [   # NIFTY 50 daily: options (directional structures) + index
 ]
 BG18_BLOCKS = frozenset(b.name for b in BLOCKS_BG18 + BLOCKS_BG18_MIN + BLOCKS_BG18_IDX)
 BLOCK.update({b.name: b for b in BLOCKS_BG18 + BLOCKS_BG18_MIN + BLOCKS_BG18_IDX})
+S_GH2 = ("The rest of the GitHub survey's rules that our daily bars can test: Minervini's volatility contraction "
+         "(VCP), the volume dry-up before a breakout, Camarilla pivot breakouts / rejections, the position against "
+         "today's central pivot range, the BankNifty 'golden ratio' range move and the previous day's high / low break. "
+         "Popular, not proven: judged by the same gates as every sentence.")
+S_GH2_MIN = ("The repositories' second-candle rule: the 09:30-09:44 candle takes out the first candle's high (low) but "
+             "closes back below (above) its close - sell (buy) the failed break, or trade against it.")
+S_GH2_IDX = ("NIFTY 50 versions of the repositories' momentum-gainer candles and moving-average bounces, on daily "
+             "opens / closes.")
+# builder/v19 (bg19): the rest of the GitHub survey's testable rules, for every agent (bg18's layout).
+BLOCKS_BG19 = [   # daily stock: swing, futures (both sides), intraday next morning
+    _b("vcp_up", "daily", "be:r_vcp", {"x": (0.06, 0.10), "mode": ("up",)}, "", "long", S_GH2,
+       "three 10-session ranges contract, the newest <= {x:%}, and the close breaks above the 30 sessions' high"),
+    _b("vol_dry_up", "daily", "be:r_vol_dry", {"n": (20, 30), "mode": ("up",)}, "", "long", S_GH2,
+       "yesterday's volume was the lowest of {n} sessions and today closes above yesterday's high on more volume"),
+    _b("vol_dry_down", "daily", "be:r_vol_dry", {"n": (20, 30), "mode": ("down",)}, "", "short", S_GH2,
+       "yesterday's volume was the lowest of {n} sessions and today closes below yesterday's low on more volume"),
+    _b("camarilla_up", "daily", "be:r_camarilla", {"kind": ("brk", "rev"), "mode": ("up",)}, "", "long", S_GH2,
+       "Camarilla pivots from yesterday: {kind} (brk: close crosses above H4; rev: the low tags L3, a green close above it)"),
+    _b("camarilla_down", "daily", "be:r_camarilla", {"kind": ("brk", "rev"), "mode": ("down",)}, "", "short", S_GH2,
+       "Camarilla pivots from yesterday: {kind} (brk: close crosses below L4; rev: the high tags H3, a red close below it)"),
+    _b("cpr_pos_up", "daily", "be:r_cpr_pos", {"w": (0.005, 0.01), "mode": ("up",)}, "", "long", S_GH2,
+       "today's central pivot range (from yesterday's bar, width <= {w:%}): opened at or below its top, closed above it"),
+    _b("cpr_pos_down", "daily", "be:r_cpr_pos", {"w": (0.005, 0.01), "mode": ("down",)}, "", "short", S_GH2,
+       "today's central pivot range (from yesterday's bar, width <= {w:%}): opened at or above its bottom, closed below it"),
+    _b("golden_up", "daily", "be:r_golden", {"k": (0.618, 1.0), "mode": ("up",)}, "", "long", S_GH2,
+       "today's close is >= {k} x yesterday's range above yesterday's close"),
+    _b("golden_down", "daily", "be:r_golden", {"k": (0.618, 1.0), "mode": ("down",)}, "", "short", S_GH2,
+       "today's close is >= {k} x yesterday's range below yesterday's close"),
+    _b("pdhl_up", "daily", "be:r_pdhl", {"trend": ("any", "sma50"), "mode": ("up",)}, "", "long", S_GH2,
+       "opened at or below yesterday's high and closed above it (trend {trend})"),
+    _b("pdhl_down", "daily", "be:r_pdhl", {"trend": ("any", "sma50"), "mode": ("down",)}, "", "short", S_GH2,
+       "opened at or above yesterday's low and closed below it (trend {trend})"),
+]
+BLOCKS_BG19_MIN = [   # minute: intraday + scalping from 09:45
+    _b("candle2", "minute", "be:r_candle2", {"buf": (0.0, 0.002), "mode": ("cont", "fade")}, "o0945", "mode",
+       S_GH2_MIN, "the 09:30-09:44 candle takes out the first candle's high (low) by >= {buf:%} and closes back below "
+       "(above) its close ({mode} the failed break from 09:45)"),
+]
+BLOCKS_BG19_IDX = [   # NIFTY 50 daily: options (directional structures) + index futures
+    _b("idx_mom3_up", "idx_daily", "be:r_idx_mom3", {"trend": ("any", "sma50"), "mode": ("up",)}, "", "long",
+       S_GH2_IDX, "NIFTY 50: 3 green sessions, rising closes, each open >= the previous close (trend {trend})"),
+    _b("idx_mom3_down", "idx_daily", "be:r_idx_mom3", {"trend": ("any", "sma50"), "mode": ("down",)}, "", "short",
+       S_GH2_IDX, "NIFTY 50: 3 red sessions, falling closes, each open <= the previous close (trend {trend})"),
+    _b("idx_ma_bounce_up", "idx_daily", "be:r_idx_ma_bounce", {"n": (20, 50), "mode": ("up",)}, "", "long",
+       S_GH2_IDX, "NIFTY 50: 3 closes within 1 % of SMA({n}), today's close above it and up on the day"),
+    _b("idx_ma_bounce_down", "idx_daily", "be:r_idx_ma_bounce", {"n": (20, 50), "mode": ("down",)}, "", "short",
+       S_GH2_IDX, "NIFTY 50: 3 closes within 1 % of SMA({n}), today's close below it and down on the day"),
+]
+BG19_BLOCKS = frozenset(b.name for b in BLOCKS_BG19 + BLOCKS_BG19_MIN + BLOCKS_BG19_IDX)
+BLOCK.update({b.name: b for b in BLOCKS_BG19 + BLOCKS_BG19_MIN + BLOCKS_BG19_IDX})
 # builder/v11 (bg11): the futures agent's BUY side. Until bg10 the futures agent took only the sell / against / day
 # side of the daily stock blocks; every long-only daily stock block (bg1 .. bg10; scheduled-event blocks excluded:
 # a stock future carries no dividend and the event exits are CNC-specific) is added as a stock-FUTURES long.
@@ -665,6 +716,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.block in BG19_BLOCKS:
+            return GRAMMAR_V19                # a bg19 block exists only in bg19: always a new candidate
         if self.block in BG18_BLOCKS:
             return GRAMMAR_V18                # a bg18 block exists only in bg18: always a new candidate
         if self.block in BG17_BLOCKS or (self.agent == "options" and self.block in BG14_BLOCKS):
@@ -718,7 +771,7 @@ class Candidate:
     def v1_key(self) -> str | None:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
-        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS | BG17_BLOCKS | BG18_BLOCKS or (
+        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS | BG17_BLOCKS | BG18_BLOCKS | BG19_BLOCKS or (
                 self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
             return None                      # a re-sized bg3 / a bg4 trailing sentence is new: no twin in bg1 / bg2
         if not self.universe:
@@ -886,6 +939,8 @@ def grammar(agent: str, version: str | None = None) -> list:
         return _grammar_bg17(agent)
     if version == GRAMMAR_V18:
         return _grammar_bg18(agent)
+    if version == GRAMMAR_V19:
+        return _grammar_bg19(agent)
     if version not in (GRAMMAR_V2, GRAMMAR_V3):
         raise KeyError(version)
     out = []
@@ -997,6 +1052,54 @@ def _grammar_bg9(agent: str) -> list:
                                 if ex[0] == "opt_signal":
                                     ex = ("opt_signal", "vix_pct50")
                                 rows.append((inst, "opt", b.name, p, "close", ex, f"{st}:{exp}"))
+    extra = []
+    for row in rows:
+        for u in universes_for(agent, row[2], row[0]):
+            extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+def _grammar_bg19(agent: str) -> list:
+    """bg18 byte for byte, then the rest of the GitHub survey's testable rules for every agent (bg18's layout):
+      swing      BLOCKS_BG19 under bg1's daily rules
+      futures    BLOCKS_BG19 sell side under bg1's rules + buy side as stock-futures longs, and BLOCKS_BG19_IDX as
+                 NIFTY / BANKNIFTY futures (both sides, every futures exit, 1 real lot)
+      intraday   BLOCKS_BG19 the next morning (09:15 / 09:20) and BLOCKS_BG19_MIN from each block's ready time
+      scalping   BLOCKS_BG19_MIN from each block's ready time
+      options    BLOCKS_BG19_IDX, directional structures, every expiry and exit"""
+    base = grammar(agent, GRAMMAR_V18)
+    rows = []
+    if agent in ("swing", "futures"):
+        rows += _grammar_bg1(agent, BLOCKS_BG19)
+    if agent == "futures":
+        for b in BLOCKS_BG19:
+            if b.side != "long":
+                continue
+            for p in b.combos():
+                for ex in _exits(agent):
+                    rows.append(("STOCKS", "fut", b.name, p, "next_open", ex, ""))
+        for b in BLOCKS_BG19_IDX:
+            for inst in ("NIFTY", "BANKNIFTY"):
+                for p in b.combos():
+                    for ex in _exits(agent):
+                        rows.append((inst, "fut", b.name, p, "next_open", ex, ""))
+    if agent == "intraday":
+        for b in BLOCKS_BG19:
+            for p in b.combos():
+                for en in ("o0915", "o0920"):
+                    for ex in _exits(agent):
+                        if ex[0] == "time" and ENTRY_MIN[ex[1]] <= ENTRY_MIN[en] + 30:
+                            continue
+                        rows.append(("STOCKS", "mis", b.name, p, en, ex, ""))
+    if agent in ("intraday", "scalping"):
+        for b in BLOCKS_BG19_MIN:
+            for p in b.combos():
+                for ex in _exits(agent):
+                    if ex[0] == "time" and ENTRY_ALL[ex[1]] <= ENTRY_ALL[b.ready] + 30:
+                        continue
+                    rows.append(("STOCKS", "mis", b.name, p, b.ready, ex, ""))
+    if agent == "options":
+        rows += _grammar_bg1(agent, BLOCKS_BG19_IDX)
     extra = []
     for row in rows:
         for u in universes_for(agent, row[2], row[0]):

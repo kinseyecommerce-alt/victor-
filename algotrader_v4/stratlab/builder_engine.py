@@ -1396,6 +1396,182 @@ def r_idx_consol(ctx, x: float, mode: str):
     return F._out(_row(ok & (c < lo)) > 0, -1, _row(_fin(-rng)))
 
 
+
+# ── bg19: the rest of the GitHub survey's testable rules: VCP (contracting ranges), volume dry-up breakouts,
+#    Camarilla pivots, the CPR position, the 'golden ratio' range move, previous-day high / low breaks (daily stock);
+#    the second 15-minute candle's failed break (minute); NIFTY momentum-gainer candles and MA bounces (index) ────────
+def _prev_hlc(P):
+    return F.lag(P.h, 1), F.lag(P.l, 1), F.lag(P.c, 1)
+
+
+def r_vcp(ctx, x: float, mode: str = "up"):
+    """Volatility contraction (VCP): the ranges (highest high / lowest low - 1) of the three 10-session windows before
+    today contract (oldest > middle > newest), the newest <= x, and today's close breaks above the 30 sessions' high:
+    long."""
+    P = ctx.daily
+    rngs = []
+    for k in (20, 10, 0):
+        hi = F.lag(_roll(P.h, 10, "max", 10, include_current=False), k) if k else _roll(P.h, 10, "max", 10,
+                                                                                         include_current=False)
+        lo = F.lag(_roll(P.l, 10, "min", 10, include_current=False), k) if k else _roll(P.l, 10, "min", 10,
+                                                                                         include_current=False)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            rngs.append(hi / lo - 1.0)
+    r1, r2, r3 = rngs
+    hi30 = _roll(P.h, 30, "max", 30, include_current=False)
+    with np.errstate(invalid="ignore"):
+        ok = (ca_clean(P, 31) & np.isfinite(r1) & np.isfinite(r2) & np.isfinite(r3) & (r1 > r2) & (r2 > r3)
+              & (r3 <= x + 1e-12) & (P.c > hi30))
+    return F._out(ok, 1, _fin(-r3))
+
+
+def r_vol_dry(ctx, n: int, mode: str):
+    """Volume dry-up breakout: yesterday's volume was the lowest of its last n sessions (yesterday included) and today
+    closes above yesterday's high (up: long) / below yesterday's low (down: short) on more volume than yesterday."""
+    P = ctx.daily
+    n = int(n)
+    v1 = F.lag(P.v, 1)
+    vmin = F.lag(_roll(P.v, n, "min", n), 1)
+    h1, l1, _c1 = _prev_hlc(P)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ok = ca_clean(P, n + 1) & np.isfinite(vmin) & (v1 > 0) & (v1 <= vmin) & (P.v > v1)
+        rk = P.v / v1
+    if mode == "up":
+        return F._out(ok & (P.c > h1), 1, _fin(rk))
+    return F._out(ok & (P.c < l1), -1, _fin(rk))
+
+
+def r_camarilla(ctx, kind: str, mode: str):
+    """Camarilla pivots from yesterday's bar (R = high - low; H4 / L4 = close +- 1.1 R / 2, H3 / L3 = close +- 1.1 R /
+    4). brk: today's close crosses above H4 (up: long) / below L4 (down: short); rev: today's low reaches L3 and the
+    close is back above it, green (up: long) / the high reaches H3 and the close is back below it, red (down: short)."""
+    P = ctx.daily
+    h1, l1, c1 = _prev_hlc(P)
+    r = h1 - l1
+    h4, h3, l3, l4 = c1 + 1.1 * r / 2.0, c1 + 1.1 * r / 4.0, c1 - 1.1 * r / 4.0, c1 - 1.1 * r / 2.0
+    ok = ca_clean(P, 2) & np.isfinite(r) & (r > 0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "up":
+            t = (P.c > h4) & (F.lag(P.c, 1) <= h4) if kind == "brk" else (P.l <= l3) & (P.c > l3) & (P.c > P.o)
+            return F._out(ok & t, 1, _fin(r / c1))
+        t = (P.c < l4) & (F.lag(P.c, 1) >= l4) if kind == "brk" else (P.h >= h3) & (P.c < h3) & (P.c < P.o)
+        return F._out(ok & t, -1, _fin(r / c1))
+
+
+def r_cpr_pos(ctx, w: float, mode: str):
+    """CPR position: today's central pivot range from YESTERDAY's bar (pivot = (h+l+c)/3, BC = (h+l)/2, TC = 2 pivot -
+    BC), width <= w of yesterday's close; today opened inside / below the top and closed above it (up: long) / opened
+    inside / above the bottom and closed below it (down: short)."""
+    P = ctx.daily
+    h1, l1, c1 = _prev_hlc(P)
+    pv = (h1 + l1 + c1) / 3.0
+    bc = (h1 + l1) / 2.0
+    tc = 2.0 * pv - bc
+    top, bot = np.maximum(tc, bc), np.minimum(tc, bc)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        wd = (top - bot) / c1
+        ok = ca_clean(P, 2) & np.isfinite(wd) & (wd <= w + 1e-12)
+        if mode == "up":
+            return F._out(ok & (P.o <= top) & (P.c > top), 1, _fin(P.c / top - 1.0))
+        return F._out(ok & (P.o >= bot) & (P.c < bot), -1, _fin(bot / P.c - 1.0))
+
+
+def r_golden(ctx, k: float, mode: str):
+    """'Golden ratio' range move: today's close is >= k x yesterday's range (high - low) above yesterday's close (up:
+    long) / below it (down: short)."""
+    P = ctx.daily
+    h1, l1, c1 = _prev_hlc(P)
+    r = h1 - l1
+    with np.errstate(divide="ignore", invalid="ignore"):
+        m = (P.c - c1) / r
+        ok = ca_clean(P, 2) & np.isfinite(m) & (r > 0) & (np.abs(P.c / c1 - 1.0) <= 0.20)
+    if mode == "up":
+        return F._out(ok & (m >= k - 1e-12), 1, _fin(m))
+    return F._out(ok & (m <= -k + 1e-12), -1, _fin(-m))
+
+
+def r_pdhl(ctx, trend: str, mode: str):
+    """Previous-day high / low break: today opened at or below yesterday's high and closed above it (up: long) /
+    opened at or above yesterday's low and closed below it (down: short); trend "sma50": the close is on the same
+    side of its 50-session mean."""
+    P = ctx.daily
+    h1, l1, _c1 = _prev_hlc(P)
+    ok = ca_clean(P, 51 if trend == "sma50" else 2)
+    sma = _roll(P.c, 50, "mean", 45)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "up":
+            t = ok & (P.o <= h1) & (P.c > h1)
+            if trend == "sma50":
+                t = t & (P.c > sma)
+            return F._out(t, 1, _fin(P.c / h1 - 1.0))
+        t = ok & (P.o >= l1) & (P.c < l1)
+        if trend == "sma50":
+            t = t & (P.c < sma)
+        return F._out(t, -1, _fin(l1 / P.c - 1.0))
+
+
+def r_candle2(ctx, buf: float, mode: str):
+    """Second 15-minute candle: 09:30-09:44 takes out the first candle's (09:15-09:29) high by >= buf but closes (09:44)
+    below the first candle's close -> the repositories' short (dirn -1); takes out its low but closes above its close
+    -> long (dirn +1). cont = that direction, fade = against, from 09:45. No signal without the range fields."""
+    M = ctx.minute
+    h1, l1, c1 = _mfield(M, "h0929"), _mfield(M, "l0929"), _mfield(M, "c0929")
+    h2, l2, c2, pc = _mfield(M, "h0944"), _mfield(M, "l0944"), _mfield(M, "c0944"), _mfield(M, "pc")
+    if h1 is None or h2 is None or l1 is None or l2 is None:
+        z = np.zeros(M.shape, bool)
+        return F._out(z, 0, np.zeros(M.shape))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        up = h2 / h1 - 1.0                      # h0944 = max(candle 1, candle 2): > h0929 only if candle 2 went higher
+        dn = l1 / l2 - 1.0
+        mv = np.abs(c2 / pc - 1.0)
+    ok = np.isfinite(up) & np.isfinite(dn) & np.isfinite(c1) & (mv <= F.MAX_GAP) & ctx.m("prev_ok")
+    fail_up = ok & (up > 0) & (up >= buf - 1e-12) & (c2 < c1)
+    fail_dn = ok & (dn > 0) & (dn >= buf - 1e-12) & (c2 > c1)
+    both = fail_up & fail_dn
+    fail_up, fail_dn = fail_up & ~both, fail_dn & ~both
+    trig = F._stock_rows(M, fail_up | fail_dn)
+    dirn = np.where(fail_up, -1, np.where(fail_dn, 1, 0))
+    return F._out(trig, dirn if mode == "cont" else -dirn, np.where(fail_up, up, np.where(fail_dn, dn, np.nan)))
+
+
+def r_idx_mom3(ctx, trend: str, mode: str):
+    """NIFTY 50 momentum-gainer candles: 3 green sessions in a row with rising closes, each open >= the previous close
+    (up: long) / 3 red, falling, each open <= the previous close (down: short); trend "sma50": the close on the same
+    side of its 50-session mean."""
+    o, c = _nifty(ctx)
+    o2, c2 = o[None, :], c[None, :]
+    ok = np.ones(len(c), bool)
+    for k in range(3):
+        ok_, ck, pk = (o2, c2, F.lag(c2, 1)) if k == 0 else (F.lag(o2, k), F.lag(c2, k), F.lag(c2, k + 1))
+        with np.errstate(invalid="ignore"):
+            ok &= (((ck > ok_) & (ck > pk) & (ok_ >= pk)) if mode == "up" else ((ck < ok_) & (ck < pk) & (ok_ <= pk)))[0]
+    if trend == "sma50":
+        sma = _roll(c2, 50, "mean", 45)[0]
+        with np.errstate(invalid="ignore"):
+            ok &= (c > sma) if mode == "up" else (c < sma)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r3 = np.abs(c / F.lag(c2, 3)[0] - 1.0)
+    return F._out(_row(ok) > 0, 1 if mode == "up" else -1, _row(_fin(r3)))
+
+
+def r_idx_ma_bounce(ctx, n: int, mode: str):
+    """NIFTY 50 reversal at a moving average: the last 3 closes within 1 % of SMA(n), today's close above it and up on
+    the day (up: long) / below it and down (down: short)."""
+    _o, c = _nifty(ctx)
+    c2 = c[None, :]
+    n = int(n)
+    sma = _roll(c2, n, "mean", int(n * 0.9))
+    ok = np.isfinite(sma)
+    for k in range(3):
+        ck, sk = (c2, sma) if k == 0 else (F.lag(c2, k), F.lag(sma, k))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ok = ok & (np.abs(ck / sk - 1.0) <= 0.01)
+    c1 = F.lag(c2, 1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        d = np.abs(c2 / sma - 1.0)
+        t = ok & ((c2 > sma) & (c2 > c1) if mode == "up" else (c2 < sma) & (c2 < c1))
+    return F._out(t, 1 if mode == "up" else -1, _fin(-d))
+
 EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
@@ -1416,7 +1592,10 @@ EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_
          "r_idx_boll": r_idx_boll, "r_idx_donchian": r_idx_donchian,
          "r_consol": r_consol, "r_trend_template": r_trend_template, "r_mom3": r_mom3, "r_rsi_sma": r_rsi_sma,
          "r_ma_bounce": r_ma_bounce, "r_ichimoku": r_ichimoku, "r_psar": r_psar, "r_heikin": r_heikin,
-         "r_ohl": r_ohl, "r_surge": r_surge, "r_idx_rsi_sma": r_idx_rsi_sma, "r_idx_consol": r_idx_consol}
+         "r_ohl": r_ohl, "r_surge": r_surge, "r_idx_rsi_sma": r_idx_rsi_sma, "r_idx_consol": r_idx_consol,
+         "r_vcp": r_vcp, "r_vol_dry": r_vol_dry, "r_camarilla": r_camarilla, "r_cpr_pos": r_cpr_pos,
+         "r_golden": r_golden, "r_pdhl": r_pdhl, "r_candle2": r_candle2, "r_idx_mom3": r_idx_mom3,
+         "r_idx_ma_bounce": r_idx_ma_bounce}
 
 
 def block_fn(name: str):

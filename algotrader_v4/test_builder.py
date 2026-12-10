@@ -3583,6 +3583,169 @@ def test_rule_v18_pinned_and_v17_unchanged():
             assert r.get(k) == r17[k], k
 
 
+
+def test_bg19_signals():
+    import numpy as np
+    # VCP: three 10-session windows of contracting range (8 % -> 5 % -> 2 %), then a close above the 30-session high
+    n = 60
+    c = np.full(n, 100.0)
+    h = np.full(n, 101.0)
+    lo = np.full(n, 99.0)
+    for a, b, w in ((20, 30, 0.08), (30, 40, 0.05), (40, 50, 0.02)):
+        h[a:b], lo[a:b] = 100.0 * (1 + w / 2), 100.0 * (1 - w / 2)
+    c[50], h[50] = 105.0, 105.5
+    P = _P6([c], h=[h], l=[lo])
+    t, sd, _r, _h = BE.r_vcp(_C6(P), 0.06, "up")
+    assert list(np.where(t[0])[0]) == [50] and sd[0, 50] == 1, np.where(t[0])[0]
+    assert not BE.r_vcp(_C6(P), 0.01, "up")[0].any(), "newest range 2 % > 1 %"
+    lo2 = lo.copy()
+    lo2[30:40] = 92.0                                       # the middle window wider than the oldest: no contraction
+    assert not BE.r_vcp(_C6(_P6([c], h=[h], l=[lo2])), 0.06, "up")[0].any()
+    # volume dry-up: day 30's volume the lowest of 20, day 31 closes above day 30's high on more volume
+    v = np.full(40, 1000.0)
+    v[30], v[31] = 100.0, 1500.0
+    cv = np.full(40, 100.0)
+    cv[31] = 102.0
+    Pv = _P6([cv], v=[v])
+    t, sd, _r, _h = BE.r_vol_dry(_C6(Pv), 20, "up")
+    assert list(np.where(t[0])[0]) == [31] and sd[0, 31] == 1
+    assert not BE.r_vol_dry(_C6(Pv), 20, "down")[0].any()
+    cv2 = cv.copy()
+    cv2[31] = 98.0
+    t, sd, _r, _h = BE.r_vol_dry(_C6(_P6([cv2], v=[v])), 20, "down")
+    assert list(np.where(t[0])[0]) == [31] and sd[0, 31] == -1
+    # Camarilla: yesterday h 102 l 98 c 100 (R 4: H4 102.2, H3 101.1, L3 98.9, L4 97.8)
+    cc = np.full(10, 100.0)
+    hh, ll = np.full(10, 102.0), np.full(10, 98.0)
+    cc[5] = 102.5
+    hh[5] = 103.0
+    Pc = _P6([cc], h=[hh], l=[ll])
+    t, sd, _r, _h = BE.r_camarilla(_C6(Pc), "brk", "up")
+    assert list(np.where(t[0])[0]) == [5] and sd[0, 5] == 1
+    assert not BE.r_camarilla(_C6(Pc), "brk", "down")[0].any()
+    Pr = _P6([np.full(10, 100.0)], h=[np.full(10, 102.0)], l=[np.full(10, 98.0)])
+    Pr.o = np.full((1, 10), 100.0)
+    Pr.o[0, 6], Pr.h[0, 6], Pr.l[0, 6], Pr.c[0, 6] = 101.0, 101.5, 99.0, 100.5   # tags H3, red close back below
+    t, sd, _r, _h = BE.r_camarilla(_C6(Pr), "rev", "down")
+    assert list(np.where(t[0])[0]) == [6] and sd[0, 6] == -1, np.where(t[0])[0]
+    assert not BE.r_camarilla(_C6(Pr), "rev", "up")[0][0, 6]
+    # CPR position: day 6 h 100.4 l 99.6 c 100.36 -> pivot 100.12, BC 100, TC 100.24 (width 0.24 %); day 7 opens at
+    # 100 (inside), closes 101 above the top
+    cp = np.full(10, 100.0)
+    cp[6] = 100.36
+    Pp = _P6([cp], h=[np.full(10, 100.4)], l=[np.full(10, 99.6)])
+    Pp.o = np.full((1, 10), 100.0)
+    Pp.o[0, 6] = 100.36                                     # day 6 itself opens above its (zero-width) range: no trade
+    Pp.c[0, 7], Pp.h[0, 7] = 101.0, 101.2
+    t, sd, _r, _h = BE.r_cpr_pos(_C6(Pp), 0.005, "up")
+    assert list(np.where(t[0])[0]) == [7] and sd[0, 7] == 1
+    assert not BE.r_cpr_pos(_C6(Pp), 0.002, "up")[0].any(), "width 0.24 % > 0.2 %"
+    # golden ratio: yesterday's range 2, close up 1.3 (0.65 x) -> 0.618 fires, 1.0 does not
+    cg = np.full(10, 100.0)
+    cg[4] = 101.3
+    Pg = _P6([cg], h=[np.full(10, 101.0)], l=[np.full(10, 99.0)])
+    Pg.h[0, 4] = 101.5
+    t, sd, _r, _h = BE.r_golden(_C6(Pg), 0.618, "up")
+    assert list(np.where(t[0])[0]) == [4] and sd[0, 4] == 1
+    assert not BE.r_golden(_C6(Pg), 1.0, "up")[0].any() and not BE.r_golden(_C6(Pg), 0.618, "down")[0].any()
+    # previous-day high break: open inside yesterday's range, close above its high; the sma50 filter needs history
+    cd = np.full(80, 100.0)
+    cd[70] = 101.0
+    Pd = _P6([cd], h=[np.where(np.arange(80) == 70, 101.2, 100.5)], l=[np.full(80, 99.5)])
+    Pd.o = np.full((1, 80), 100.0)
+    t, sd, _r, _h = BE.r_pdhl(_C6(Pd), "any", "up")
+    assert list(np.where(t[0])[0]) == [70] and sd[0, 70] == 1
+    t, _s, _r, _h = BE.r_pdhl(_C6(Pd), "sma50", "up")
+    assert list(np.where(t[0])[0]) == [70]
+    assert not BE.r_pdhl(_C6(Pd), "any", "down")[0].any()
+
+    # minute: the second candle's failed break
+    class _M:
+        pass
+    M = _M()
+    M.syms = ["AAA", "BBB", "CCC", "_NIFTY50_min"]
+    M.six = {sym: i for i, sym in enumerate(M.syms)}
+    M.stocks = [0, 1, 2]
+    one = np.ones((4, 1))
+    M.f = {"pc": one * 100.0,
+           "h0929": np.array([[101.0], [101.0], [101.0], [101.0]]), "l0929": np.array([[99.0], [99.0], [99.0], [99.0]]),
+           "c0929": np.array([[100.5], [99.5], [100.5], [100.0]]),
+           "h0944": np.array([[101.5], [101.0], [101.6], [101.5]]), "l0944": np.array([[99.0], [98.5], [99.0], [99.0]]),
+           "c0944": np.array([[100.0], [100.0], [100.8], [99.0]])}
+    M.shape = (4, 1)
+
+    class _CM:
+        minute = M
+
+        def m(self, name):
+            assert name == "prev_ok"
+            return np.ones(M.shape, bool)
+    t2, s2, _r, _h = BE.r_candle2(_CM(), 0.0, "cont")
+    # AAA: took out the high, closed below candle 1's close -> short; BBB: took out the low, closed above -> long;
+    # CCC: took out the high and held above candle 1's close -> nothing; the index row never trades
+    assert t2[0, 0] and s2[0, 0] == -1 and t2[1, 0] and s2[1, 0] == 1 and not t2[2, 0] and not t2[3, 0]
+    tf, sf, _r, _h = BE.r_candle2(_CM(), 0.0, "fade")
+    assert (tf == t2).all() and (sf[t2] == -s2[t2]).all()
+    assert not BE.r_candle2(_CM(), 0.006, "cont")[0][0, 0], "AAA took out the high by 0.5 % < 0.6 %"
+    M.f.pop("h0944")
+    assert not BE.r_candle2(_CM(), 0.0, "cont")[0].any(), "no field (an older bundle): no signal"
+
+    # index: NIFTY momentum-gainer candles and an SMA bounce
+    o = np.full(60, 100.0)
+    q = np.full(60, 100.0)
+    for k, (oo, cc_) in enumerate(((100.0, 101.0), (101.0, 102.0), (102.0, 103.0))):
+        o[50 + k], q[50 + k] = oo, cc_
+    o[53:], q[53:] = 103.0, 103.0
+    Pi = _P6([q])
+    Pi.nifty = {"o": o, "c": q}
+    ti, si, _r, _h = BE.r_idx_mom3(_C6(Pi), "any", "up")
+    assert list(np.where(ti[0])[0]) == [52] and si[0, 52] == 1
+    ti, si, _r, _h = BE.r_idx_mom3(_C6(Pi), "sma50", "up")
+    assert list(np.where(ti[0])[0]) == [52]
+    assert not BE.r_idx_mom3(_C6(Pi), "any", "down")[0].any()
+    w = np.full(60, 100.0)
+    w[50] = 100.5
+    Pb = _P6([w])
+    Pb.nifty = {"o": w.copy(), "c": w}
+    tb, sb, _r, _h = BE.r_idx_ma_bounce(_C6(Pb), 20, "up")
+    assert list(np.where(tb[0])[0]) == [50] and sb[0, 50] == 1
+    td = BE.r_idx_ma_bounce(_C6(Pb), 20, "down")[0]
+    assert list(np.where(td[0])[0]) == [51], "back below the mean and down the next day: the mirror image"
+
+
+def test_bg19_gives_every_agent_the_rest_of_the_survey():
+    want = {"swing": 1320, "futures": 820, "intraday": 1152, "scalping": 72, "options": 384}
+    for a in G.AGENTS:
+        g18, g19 = G.grammar(a, "bg18"), G.grammar(a, "bg19")
+        assert g19[:len(g18)] == g18, a
+        assert len(g19) - len(g18) == want[a], (a, len(g19) - len(g18))
+    assert 4 * sum(G.grammar_sizes("bg19").values()) == 141452 == 126460 + 4 * sum(want.values())
+    c19 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg19") if c.version == "bg19"]
+    assert len(c19) == 14992 and all(json.loads(c.key)[0] == "bg19" and c.v1_key is None for c in c19)
+    assert {c.agent for c in c19} == set(G.AGENTS), "every agent gets new sentences"
+    assert {c.block for c in c19 if c.agent == "options"} == {b.name for b in G.BLOCKS_BG19_IDX}
+    assert {c.block for c in c19 if c.agent == "scalping"} == {b.name for b in G.BLOCKS_BG19_MIN}
+    assert {c.instrument for c in c19 if c.agent == "futures"} == {"STOCKS", "NIFTY", "BANKNIFTY"}
+    assert all(not (c.exit[0] == "time" and G.ENTRY_ALL[c.exit[1]] <= G.ENTRY_ALL[c.entry] + 30) for c in c19
+               if c.agent in ("intraday", "scalping"))
+    assert all(BE.EXTRA[G.BLOCK[b].fn.split(":", 1)[1]] for b in G.BG19_BLOCKS)
+    for v in G.VERSIONS[:G.VERSIONS.index("bg19")]:
+        assert not any(r[2] in G.BG19_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
+    assert not (G.BG19_BLOCKS & G.BG18_BLOCKS)
+
+
+def test_rule_v19_pinned_and_v18_unchanged():
+    r = B.load_rule(B.RULE_FILE_V19)
+    assert r["_sha256"] == B.RULE_SHA256_V19 == hashlib.sha256((HERE / "builder_rule_v19.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v19" and r["supersedes"]["sha256"] == B.RULE_SHA256_V18
+    assert r["grammar"]["version"] == "bg19" and r["grammar"]["sha256"] == G.grammar_sha256("bg19")
+    r18 = B.load_rule(B.RULE_FILE_V18)
+    assert r18["grammar"]["sha256"] == G.grammar_sha256("bg18"), "bg18 unchanged"
+    for k in r18:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r18[k], k
+
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
 
 
