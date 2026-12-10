@@ -1066,6 +1066,75 @@ def test_regression_forward_registration_retried():
         assert n_regs() == n0                                     # idempotent
 
 
+def _watch_summary(b, bid):
+    """Row 0 proven (DSR 0.97); row 1 a watchlist near miss (FINAL confirmed, DSR 0.85, every other gate passed);
+    row 2 DSR 0.85 but the placebo failed; row 3 every gate but DSR 0.70 < 0.80; row 4 not past discovery."""
+    s = _fake_proven_summary(b, bid)
+    gates_ok = {"validation": True, "final": True, "dsr": False, "placebo": True, "shuffle": True, "planted": True}
+    for k, (dsr, gates) in {1: (0.85, gates_ok), 2: (0.85, {**gates_ok, "placebo": False}),
+                            3: (0.70, gates_ok)}.items():
+        s["rows"][k]["stage"] = "final_confirmed"
+        s["rows"][k]["proof"] = {"dsr": {"dsr": dsr}, "gates": dict(gates), "proven": False,
+                                 "reference_daily": [50.0, -20.0, 0.0, 30.0] * 30}
+    return s
+
+
+def test_watchlist_forward_tests_near_misses_and_never_trades():
+    """DSR >= 0.80 watchlist: only FINAL-confirmed rows with every other proof gate passed; its own forward family;
+    never promoted, never in the catalogue or the live agent's rules; back-filled once from stored results."""
+    from agents import builder_promoted as BP
+    assert B.WATCH_DSR_MIN == 0.80
+    with patch.object(settings, "builder_enabled", True):
+        b = new_builder("watch")
+        rec = b.freeze({"source": "test", "end": 20261109}, per_cell=1)
+        s = _watch_summary(b, rec["batch"])
+        ids = [r["id"] for r in s["rows"]]
+        assert [B.watch_qualifies(r) for r in s["rows"][:5]] == [False, True, False, False, False]
+        out = b.ingest(rec["batch"], s)
+        st = b.state()
+        assert [w["id"] for w in out["watchlist"]] == [ids[1]]
+        assert [w["id"] for w in st["watchlist"]] == [ids[1]] and st["watchlist"][0]["forward_registered"]
+        assert st["watchlist"][0]["trades"] is False and abs(st["watchlist"][0]["dsr"] - 0.85) < 1e-12
+        assert [p["id"] for p in st["promoted"]] == [PROVEN_SEEDED, ids[0]]           # promotion unchanged
+        assert st["watch_scanned"][rec["batch"]] == [ids[1]]
+        # own forward family; the promoted family (and its Bonferroni count) never sees it
+        assert list(BF.BuilderForward(b.root / B.WATCH_DIR).state()["strategies"]) == [ids[1]]
+        assert ids[1] not in BF.BuilderForward(b.root / "forward").state()["strategies"]
+        assert ids[1] not in (b.root / "catalog" / "builder_gen.py").read_text()
+        try:
+            b.watch(rec["batch"], ids[2], s)
+            raise AssertionError("a row that failed another gate must never be watched")
+        except ValueError:
+            pass
+        assert b.watch(rec["batch"], ids[1], s).get("already") is True
+        assert b.watch(rec["batch"], ids[0], s).get("already") is True              # promoted: not watched too
+        # the live agent reads only `promoted`
+        with patch.object(B, "default_root", return_value=b.root):
+            assert ids[1] not in {r["id"] for r in BP.promoted_rules()}
+        # the daily forward step runs the watch family too, idempotently
+        runner = lambda r, dr, day: {"day": day, "calendar": [], "trades": {}}       # noqa: E731
+        res = BF.run_pending(b.root / "forward", runner=runner, today=20261120)
+        assert "watchlist" in res and res["watchlist"].get("status") != "error"
+        n0 = len(b.registry.records())
+        BF.run_pending(b.root / "forward", runner=runner, today=20261120)
+        assert len(B.Builder(b.root).registry.records()) == n0
+        api = B.api_status(b.root)["watchlist"]
+        assert api["count"] == 1 and api["trades"] is False and api["dsr_min"] == 0.80
+        assert api["strategies"][0]["id"] == ids[1] and api["strategies"][0]["forward"]["status"] == "watching"
+
+        # back-fill: a batch ingested while the watchlist step failed is scanned once from its stored result
+        b2 = new_builder("watchfill")
+        rec2 = b2.freeze({"source": "test", "end": 20261109}, per_cell=1)
+        s2 = _watch_summary(b2, rec2["batch"])
+        with patch.object(B.Builder, "_watch_batch", side_effect=OSError("boom")):
+            out2 = b2.ingest(rec2["batch"], s2)
+        assert "watchlist_error" in out2 and not b2.state()["watchlist"]
+        assert b2.reconcile_watchlist() == [s2["rows"][1]["id"]]
+        assert [w["id"] for w in b2.state()["watchlist"]] == [s2["rows"][1]["id"]]
+        n1 = len(b2.registry.records())
+        assert b2.reconcile_watchlist() == [] and len(b2.registry.records()) == n1
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # builder/v2: the stock UNIVERSE as a grammar dimension (bg2), N continuity, wider universe in promotion / forward
 # ══════════════════════════════════════════════════════════════════════════
