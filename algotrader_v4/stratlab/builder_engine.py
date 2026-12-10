@@ -1572,6 +1572,106 @@ def r_idx_ma_bounce(ctx, n: int, mode: str):
         t = ok & ((c2 > sma) & (c2 > c1) if mode == "up" else (c2 < sma) & (c2 < c1))
     return F._out(t, 1 if mode == "up" else -1, _fin(-d))
 
+
+# ── bg20: regular calendar / anomaly rules for every agent: the stock turn of the month (weekday count, so the
+#    backtest and the live forward run decide identically), the Monday reversal of a large Friday move (stocks and
+#    NIFTY), the low-volatility anomaly (a stock entering the calm end of the cross-section above its 200-day mean),
+#    the afternoon trend (09:44 -> 14:29, from 14:30) and a calm-VIX NIFTY trend entry ──────────────────────────────
+def _weekday(cal) -> np.ndarray:
+    return (_cal_dates(cal).astype("datetime64[D]").view("int64") - 4) % 7      # 1970-01-01 was a Thursday: Mon = 0
+
+
+def _weekdays_left_in_month(cal) -> np.ndarray:
+    """Weekdays AFTER each session's date up to the end of its calendar month (weekends only, no holiday calendar)."""
+    d = _cal_dates(cal).astype("datetime64[D]")
+    nxt = (d.astype("datetime64[M]") + 1).astype("datetime64[D]")
+    return np.busday_count(d + 1, nxt)
+
+
+def r_tom_stock(ctx, off: int, trend: str):
+    """Turn of the month (stocks): the evening when `off` weekdays of the calendar month are left after today (enter at
+    the next open, ride into the new month); trend "sma200": the close above its 200-session mean. Long."""
+    P = ctx.daily
+    left = _weekdays_left_in_month(P.cal)
+    day = (left == int(off))[None, :]
+    ok = np.broadcast_to(day, P.shape) & np.isfinite(P.c)
+    if trend == "sma200":
+        sma = _roll(P.c, 200, "mean", 180)
+        with np.errstate(invalid="ignore"):
+            ok = ok & ca_clean(P, 201) & (P.c > sma)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r20 = P.c / F.lag(P.c, 20) - 1.0
+    return F._out(ok, 1, _fin(-np.abs(np.nan_to_num(r20, nan=0.0)) + 1.0))
+
+
+def r_weekend_rev(ctx, x: float, mode: str):
+    """Monday reversal: on a Friday the stock moved >= x (down: fell -> long at Monday's open; up: rose -> short)."""
+    P = ctx.daily
+    fri = np.broadcast_to((_weekday(P.cal) == 4)[None, :], P.shape)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = P.c / F.lag(P.c, 1) - 1.0
+    ok = fri & ca_clean(P, 2) & np.isfinite(r) & (np.abs(r) <= 0.20)
+    if mode == "down":
+        return F._out(ok & (r <= -x + 1e-12), 1, _fin(-r))
+    return F._out(ok & (r >= x - 1e-12), -1, _fin(r))
+
+
+def r_low_vol(ctx, q: float, mode: str = "up"):
+    """Low-volatility anomaly: the stock's 60-session volatility of daily log returns enters the lowest q of all stocks
+    with one that day (it was above yesterday) while the close is above its 200-session mean: long."""
+    P = ctx.daily
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lr = np.log(P.c / F.lag(P.c, 1))
+    vol = _roll(lr, 60, "std", 55)
+    ok_clean = ca_clean(P, 201)
+    vol = np.where(ok_clean, vol, np.nan)
+    import pandas as pd
+    pct = pd.DataFrame(vol).rank(axis=0, pct=True).to_numpy()
+    sma = _roll(P.c, 200, "mean", 180)
+    with np.errstate(invalid="ignore"):
+        inn = np.isfinite(pct) & (pct <= q + 1e-12)
+        was = F.lag(inn.astype(float), 1)
+        ok = inn & (was == 0) & (P.c > sma)
+    return F._out(ok, 1, _fin(-vol))
+
+
+def r_aft_trend(ctx, x: float, mode: str):
+    """Afternoon trend: from the 09:44 close to the 14:29 close the stock moved >= x (either side) and is still on
+    the same side of yesterday's close: with it (cont) / against it (fade) from 14:30."""
+    M = ctx.minute
+    c1, c2, pc = _mfield(M, "c0944"), _mfield(M, "c1429"), _mfield(M, "pc")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = c2 / c1 - 1.0
+        d = c2 / pc - 1.0
+    ok = (np.isfinite(r) & np.isfinite(d) & (np.abs(r) >= x - 1e-12) & (np.sign(r) == np.sign(d))
+          & (np.abs(d) <= F.MAX_GAP) & ctx.m("prev_ok"))
+    trig = F._stock_rows(M, ok)
+    return F._out(trig, F._sgn(r) if mode == "cont" else -F._sgn(r), np.abs(r))
+
+
+def r_idx_weekend_rev(ctx, x: float, mode: str):
+    """NIFTY 50 Monday reversal: on a Friday NIFTY moved >= x (down: fell -> long at the next open; up: short)."""
+    _o, c = _nifty(ctx)
+    fri = _weekday(ctx.daily.cal) == 4
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = c / np.r_[np.nan, c[:-1]] - 1.0
+    ok = fri & np.isfinite(r)
+    if mode == "down":
+        return F._out(_row(ok & (r <= -x + 1e-12)) > 0, 1, _row(_fin(-r)))
+    return F._out(_row(ok & (r >= x - 1e-12)) > 0, -1, _row(_fin(r)))
+
+
+def r_idx_calm(ctx, p: float, mode: str = "up"):
+    """Calm-market trend: India VIX's 252-session percentile falls to <= p today (it was above yesterday) while NIFTY 50
+    closes above its 50-session mean: long."""
+    vp = np.asarray(ctx.d("vix_pct"), float)
+    _o, c = _nifty(ctx)
+    sma = _roll(c[None, :], 50, "mean", 45)[0]
+    vp1 = np.r_[np.nan, vp[:-1]]
+    with np.errstate(invalid="ignore"):
+        ok = np.isfinite(vp) & np.isfinite(vp1) & (vp <= p + 1e-12) & (vp1 > p + 1e-12) & (c > sma)
+    return F._out(_row(ok) > 0, 1, _row(_fin(1.0 - vp)))
+
 EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
@@ -1595,7 +1695,9 @@ EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_
          "r_ohl": r_ohl, "r_surge": r_surge, "r_idx_rsi_sma": r_idx_rsi_sma, "r_idx_consol": r_idx_consol,
          "r_vcp": r_vcp, "r_vol_dry": r_vol_dry, "r_camarilla": r_camarilla, "r_cpr_pos": r_cpr_pos,
          "r_golden": r_golden, "r_pdhl": r_pdhl, "r_candle2": r_candle2, "r_idx_mom3": r_idx_mom3,
-         "r_idx_ma_bounce": r_idx_ma_bounce}
+         "r_idx_ma_bounce": r_idx_ma_bounce,
+         "r_tom_stock": r_tom_stock, "r_weekend_rev": r_weekend_rev, "r_low_vol": r_low_vol,
+         "r_aft_trend": r_aft_trend, "r_idx_weekend_rev": r_idx_weekend_rev, "r_idx_calm": r_idx_calm}
 
 
 def block_fn(name: str):

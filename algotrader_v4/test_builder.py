@@ -3746,6 +3746,116 @@ def test_rule_v19_pinned_and_v18_unchanged():
                 not k.startswith("candidate_note"):
             assert r.get(k) == r18[k], k
 
+
+def test_bg20_signals():
+    import numpy as np
+    # calendar: weekdays left in the month and the weekday, from the dates alone
+    cal = np.array([20261204, 20261207, 20261228, 20261229, 20261230, 20261231, 20270101], np.int64)
+    assert list(BE._weekday(cal)) == [4, 0, 0, 1, 2, 3, 4]
+    assert list(BE._weekdays_left_in_month(cal)) == [19, 18, 3, 2, 1, 0, 20]
+    P = _P6([np.full(len(cal), 100.0)])
+    P.cal = cal
+    t, sd, _r, _h = BE.r_tom_stock(_C6(P), 3, "any")
+    assert list(np.where(t[0])[0]) == [2] and sd[0, 2] == 1
+    assert list(np.where(BE.r_tom_stock(_C6(P), 1, "any")[0][0])[0]) == [4]
+    # Monday reversal: Friday 4 Dec down 3 % -> long; a Monday drop is ignored
+    c = np.array([100.0, 97.0, 94.0, 94.0, 94.0, 94.0, 94.0])
+    Pw = _P6([c])
+    Pw.cal = np.array([20261203, 20261204, 20261207, 20261208, 20261209, 20261210, 20261211], np.int64)
+    t, sd, _r, _h = BE.r_weekend_rev(_C6(Pw), 0.02, "down")
+    assert list(np.where(t[0])[0]) == [1] and sd[0, 1] == 1
+    assert not BE.r_weekend_rev(_C6(Pw), 0.04, "down")[0].any() and not BE.r_weekend_rev(_C6(Pw), 0.02, "up")[0].any()
+    # low volatility: 10 stocks with fixed volatilities; stock 0 calms down late and enters the calmest 10 %
+    rng = np.random.default_rng(1)
+    T, S = 320, 10
+    sig = np.linspace(0.01, 0.03, S)[:, None] * np.ones((S, T))
+    sig[0, :] = 0.05
+    sig[0, 240:] = 0.001
+    lr = rng.standard_normal((S, T)) * sig + 0.001
+    lr[0, :240] = np.where(np.arange(240) % 2 == 0, 0.05, -0.05)        # stock 0: violent but flat ...
+    lr[0, 240:] = 0.004                                                  # ... then a calm steady rise
+    px = 100.0 * np.exp(np.cumsum(lr, axis=1))
+    tl, sl, _r, _h = BE.r_low_vol(_C6(_P6(px)), 0.1, "up")
+    d = np.where(tl[0])[0]
+    assert len(d) >= 1 and all(d > 240) and (sl[tl] == 1).all(), d
+    # NIFTY Monday reversal and the calm-VIX entry
+    Pi = _P6([c])
+    Pi.cal = Pw.cal
+    Pi.nifty = {"o": c.copy(), "c": c}
+    ti, si, _r, _h = BE.r_idx_weekend_rev(_C6(Pi), 0.015, "down")
+    assert list(np.where(ti[0])[0]) == [1] and si[0, 1] == 1
+
+    class _CV(_C6):
+        def d(self, name):
+            assert name == "vix_pct"
+            return self.vp
+    n = 80
+    q = np.linspace(100, 120, n)
+    Pc = _P6([q])
+    Pc.nifty = {"o": q.copy(), "c": q}
+    cv = _CV(Pc)
+    cv.vp = np.full(n, 0.5)
+    cv.vp[70:] = 0.15
+    tc, sc, _r, _h = BE.r_idx_calm(cv, 0.2, "up")
+    assert list(np.where(tc[0])[0]) == [70] and sc[0, 70] == 1
+    assert not BE.r_idx_calm(cv, 0.1, "up")[0].any()
+
+    # minute: the afternoon trend
+    class _M:
+        pass
+    M = _M()
+    M.syms = ["AAA", "BBB", "CCC", "_NIFTY50_min"]
+    M.six = {sym: i for i, sym in enumerate(M.syms)}
+    M.stocks = [0, 1, 2]
+    one = np.ones((4, 1))
+    M.f = {"pc": one * 100.0, "c0944": one * 100.5,
+           "c1429": np.array([[102.0], [99.0], [101.0], [103.0]])}
+    M.shape = (4, 1)
+
+    class _CM:
+        minute = M
+
+        def m(self, name):
+            return np.ones(M.shape, bool)
+    ta, sa, _r, _h = BE.r_aft_trend(_CM(), 0.01, "cont")
+    # AAA +1.5 % above yesterday: long; BBB -1.5 % from 09:44 and below yesterday: short; CCC +0.5 %: nothing
+    assert ta[0, 0] and sa[0, 0] == 1 and ta[1, 0] and sa[1, 0] == -1 and not ta[2, 0] and not ta[3, 0]
+    tf, sf, _r, _h = BE.r_aft_trend(_CM(), 0.01, "fade")
+    assert (tf == ta).all() and (sf[ta] == -sa[ta]).all()
+
+
+def test_bg20_gives_every_agent_regular_rules():
+    want = {"swing": 600, "futures": 420, "intraday": 568, "scalping": 72, "options": 288}
+    for a in G.AGENTS:
+        g19, g20 = G.grammar(a, "bg19"), G.grammar(a, "bg20")
+        assert g20[:len(g19)] == g19, a
+        assert len(g20) - len(g19) == want[a], (a, len(g20) - len(g19))
+    assert 4 * sum(G.grammar_sizes("bg20").values()) == 149244 == 141452 + 4 * sum(want.values())
+    c20 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg20") if c.version == "bg20"]
+    assert len(c20) == 7792 and all(json.loads(c.key)[0] == "bg20" and c.v1_key is None for c in c20)
+    assert {c.agent for c in c20} == set(G.AGENTS), "every agent gets new sentences"
+    assert {c.block for c in c20 if c.agent == "options"} == {b.name for b in G.BLOCKS_BG20_IDX}
+    assert {c.block for c in c20 if c.agent == "scalping"} == {b.name for b in G.BLOCKS_BG20_MIN}
+    assert {c.instrument for c in c20 if c.agent == "futures"} == {"STOCKS", "NIFTY", "BANKNIFTY"}
+    assert all(not (c.exit[0] == "time" and G.ENTRY_ALL[c.exit[1]] <= G.ENTRY_ALL[c.entry] + 30) for c in c20
+               if c.agent in ("intraday", "scalping"))
+    assert all(BE.EXTRA[G.BLOCK[b].fn.split(":", 1)[1]] for b in G.BG20_BLOCKS)
+    for v in G.VERSIONS[:G.VERSIONS.index("bg20")]:
+        assert not any(r[2] in G.BG20_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
+
+
+def test_rule_v20_pinned_and_v19_unchanged():
+    r = B.load_rule(B.RULE_FILE_V20)
+    assert r["_sha256"] == B.RULE_SHA256_V20 == hashlib.sha256((HERE / "builder_rule_v20.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v20" and r["supersedes"]["sha256"] == B.RULE_SHA256_V19
+    assert r["grammar"]["version"] == "bg20" and r["grammar"]["sha256"] == G.grammar_sha256("bg20")
+    r19 = B.load_rule(B.RULE_FILE_V19)
+    assert r19["grammar"]["sha256"] == G.grammar_sha256("bg19"), "bg19 unchanged"
+    for k in r19:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r19[k], k
+
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
 
 
