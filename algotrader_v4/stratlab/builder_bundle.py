@@ -92,6 +92,8 @@ def write_bundle(src, dest: str, log=None) -> dict:
     arr["f_bm_next"] = _BE.bm_next(ctx)                  # bg8: weekdays to the next known results meeting
     for k in _BE.BM_KINDS:                               # bg21: weekdays to the next buyback / bonus meeting
         arr["f_bm_" + k] = _BE.bm_next_kind(ctx, k)
+    for k, v in _BE.opt_sent(ctx).items():              # bg23: option-chain sentiment (PCR, OI walls)
+        arr["f_os_" + k] = v
     arr["f_exp"] = json.dumps(ctx.m("exp"))
     nd = src.nifty_daily()
     if nd is not None:
@@ -195,6 +197,9 @@ class BundleSource:
             for k in ("buyback", "bonus"):               # bundles frozen before bg21 have none (never needed)
                 if "f_bm_" + k in z.files:
                     ctx._c["d:bm_" + k] = z["f_bm_" + k]
+            if "f_os_idx_pcr" in z.files:                  # bundles frozen before bg23 have none (never needed)
+                ctx._c["d:opt_sent"] = {k: z["f_os_" + k]
+                                        for k in ("idx_pcr", "idx_cw", "idx_pw", "stk_pcr", "stk_cw", "stk_pw")}
             ctx._c["m:exp"] = json.loads(str(z["f_exp"]))
             self._nd = ({k: z["nd_" + k] for k in ("date", "o", "h", "l", "c")} if "nd_date" in z.files else None)
             self._ul = json.loads(str(z["universe"])) if "universe" in z.files else None

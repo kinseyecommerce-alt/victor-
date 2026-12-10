@@ -86,10 +86,11 @@ GRAMMAR_V19 = "bg19"
 GRAMMAR_V20 = "bg20"
 GRAMMAR_V21 = "bg21"
 GRAMMAR_V22 = "bg22"
+GRAMMAR_V23 = "bg23"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
             GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14, GRAMMAR_V15,
-            GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18, GRAMMAR_V19, GRAMMAR_V20, GRAMMAR_V21, GRAMMAR_V22)
-GRAMMAR_VERSION = GRAMMAR_V22             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18, GRAMMAR_V19, GRAMMAR_V20, GRAMMAR_V21, GRAMMAR_V22, GRAMMAR_V23)
+GRAMMAR_VERSION = GRAMMAR_V23             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -753,6 +754,37 @@ BLOCKS_BG22_IDX = [   # NIFTY 50 daily: options (directional structures) + index
 ]
 BG22_BLOCKS = frozenset(b.name for b in BLOCKS_BG22 + BLOCKS_BG22_IDX)
 BLOCK.update({b.name: b for b in BLOCKS_BG22 + BLOCKS_BG22_IDX})
+S_OPT = ("Option-chain positioning, the most watched sentiment gauge of Indian traders: an extreme put-call ratio "
+         "(open interest) is read contrarian, and the strikes with the largest call / put open interest act as "
+         "resistance / support until the price breaks through them (writers then cover). From the NSE F&O bhavcopy, "
+         "end of day; rules only, judged by the same gates as every rule.")
+# builder/v23 (bg23): option-chain sentiment (PCR, OI walls) from the stored F&O bhavcopy parts (bg18's layout).
+BLOCKS_BG23 = [   # daily stock (F&O names): swing, futures (both sides), intraday next morning
+    _b("stk_pcr_high", "daily", "be:r_stk_pcr", {"p": (0.9, 0.95), "mode": ("high",)}, "", "long", S_OPT,
+       "the stock's put-call ratio (OI) rises into the top {p:%} of its last 120 sessions (contrarian long)"),
+    _b("stk_pcr_low", "daily", "be:r_stk_pcr", {"p": (0.9, 0.95), "mode": ("low",)}, "", "short", S_OPT,
+       "the stock's put-call ratio (OI) falls into the bottom {p:%} of its last 120 sessions (contrarian short)"),
+    _b("stk_oi_break_up", "daily", "be:r_stk_oi_wall", {"mode": ("break_up",), "x": (0.0, 0.01)}, "", "long", S_OPT,
+       "the close moves more than {x:%} above the nearest expiry's largest-call-OI strike"),
+    _b("stk_oi_break_down", "daily", "be:r_stk_oi_wall", {"mode": ("break_down",), "x": (0.0, 0.01)}, "", "short",
+       S_OPT, "the close moves more than {x:%} below the nearest expiry's largest-put-OI strike"),
+]
+BLOCKS_BG23_IDX = [   # NIFTY options sentiment: options (directional structures) + index futures
+    _b("idx_pcr_high", "idx_daily", "be:r_idx_pcr", {"p": (0.9, 0.95), "mode": ("high",)}, "", "long", S_OPT,
+       "NIFTY's put-call ratio (OI) rises into the top {p:%} of its last 252 sessions (contrarian long)"),
+    _b("idx_pcr_low", "idx_daily", "be:r_idx_pcr", {"p": (0.9, 0.95), "mode": ("low",)}, "", "short", S_OPT,
+       "NIFTY's put-call ratio (OI) falls into the bottom {p:%} of its last 252 sessions (contrarian short)"),
+    _b("idx_oi_support", "idx_daily", "be:r_idx_oi_wall", {"x": (0.005, 0.01), "mode": ("support",)}, "", "long",
+       S_OPT, "NIFTY closes within {x:%} above the nearest expiry's largest-put-OI strike"),
+    _b("idx_oi_resist", "idx_daily", "be:r_idx_oi_wall", {"x": (0.005, 0.01), "mode": ("resist",)}, "", "short",
+       S_OPT, "NIFTY closes within {x:%} below the nearest expiry's largest-call-OI strike"),
+    _b("idx_oi_break_up", "idx_daily", "be:r_idx_oi_wall", {"x": (0.0,), "mode": ("break_up",)}, "", "long", S_OPT,
+       "NIFTY closes above the nearest expiry's largest-call-OI strike"),
+    _b("idx_oi_break_down", "idx_daily", "be:r_idx_oi_wall", {"x": (0.0,), "mode": ("break_down",)}, "", "short",
+       S_OPT, "NIFTY closes below the nearest expiry's largest-put-OI strike"),
+]
+BG23_BLOCKS = frozenset(b.name for b in BLOCKS_BG23 + BLOCKS_BG23_IDX)
+BLOCK.update({b.name: b for b in BLOCKS_BG23 + BLOCKS_BG23_IDX})
 # builder/v11 (bg11): the futures agent's BUY side. Until bg10 the futures agent took only the sell / against / day
 # side of the daily stock blocks; every long-only daily stock block (bg1 .. bg10; scheduled-event blocks excluded:
 # a stock future carries no dividend and the event exits are CNC-specific) is added as a stock-FUTURES long.
@@ -827,6 +859,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.block in BG23_BLOCKS:
+            return GRAMMAR_V23                # a bg23 block exists only in bg23: always a new candidate
         if self.block in BG22_BLOCKS:
             return GRAMMAR_V22                # a bg22 block exists only in bg22: always a new candidate
         if self.block in BG21_BLOCKS:
@@ -888,7 +922,7 @@ class Candidate:
     def v1_key(self) -> str | None:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
-        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS | BG17_BLOCKS | BG18_BLOCKS | BG19_BLOCKS | BG20_BLOCKS | BG21_BLOCKS | BG22_BLOCKS or (
+        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS | BG17_BLOCKS | BG18_BLOCKS | BG19_BLOCKS | BG20_BLOCKS | BG21_BLOCKS | BG22_BLOCKS | BG23_BLOCKS or (
                 self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
             return None                      # a re-sized bg3 / a bg4 trailing sentence is new: no twin in bg1 / bg2
         if not self.universe:
@@ -1064,6 +1098,8 @@ def grammar(agent: str, version: str | None = None) -> list:
         return _grammar_bg21(agent)
     if version == GRAMMAR_V22:
         return _grammar_bg22(agent)
+    if version == GRAMMAR_V23:
+        return _grammar_bg23(agent)
     if version not in (GRAMMAR_V2, GRAMMAR_V3):
         raise KeyError(version)
     out = []
@@ -1175,6 +1211,42 @@ def _grammar_bg9(agent: str) -> list:
                                 if ex[0] == "opt_signal":
                                     ex = ("opt_signal", "vix_pct50")
                                 rows.append((inst, "opt", b.name, p, "close", ex, f"{st}:{exp}"))
+    extra = []
+    for row in rows:
+        for u in universes_for(agent, row[2], row[0]):
+            extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+def _grammar_bg23(agent: str) -> list:
+    """bg22 byte for byte, then option-chain sentiment in bg18's layout (swing / futures / intraday next morning:
+    BLOCKS_BG23; options and NIFTY / BANKNIFTY futures: BLOCKS_BG23_IDX; scalping: nothing)."""
+    base = grammar(agent, GRAMMAR_V22)
+    rows = []
+    if agent in ("swing", "futures"):
+        rows += _grammar_bg1(agent, BLOCKS_BG23)
+    if agent == "futures":
+        for b in BLOCKS_BG23:
+            if b.side != "long":
+                continue
+            for p in b.combos():
+                for ex in _exits(agent):
+                    rows.append(("STOCKS", "fut", b.name, p, "next_open", ex, ""))
+        for b in BLOCKS_BG23_IDX:
+            for inst in ("NIFTY", "BANKNIFTY"):
+                for p in b.combos():
+                    for ex in _exits(agent):
+                        rows.append((inst, "fut", b.name, p, "next_open", ex, ""))
+    if agent == "intraday":
+        for b in BLOCKS_BG23:
+            for p in b.combos():
+                for en in ("o0915", "o0920"):
+                    for ex in _exits(agent):
+                        if ex[0] == "time" and ENTRY_MIN[ex[1]] <= ENTRY_MIN[en] + 30:
+                            continue
+                        rows.append(("STOCKS", "mis", b.name, p, en, ex, ""))
+    if agent == "options":
+        rows += _grammar_bg1(agent, BLOCKS_BG23_IDX)
     extra = []
     for row in rows:
         for u in universes_for(agent, row[2], row[0]):

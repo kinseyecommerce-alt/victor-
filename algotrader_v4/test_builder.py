@@ -4089,6 +4089,103 @@ def test_rule_v22_pinned_and_v21_unchanged():
             assert r.get(k) == r21[k], k
 
 
+
+def test_bg23_option_chain_inputs_and_signals():
+    import csv
+    import gzip
+    import numpy as np
+    from stratlab import datagen_features as F
+    d = os.path.join(_TMP, "nse_bg23")
+    for sub in ("optidx", "optstk"):
+        os.makedirs(os.path.join(d, "fo_parts", sub), exist_ok=True)
+    cal = [20250106, 20250107, 20250108]
+
+    def w(path, head, rows):
+        with gzip.open(path, "wt", newline="") as fh:
+            wr = csv.writer(fh)
+            wr.writerow(head)
+            wr.writerows(rows)
+    ih = ["date", "symbol", "expiry", "strike", "type", "open", "high", "low", "close", "settle", "contracts", "oi",
+          "chg_oi", "underlying", "lot"]
+    for day in cal[:2]:                        # no part for the 8th
+        iso = f"{str(day)[:4]}-{str(day)[4:6]}-{str(day)[6:]}"
+        w(os.path.join(d, "fo_parts", "optidx", f"{day}.csv.gz"), ih, [
+            [iso, "NIFTY", "2025-01-09", 24000, "CE", 0, 0, 0, 0, 0, 10, 100, 0, 23800, 75],
+            [iso, "NIFTY", "2025-01-09", 24200, "CE", 0, 0, 0, 0, 0, 10, 300, 0, 23800, 75],
+            [iso, "NIFTY", "2025-01-09", 23500, "PE", 0, 0, 0, 0, 0, 10, 400, 0, 23800, 75],
+            [iso, "NIFTY", "2025-01-30", 23000, "PE", 0, 0, 0, 0, 0, 10, 200, 0, 23800, 75],
+            [iso, "BANKNIFTY", "2025-01-09", 50000, "PE", 0, 0, 0, 0, 0, 10, 9999, 0, 51000, 30]])
+        w(os.path.join(d, "fo_parts", "optstk", f"{day}.csv.gz"),
+          ["date", "symbol", "expiry", "call_oi", "put_oi", "call_vol", "put_vol", "chg_call_oi", "chg_put_oi",
+           "max_call_oi_strike", "max_put_oi_strike", "n_strikes", "underlying"],
+          [[iso, "AAA", "2025-01-30", 1000, 500, 1, 1, 0, 0, 110, 90, 10, 100],
+           [iso, "AAA", "2025-02-27", 1000, 1500, 1, 1, 0, 0, 120, 80, 10, 100],
+           [iso, "ZZZ", "2025-01-30", 1000, 500, 1, 1, 0, 0, 110, 90, 10, 100]])
+    P = _P6([np.full(3, 100.0), np.full(3, 50.0)])
+    P.cal = np.asarray(cal, np.int64)
+    P.syms, P.six = ["AAA", "BBB"], {"AAA": 0, "BBB": 1}
+    old = (F.NSE_NEW, F.OLD_VIEW)
+    try:
+        F.NSE_NEW = F.OLD_VIEW = d
+        o = BE.opt_sent(_C6(P))
+    finally:
+        F.NSE_NEW, F.OLD_VIEW = old
+    assert np.allclose(o["idx_pcr"][:2], 600 / 400) and np.isnan(o["idx_pcr"][2]), "NIFTY only, every expiry"
+    assert np.allclose(o["idx_cw"][:2], 24200 / 23800 - 1) and np.allclose(o["idx_pw"][:2], 23500 / 23800 - 1)
+    assert np.allclose(o["stk_pcr"][0, :2], 1.0) and np.isnan(o["stk_pcr"][1]).all(), "AAA: 2000 / 2000"
+    assert np.allclose(o["stk_cw"][0, :2], 0.10) and np.allclose(o["stk_pw"][0, :2], -0.10), "nearest expiry"
+    # signals on injected series
+    T = 300
+    C = _C6(_P6([np.full(T, 100.0)]))
+    pcr = 1.0 + 0.01 * np.sin(np.arange(T))
+    pcr[280] = 2.0
+    cw = np.full(T, 0.02)
+    cw[290] = -0.001
+    pw = np.full(T, -0.03)
+    pw[270:272] = -0.004
+    C._c["d:opt_sent"] = {"idx_pcr": pcr, "idx_cw": cw, "idx_pw": pw,
+                          "stk_pcr": pcr[None, :].astype(np.float32), "stk_cw": cw[None, :], "stk_pw": pw[None, :]}
+    t, sd, _r, _h = BE.r_idx_pcr(C, 0.95, "high")
+    assert 280 in np.where(t[0])[0] and sd[0, 280] == 1
+    t, sd, _r, _h = BE.r_idx_oi_wall(C, 0.005, "support")
+    assert list(np.where(t[0])[0]) == [270] and sd[0, 270] == 1, "first day only"
+    assert list(np.where(BE.r_idx_oi_wall(C, 0.0, "break_up")[0][0])[0]) == [290]
+    assert not BE.r_idx_oi_wall(C, 0.0, "break_down")[0].any()
+    ts, ss, _r, _h = BE.r_stk_pcr(C, 0.95, "high")
+    assert 280 in np.where(ts[0])[0] and ss[0, 280] == 1
+    assert list(np.where(BE.r_stk_oi_wall(C, "break_up", 0.0)[0][0])[0]) == [290]
+    assert not BE.r_stk_oi_wall(C, "break_up", 0.01)[0].any(), "a 0.1 % break is under the 1 % margin"
+
+
+def test_bg23_adds_option_chain_rules():
+    want = {"swing": 480, "futures": 440, "intraday": 384, "scalping": 0, "options": 480}
+    for a in G.AGENTS:
+        g22, g23 = G.grammar(a, "bg22"), G.grammar(a, "bg23")
+        assert g23[:len(g22)] == g22, a
+        assert len(g23) - len(g22) == want[a], (a, len(g23) - len(g22))
+    assert 4 * sum(G.grammar_sizes("bg23").values()) == 178524 == 171388 + 4 * sum(want.values())
+    c23 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg23") if c.version == "bg23"]
+    assert len(c23) == 7136 == len({c.key for c in c23})
+    assert all(json.loads(c.key)[0] == "bg23" and c.v1_key is None for c in c23)
+    assert {c.block for c in c23 if c.agent == "options"} == {b.name for b in G.BLOCKS_BG23_IDX}
+    assert all(BE.EXTRA[G.BLOCK[b].fn.split(":", 1)[1]] for b in G.BG23_BLOCKS)
+    for v in G.VERSIONS[:G.VERSIONS.index("bg23")]:
+        assert not any(r[2] in G.BG23_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
+
+
+def test_rule_v23_pinned_and_v22_unchanged():
+    r = B.load_rule(B.RULE_FILE_V23)
+    assert r["_sha256"] == B.RULE_SHA256_V23 == hashlib.sha256((HERE / "builder_rule_v23.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v23" and r["supersedes"]["sha256"] == B.RULE_SHA256_V22
+    assert r["grammar"]["version"] == "bg23" and r["grammar"]["sha256"] == G.grammar_sha256("bg23")
+    r22 = B.load_rule(B.RULE_FILE_V22)
+    assert r22["grammar"]["sha256"] == G.grammar_sha256("bg22"), "bg22 unchanged"
+    for k in r22:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r22[k], k
+
+
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
 
 

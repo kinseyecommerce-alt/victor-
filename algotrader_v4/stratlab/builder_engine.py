@@ -2003,6 +2003,196 @@ def r_idx_squeeze(ctx, look: int, mode: str):
         return F._out(sq & (c < lb) & (c1 >= lb1), -1, _fin(lb / c))
 
 
+
+# ── builder/v23 (bg23): option-chain sentiment from the stored F&O bhavcopy parts (PCR, open-interest walls) ──
+OPT_SENT_KEYS = ("idx_pcr", "idx_cw", "idx_pw", "stk_pcr", "stk_cw", "stk_pw")
+
+
+def _opt_dirs() -> list:
+    out = []
+    for d in (F.OLD_VIEW, F.NSE_NEW):
+        if d and os.path.abspath(d) not in [os.path.abspath(x) for x in out]:
+            out.append(d)
+    return out
+
+
+def opt_sent(ctx) -> dict:
+    """Option-chain sentiment per session from the F&O bhavcopy parts (<nse>/fo_parts/optidx and optstk, both eras):
+      idx_pcr [T]       NIFTY options: put OI / call OI over every expiry at the session's close
+      idx_cw / idx_pw   NIFTY nearest expiry: the strike with the largest call / put OI, as a distance from the
+                        underlying (strike / underlying - 1: unit-free, so a stock's corporate-action adjustment of the
+                        daily panel never mixes with unadjusted strikes)
+      stk_pcr, stk_cw, stk_pw [S x T]  the same per F&O stock (optstk aggregates)
+    NaN where a session has no part. Frozen in the batch bundle as f_os_<key>; any read error -> all NaN (no signal),
+    so a missing or malformed part can never break a batch's freeze."""
+    key = "d:opt_sent"
+    if key in ctx._c:
+        return ctx._c[key]
+    P = ctx.daily
+    T = len(P.cal)
+    out = {k: np.full(T, np.nan) for k in OPT_SENT_KEYS[:3]}
+    out.update({k: np.full(P.shape, np.nan) for k in OPT_SENT_KEYS[3:]})
+    try:
+        import glob
+        import hashlib
+        import json
+        h = hashlib.sha1(json.dumps([list(map(str, P.syms)), [int(x) for x in P.cal], "os1"]).encode())
+        for d in _opt_dirs():
+            for sub in ("optidx", "optstk"):
+                for f in sorted(glob.glob(os.path.join(d, "fo_parts", sub, "*.csv.gz"))):
+                    st = os.stat(f)
+                    h.update(f"{sub}/{os.path.basename(f)}:{st.st_size}:{int(st.st_mtime)}".encode())
+        cpath = F._cache(f"opt_sent_{h.hexdigest()[:16]}.npz")
+        if os.path.exists(cpath):                  # the parts are many small files: read them once per data state
+            z = np.load(cpath)
+            out = {k: z[k] for k in OPT_SENT_KEYS}
+        else:
+            _opt_sent_fill(P, out)
+            try:
+                np.savez_compressed(cpath, **{k: np.asarray(v, np.float32 if k.startswith("stk") else float)
+                                              for k, v in out.items()})
+            except OSError:
+                pass                               # no cache: the next freeze reads the parts again
+    except Exception:  # noqa: BLE001 - research input: no signal rather than a failed freeze
+        out = {k: np.full(T, np.nan) for k in OPT_SENT_KEYS[:3]}
+        out.update({k: np.full(P.shape, np.nan) for k in OPT_SENT_KEYS[3:]})
+    for k in OPT_SENT_KEYS[3:]:
+        out[k] = out[k].astype(np.float32)          # [S x T], mostly NaN: half the memory, compresses to little
+    ctx._c[key] = out
+    return out
+
+
+def _opt_sent_fill(P, out: dict) -> None:
+    import glob
+    import pandas as pd
+    tix = {int(d): i for i, d in enumerate(np.asarray(P.cal, np.int64))}
+    six = P.six if hasattr(P, "six") else {s: i for i, s in enumerate(P.syms)}
+    seen = set()
+    for d in _opt_dirs():
+        for f in sorted(glob.glob(os.path.join(d, "fo_parts", "optidx", "*.csv.gz"))):
+            day = int(os.path.basename(f)[:8])
+            t = tix.get(day)
+            if t is None or ("i", day) in seen:
+                continue
+            seen.add(("i", day))
+            try:
+                df = pd.read_csv(f, usecols=["symbol", "expiry", "strike", "type", "oi", "underlying"],
+                                 dtype={"symbol": str, "type": str, "expiry": str})
+            except Exception:  # noqa: BLE001 - one unreadable part: that session has no index sentiment
+                continue
+            df = df[df["symbol"] == "NIFTY"]
+            if not len(df):
+                continue
+            oi = pd.to_numeric(df["oi"], errors="coerce").fillna(0.0)
+            ce = df["type"].str.upper() == "CE"
+            co, po = float(oi[ce].sum()), float(oi[~ce].sum())
+            if co > 0:
+                out["idx_pcr"][t] = po / co
+            ex = df["expiry"].str.replace("-", "").astype(int)
+            fut = ex >= day
+            if not fut.any():
+                continue
+            m = fut & (ex == ex[fut].min())
+            und = pd.to_numeric(df["underlying"], errors="coerce")[m].median()
+            if not (np.isfinite(und) and und > 0):
+                continue
+            k = pd.to_numeric(df["strike"], errors="coerce")
+            for typ, col in ((ce, "idx_cw"), (~ce, "idx_pw")):
+                mm = m & typ
+                if mm.any() and oi[mm].max() > 0:
+                    out[col][t] = float(k[mm][oi[mm].idxmax()]) / und - 1.0
+        for f in sorted(glob.glob(os.path.join(d, "fo_parts", "optstk", "*.csv.gz"))):
+            day = int(os.path.basename(f)[:8])
+            t = tix.get(day)
+            if t is None or ("s", day) in seen:
+                continue
+            seen.add(("s", day))
+            try:
+                df = pd.read_csv(f, dtype={"symbol": str, "expiry": str})
+            except Exception:  # noqa: BLE001 - one unreadable part: that session has no stock sentiment
+                continue
+            if not len(df) or not {"symbol", "expiry", "call_oi", "put_oi"} <= set(df.columns):
+                continue
+            for c in ("max_call_oi_strike", "max_put_oi_strike", "underlying"):
+                if c not in df.columns:        # older aggregates may lack a column: no wall that day
+                    df[c] = np.nan
+            df["ex"] = df["expiry"].str.replace("-", "").astype(int)
+            for c in ("call_oi", "put_oi", "max_call_oi_strike", "max_put_oi_strike", "underlying"):
+                df[c] = pd.to_numeric(df[c], errors="coerce")
+            tot = df.groupby("symbol")[["call_oi", "put_oi"]].sum()
+            near = df[df["ex"] >= day].sort_values("ex").drop_duplicates("symbol", keep="first").set_index("symbol")
+            for sym, r in tot.iterrows():
+                i = six.get(str(sym).strip().upper())
+                if i is None:
+                    continue
+                if r["call_oi"] > 0:
+                    out["stk_pcr"][i, t] = r["put_oi"] / r["call_oi"]
+                if sym in near.index:
+                    n = near.loc[sym]
+                    u = n["underlying"]
+                    if np.isfinite(u) and u > 0:
+                        out["stk_cw"][i, t] = n["max_call_oi_strike"] / u - 1.0
+                        out["stk_pw"][i, t] = n["max_put_oi_strike"] / u - 1.0
+
+
+def _fresh(x):
+    x = np.asarray(x, bool)
+    return x & ~(F.lag(x.astype(float), 1) > 0)
+
+
+def r_idx_pcr(ctx, p: float, mode: str):
+    """NIFTY put-call ratio (open interest, every expiry) at an extreme of its previous 252 sessions, contrarian:
+    high = PCR percentile rising to >= p (crowded puts) -> long; low = falling to <= 1 - p (crowded calls) -> short."""
+    pcr = opt_sent(ctx)["idx_pcr"]
+    pct = F.trailing_rank_pct(pcr, 252, 200)
+    with np.errstate(invalid="ignore"):
+        if mode == "high":
+            return F._out(_row(_fresh(pct >= p - 1e-12)) > 0, 1, _row(_fin(pct)))
+        return F._out(_row(_fresh(pct <= 1.0 - p + 1e-12)) > 0, -1, _row(_fin(1.0 - pct)))
+
+
+def r_idx_oi_wall(ctx, x: float, mode: str):
+    """NIFTY nearest-expiry open-interest walls (the strikes with the largest call / put OI): support = the index
+    closes within x above the put wall (first day) -> long; resist = within x below the call wall -> short; break_up =
+    the close goes above the call wall (yesterday at or below it) -> long; break_down = below the put wall -> short."""
+    o = opt_sent(ctx)
+    cw, pw = o["idx_cw"], o["idx_pw"]
+    cw1, pw1 = np.r_[np.nan, cw[:-1]], np.r_[np.nan, pw[:-1]]
+    with np.errstate(invalid="ignore"):
+        if mode == "support":
+            return F._out(_row(_fresh((pw <= 0) & (pw >= -x - 1e-12))) > 0, 1, _row(_fin(x + pw)))
+        if mode == "resist":
+            return F._out(_row(_fresh((cw >= 0) & (cw <= x + 1e-12))) > 0, -1, _row(_fin(x - cw)))
+        if mode == "break_up":
+            return F._out(_row((cw < 0) & (cw1 >= 0)) > 0, 1, _row(_fin(-cw)))
+        return F._out(_row((pw > 0) & (pw1 <= 0)) > 0, -1, _row(_fin(pw)))
+
+
+def r_stk_pcr(ctx, p: float, mode: str):
+    """A stock's put-call ratio (open interest, every expiry) at an extreme of its last 120 sessions (today
+    included), contrarian: high (percentile rising to >= p) -> long; low (falling to <= 1 - p) -> short."""
+    import pandas as pd
+    pcr = opt_sent(ctx)["stk_pcr"]
+    pct = pd.DataFrame(pcr.T).rolling(120, min_periods=100).rank(pct=True).to_numpy().T
+    pct = np.where(np.isfinite(pcr), pct, np.nan)
+    with np.errstate(invalid="ignore"):
+        if mode == "high":
+            return F._out(_fresh(pct >= p - 1e-12), 1, _fin(pct))
+        return F._out(_fresh(pct <= 1.0 - p + 1e-12), -1, _fin(1.0 - pct))
+
+
+def r_stk_oi_wall(ctx, mode: str, x: float = 0.0):
+    """A stock's nearest-expiry OI walls: break_up = the close moves above the largest-call-OI strike (yesterday at or
+    below it) -> long (call writers cover); break_down = below the largest-put-OI strike -> short."""
+    o = opt_sent(ctx)
+    cw, pw = o["stk_cw"], o["stk_pw"]
+    cw1, pw1 = F.lag(cw, 1), F.lag(pw, 1)
+    with np.errstate(invalid="ignore"):
+        if mode == "break_up":
+            return F._out((cw < -x) & (cw1 >= 0), 1, _fin(-cw))
+        return F._out((pw > x) & (pw1 <= 0), -1, _fin(pw))
+
+
 EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
@@ -2033,7 +2223,8 @@ EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_
          "r_idx_expiry_week": r_idx_expiry_week, "r_idx_overnight": r_idx_overnight,
          "r_engulf": r_engulf, "r_hammer": r_hammer, "r_pocket_pivot": r_pocket_pivot, "r_rs_line": r_rs_line,
          "r_squeeze": r_squeeze, "r_mfi": r_mfi, "r_obv": r_obv, "r_idx_engulf": r_idx_engulf,
-         "r_idx_squeeze": r_idx_squeeze}
+         "r_idx_squeeze": r_idx_squeeze, "r_idx_pcr": r_idx_pcr, "r_idx_oi_wall": r_idx_oi_wall,
+         "r_stk_pcr": r_stk_pcr, "r_stk_oi_wall": r_stk_oi_wall}
 
 
 def block_fn(name: str):
