@@ -84,10 +84,11 @@ GRAMMAR_V17 = "bg17"
 GRAMMAR_V18 = "bg18"
 GRAMMAR_V19 = "bg19"
 GRAMMAR_V20 = "bg20"
+GRAMMAR_V21 = "bg21"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
             GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14, GRAMMAR_V15,
-            GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18, GRAMMAR_V19, GRAMMAR_V20)
-GRAMMAR_VERSION = GRAMMAR_V20             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18, GRAMMAR_V19, GRAMMAR_V20, GRAMMAR_V21)
+GRAMMAR_VERSION = GRAMMAR_V21             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -675,6 +676,36 @@ BLOCKS_BG20_IDX = [   # NIFTY 50 daily: options (directional structures) + index
 ]
 BG20_BLOCKS = frozenset(b.name for b in BLOCKS_BG20 + BLOCKS_BG20_MIN + BLOCKS_BG20_IDX)
 BLOCK.update({b.name: b for b in BLOCKS_BG20 + BLOCKS_BG20_MIN + BLOCKS_BG20_IDX})
+S_WEB_EVT = ("Board meetings that consider a buyback or a bonus issue draw buyers in the days before (Indian "
+             "practitioner rule: buy about a week before, sell before or just after the meeting).")
+S_WEB = ("Two published cross-sectional anomalies: frog-in-the-pan momentum (winners whose gain came in many small "
+         "steps keep winning, Da-Gurun-Warachka 2014) and the illiquidity premium (illiquid stocks earn more, Amihud "
+         "2002), both found in Indian samples too; judged here by the same gates as every rule.")
+S_WEB_IDX = ("NIFTY: the monthly expiry week (a common Indian practitioner long) and the overnight premium (index returns "
+             "accrue mostly between the close and the next open).")
+# builder/v21 (bg21): rules from the wider internet survey (10 Dec 2026; rules only, no published result used).
+BLOCKS_BG21_EVT = [   # scheduled board meetings: swing CNC longs (event exit) + intraday next morning
+    _b("pre_buyback", "daily", "be:r_pre_meeting", {"kind": ("buyback",), "lead": (5, 10), "mode": ("pre", "post")},
+       "", "long", S_WEB_EVT, "a board meeting on a buyback is at most {lead} weekdays away (sell {mode} the meeting)"),
+    _b("pre_bonus", "daily", "be:r_pre_meeting", {"kind": ("bonus",), "lead": (5, 10), "mode": ("pre", "post")},
+       "", "long", S_WEB_EVT, "a board meeting on a bonus issue is at most {lead} weekdays away (sell {mode} the meeting)"),
+]
+BLOCKS_BG21 = [   # daily stock: swing + futures-agent stock-futures longs
+    _b("fip_mom", "daily", "be:r_fip_mom", {"q": (0.1, 0.2), "idt": (-0.05, -0.1)}, "", "long", S_WEB,
+       "the 12-1 month return enters the top {q:%} with information discreteness <= {idt} (frog in the pan)"),
+    _b("illiq", "daily", "be:r_illiq", {"q": (0.1, 0.2), "mv": (1e7, 5e7)}, "", "long", S_WEB,
+       "first session of the month: among the most illiquid {q:%} by Amihud's measure, trading >= Rs {mv:,.0f} a day"),
+]
+BLOCKS_BG21_IDX = [   # NIFTY 50 daily: options (directional structures) + index futures
+    _b("idx_expiry_week", "idx_daily", "be:r_idx_expiry_week", {"off": (3, 5)}, "", "long", S_WEB_IDX,
+       "{off} weekdays to this month's expiry: long NIFTY from the next open"),
+]
+BLOCKS_BG21_IDXMIN = [   # index minute: NIFTY / BANKNIFTY futures overnight
+    _b("idx_overnight", "idx_minute", "be:r_idx_overnight", {"f": ("any", "up")}, "o1521", "long", S_WEB_IDX,
+       "buy the index future at 15:21 and sell at the next open (filter {f}: up = the index is up on the day)"),
+]
+BG21_BLOCKS = frozenset(b.name for b in BLOCKS_BG21_EVT + BLOCKS_BG21 + BLOCKS_BG21_IDX + BLOCKS_BG21_IDXMIN)
+BLOCK.update({b.name: b for b in BLOCKS_BG21_EVT + BLOCKS_BG21 + BLOCKS_BG21_IDX + BLOCKS_BG21_IDXMIN})
 # builder/v11 (bg11): the futures agent's BUY side. Until bg10 the futures agent took only the sell / against / day
 # side of the daily stock blocks; every long-only daily stock block (bg1 .. bg10; scheduled-event blocks excluded:
 # a stock future carries no dividend and the event exits are CNC-specific) is added as a stock-FUTURES long.
@@ -749,6 +780,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.block in BG21_BLOCKS:
+            return GRAMMAR_V21                # a bg21 block exists only in bg21: always a new candidate
         if self.block in BG20_BLOCKS:
             return GRAMMAR_V20                # a bg20 block exists only in bg20: always a new candidate
         if self.block in BG19_BLOCKS:
@@ -806,7 +839,7 @@ class Candidate:
     def v1_key(self) -> str | None:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
-        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS | BG17_BLOCKS | BG18_BLOCKS | BG19_BLOCKS | BG20_BLOCKS or (
+        if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS | BG17_BLOCKS | BG18_BLOCKS | BG19_BLOCKS | BG20_BLOCKS | BG21_BLOCKS or (
                 self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
             return None                      # a re-sized bg3 / a bg4 trailing sentence is new: no twin in bg1 / bg2
         if not self.universe:
@@ -978,6 +1011,8 @@ def grammar(agent: str, version: str | None = None) -> list:
         return _grammar_bg19(agent)
     if version == GRAMMAR_V20:
         return _grammar_bg20(agent)
+    if version == GRAMMAR_V21:
+        return _grammar_bg21(agent)
     if version not in (GRAMMAR_V2, GRAMMAR_V3):
         raise KeyError(version)
     out = []
@@ -1089,6 +1124,58 @@ def _grammar_bg9(agent: str) -> list:
                                 if ex[0] == "opt_signal":
                                     ex = ("opt_signal", "vix_pct50")
                                 rows.append((inst, "opt", b.name, p, "close", ex, f"{st}:{exp}"))
+    extra = []
+    for row in rows:
+        for u in universes_for(agent, row[2], row[0]):
+            extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+BG21_EVT_EXITS = [("event",)] + [("bracket_d", s, rr, 20) for s in (0.03, 0.05) for rr in (2.0, 3.0)]
+
+
+def _grammar_bg21(agent: str) -> list:
+    """bg20 byte for byte, then the wider internet survey's testable rules:
+      swing      BLOCKS_BG21_EVT (CNC longs; the event exit for both modes, the 3 / 5 % brackets within 20 sessions
+                 once - mode "pre" - since a bracket ignores the mode) and BLOCKS_BG21 under bg1's daily rules
+      futures    BLOCKS_BG21 as stock-futures longs, BLOCKS_BG21_IDX as NIFTY / BANKNIFTY futures (every futures
+                 exit) and BLOCKS_BG21_IDXMIN overnight from 15:21 (bg1's index-minute rule: overnight / hold_m 5)
+      intraday   BLOCKS_BG21_EVT the next morning (09:15 / 09:20, mode "pre" only: an intraday exit ignores it)
+      options    BLOCKS_BG21_IDX, directional structures, every expiry and exit
+      scalping   nothing: the survey found no minute rule our data can test that bg1-bg20 do not already have"""
+    base = grammar(agent, GRAMMAR_V20)
+    rows = []
+    if agent == "swing":
+        for b in BLOCKS_BG21_EVT:
+            for p in b.combos():
+                for ex in BG21_EVT_EXITS:
+                    if ex[0] != "event" and dict(p)["mode"] != "pre":
+                        continue
+                    rows.append(("STOCKS", "cnc/fut", b.name, p, "next_open", ex, ""))
+        rows += _grammar_bg1(agent, BLOCKS_BG21)
+    if agent == "futures":
+        for b in BLOCKS_BG21:
+            for p in b.combos():
+                for ex in _exits(agent):
+                    rows.append(("STOCKS", "fut", b.name, p, "next_open", ex, ""))
+        for b in BLOCKS_BG21_IDX:
+            for inst in ("NIFTY", "BANKNIFTY"):
+                for p in b.combos():
+                    for ex in _exits(agent):
+                        rows.append((inst, "fut", b.name, p, "next_open", ex, ""))
+        rows += _grammar_bg1(agent, BLOCKS_BG21_IDXMIN)
+    if agent == "intraday":
+        for b in BLOCKS_BG21_EVT:
+            for p in b.combos():
+                if dict(p)["mode"] != "pre":
+                    continue
+                for en in ("o0915", "o0920"):
+                    for ex in _exits(agent):
+                        if ex[0] == "time" and ENTRY_MIN[ex[1]] <= ENTRY_MIN[en] + 30:
+                            continue
+                        rows.append(("STOCKS", "mis", b.name, p, en, ex, ""))
+    if agent == "options":
+        rows += _grammar_bg1(agent, BLOCKS_BG21_IDX)
     extra = []
     for row in rows:
         for u in universes_for(agent, row[2], row[0]):

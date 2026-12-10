@@ -3856,6 +3856,130 @@ def test_rule_v20_pinned_and_v19_unchanged():
                 not k.startswith("candidate_note"):
             assert r.get(k) == r19[k], k
 
+
+def test_bg21_signals():
+    import csv
+    import gzip
+    import numpy as np
+    from stratlab import datagen_features as F
+    # board meetings by purpose: AAA buyback (notice after the 7th's close), BBB bonus + results, AAA results only
+    cal = [20250106, 20250107, 20250108, 20250109, 20250110, 20250113, 20250114, 20250115, 20250116, 20250117]
+    P = _P6([np.full(len(cal), 100.0), np.full(len(cal), 50.0)])
+    P.cal = np.asarray(cal, np.int64)
+    P.syms, P.six = ["AAA", "BBB"], {"AAA": 0, "BBB": 1}
+    d = os.path.join(_TMP, "ev_bg21")
+    os.makedirs(d, exist_ok=True)
+    with gzip.open(os.path.join(d, "boardmeet.csv.gz"), "wt", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["symbol", "isin", "meeting_date", "purpose", "is_results", "notice_ts"])
+        w.writerow(["AAA", "x", "2025-01-15", "Buyback", "0", "2025-01-07 16:10:00"])
+        w.writerow(["BBB", "x", "2025-01-14", "Financial Results/Bonus issue", "1", "2025-01-06 10:00:00"])
+        w.writerow(["AAA", "x", "2025-01-16", "Financial Results", "1", "2025-01-06 10:00:00"])
+    old = F.EVENTS
+    try:
+        F.EVENTS = d
+        C = _C6(P)
+        C._c = {}
+        bb, bo = BE.bm_next_kind(C, "buyback"), BE.bm_next_kind(C, "bonus")
+    finally:
+        F.EVENTS = old
+    assert list(bb[0]) == [0, 0, 5, 4, 3, 2, 1, 0, 0, 0] and not bb[1].any(), bb
+    assert list(bo[1]) == [6, 5, 4, 3, 2, 1, 0, 0, 0, 0] and not bo[0].any(), bo
+    t, sd, _r, h = BE.r_pre_meeting(C, "buyback", 5, "pre")
+    assert list(np.where(t[0])[0]) == [2, 3, 4, 5] and h[0, 2] == 4 and h[0, 5] == 1 and (sd[t] == 1).all()
+    tp, _s, _r, hp = BE.r_pre_meeting(C, "buyback", 5, "post")
+    assert (tp == t).all() and hp[0, 2] == 6 and hp[0, 5] == 3, "post: the close of the session after the meeting"
+    assert list(np.where(BE.r_pre_meeting(C, "bonus", 5, "pre")[0][1])[0]) == [1, 2, 3, 4]
+    # frog in the pan: stock 0 climbs in small steady steps, stock 1 as much in jumps, 8 flat noisy stocks
+    rng = np.random.default_rng(3)
+    T, S = 300, 10
+    lr = rng.standard_normal((S, T)) * 0.01
+    lr[0] = 0.003
+    lr[1] = np.where(np.arange(T) % 2 == 0, 0.035, -0.029)
+    px = 100.0 * np.exp(np.cumsum(lr, axis=1))
+    tf, sf, _r, _h = BE.r_fip_mom(_C6(_P6(px)), 0.2, -0.05)
+    assert list(np.where(tf[0])[0]) == [252] and not tf[1].any() and (sf[tf] == 1).all(), np.where(tf)
+    # Amihud illiquidity on the first session of a month: stock 1 is the most illiquid but trades < Rs 1 crore a day
+    dates = np.arange(np.datetime64("2024-01-01"), np.datetime64("2025-06-30"))
+    dates = dates[np.is_busday(dates)][:T]
+    cal_i = np.array([int(str(x).replace("-", "")) for x in dates], np.int64)
+    v = np.full((S, T), 1e7)
+    v[0], v[1] = 2e5, 5e4
+    Pa = _P6(100.0 * np.exp(np.cumsum(rng.standard_normal((S, T)) * 0.01, axis=1)), v=v)
+    Pa.cal = cal_i
+    ti, si, _r, _h = BE.r_illiq(_C6(Pa), 0.1, 1e7)
+    first = [t_ for t_ in range(1, T) if cal_i[t_] // 100 != cal_i[t_ - 1] // 100 and t_ >= 220]
+    assert list(np.where(ti[0])[0]) == first and ti.sum() == len(first) and (si[ti] == 1).all(), np.where(ti)
+    # monthly expiry: last Thursday, last Tuesday from Sep 2025
+    assert [BE.monthly_expiry(m) for m in (202401, 202508, 202509, 202612)] == [20240125, 20250828, 20250930, 20261229]
+    ds = np.arange(np.datetime64("2025-08-18"), np.datetime64("2025-10-01"))
+    ds = ds[np.is_busday(ds)]
+    cal_e = np.array([int(str(x).replace("-", "")) for x in ds], np.int64)
+    Pe = _P6([np.full(len(cal_e), 100.0)])
+    Pe.cal = cal_e
+    Pe.nifty = {"o": np.full(len(cal_e), 100.0), "c": np.full(len(cal_e), 100.0)}
+    te, se, _r, _h = BE.r_idx_expiry_week(_C6(Pe), 3)
+    assert [int(cal_e[i]) for i in np.where(te[0])[0]] == [20250825, 20250925] and (se[te] == 1).all()
+
+    # index overnight: index rows only, filter up = above yesterday's close at 15:20
+    class _M:
+        pass
+    M = _M()
+    M.syms = ["AAA", "_NIFTY50_min", "_NIFTYBANK_min"]
+    M.six = {sym: i for i, sym in enumerate(M.syms)}
+    M.stocks = [0]
+    M.shape = (3, 1)
+    M.f = {"pc": np.ones((3, 1)) * 100.0, "c1520": np.array([[105.0], [101.0], [99.0]])}
+
+    class _CM:
+        minute = M
+
+        def m(self, name):
+            return np.ones(M.shape, bool)
+    to, so, _r, _h = BE.r_idx_overnight(_CM(), "any")
+    assert list(to[:, 0]) == [False, True, True] and (so[to] == 1).all()
+    assert list(BE.r_idx_overnight(_CM(), "up")[0][:, 0]) == [False, True, False]
+
+
+def test_bg21_adds_the_internet_survey_rules():
+    want = {"swing": 552, "futures": 288, "intraday": 192, "scalping": 0, "options": 96}
+    for a in G.AGENTS:
+        g20, g21 = G.grammar(a, "bg20"), G.grammar(a, "bg21")
+        assert g21[:len(g20)] == g20, a
+        assert len(g21) - len(g20) == want[a], (a, len(g21) - len(g20))
+    assert 4 * sum(G.grammar_sizes("bg21").values()) == 153756 == 149244 + 4 * sum(want.values())
+    c21 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg21") if c.version == "bg21"]
+    assert len(c21) == 4512 and all(json.loads(c.key)[0] == "bg21" and c.v1_key is None for c in c21)
+    assert len({c.key for c in c21}) == len(c21), "no duplicate sentence"
+    assert {c.agent for c in c21} == {"swing", "futures", "intraday", "options"}
+    assert {c.block for c in c21 if c.agent == "options"} == {"idx_expiry_week"}
+    assert {(c.block, c.entry, c.exit) for c in c21 if c.block == "idx_overnight"} == {
+        ("idx_overnight", "o1521", ("overnight",)), ("idx_overnight", "o1521", ("hold_m", 5))}
+    assert {c.instrument for c in c21 if c.agent == "futures"} == {"STOCKS", "NIFTY", "BANKNIFTY"}
+    ev = [c for c in c21 if c.block in ("pre_buyback", "pre_bonus")]
+    assert all(c.exit == ("event",) or dict(c.params)["mode"] == "pre" for c in ev), "a bracket ignores the mode"
+    assert all(dict(c.params)["mode"] == "pre" for c in ev if c.agent == "intraday")
+    assert all(c.product == "cnc/fut" for c in ev if c.agent == "swing")
+    assert all(not (c.exit[0] == "time" and G.ENTRY_ALL[c.exit[1]] <= G.ENTRY_ALL[c.entry] + 30) for c in c21
+               if c.agent == "intraday")
+    assert all(BE.EXTRA[G.BLOCK[b].fn.split(":", 1)[1]] for b in G.BG21_BLOCKS)
+    for v in G.VERSIONS[:G.VERSIONS.index("bg21")]:
+        assert not any(r[2] in G.BG21_BLOCKS for a in G.AGENTS for r in G.grammar(a, v)), v
+
+
+def test_rule_v21_pinned_and_v20_unchanged():
+    r = B.load_rule(B.RULE_FILE_V21)
+    assert r["_sha256"] == B.RULE_SHA256_V21 == hashlib.sha256((HERE / "builder_rule_v21.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v21" and r["supersedes"]["sha256"] == B.RULE_SHA256_V20
+    assert r["grammar"]["version"] == "bg21" and r["grammar"]["sha256"] == G.grammar_sha256("bg21")
+    r20 = B.load_rule(B.RULE_FILE_V20)
+    assert r20["grammar"]["sha256"] == G.grammar_sha256("bg20"), "bg20 unchanged"
+    for k in r20:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r20[k], k
+
+
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
 
 

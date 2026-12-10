@@ -1672,6 +1672,155 @@ def r_idx_calm(ctx, p: float, mode: str = "up"):
         ok = np.isfinite(vp) & np.isfinite(vp1) & (vp <= p + 1e-12) & (vp1 > p + 1e-12) & (c > sma)
     return F._out(_row(ok) > 0, 1, _row(_fin(1.0 - vp)))
 
+
+# ── builder/v21 (bg21): rules from the wider internet survey (10 Dec 2026; rules only, no published result used) ──
+BM_KINDS = {"buyback": ("buyback", "buy back", "buy-back"), "bonus": ("bonus",)}
+
+
+def bm_next_kind(ctx, kind: str) -> np.ndarray:
+    """bm_next for board meetings whose PURPOSE names `kind` (BM_KINDS: buyback / bonus; results or not): [symbols x
+    sessions] int16 weekdays from session t to the next such meeting whose notice was public by t's close, 0 = none.
+    Frozen in the batch bundle as f_bm_<kind>."""
+    key = "d:bm_" + kind
+    if key in ctx._c:
+        return ctx._c[key]
+    import csv
+    import gzip
+    words = BM_KINDS[kind]
+    P = ctx.daily
+    cal = np.asarray(P.cal, np.int64)
+    T = len(cal)
+    out = np.zeros(P.shape, np.int16)
+    path = os.path.join(F.EVENTS, "boardmeet.csv.gz")
+    if os.path.exists(path) and T:
+        dates = _cal_dates(cal)
+        closes = cal * 10000 + 1530
+        with gzip.open(path, "rt", newline="") as fh:
+            for r in csv.DictReader(fh):
+                pur = (r.get("purpose") or "").lower()
+                if not any(w in pur for w in words):
+                    continue
+                s_ = P.six.get((r.get("symbol") or "").strip().upper())
+                nt, md = r.get("notice_ts") or "", r.get("meeting_date") or ""
+                if s_ is None or len(nt) < 16 or len(md) < 10:
+                    continue
+                ts = int(nt[0:4] + nt[5:7] + nt[8:10] + nt[11:13] + nt[14:16])
+                m = int(md.replace("-", ""))
+                j = int(np.searchsorted(closes, ts, side="right"))
+                k = int(np.searchsorted(cal, m))
+                if j >= min(k, T):
+                    continue
+                nb = np.busday_count(dates[j:min(k, T)], _d64(m)).astype(np.int16)
+                cur = out[s_, j:min(k, T)]
+                out[s_, j:min(k, T)] = np.where((cur == 0) | ((nb > 0) & (nb < cur)), nb, cur)
+    ctx._c[key] = out
+    return out
+
+
+def r_pre_meeting(ctx, kind: str, lead: int, mode: str):
+    """Board-meeting run-up for a buyback / bonus proposal (Indian practitioner rule): such a meeting is 2 .. lead
+    weekdays away (notice public by today's close): buy at the next open; pre = sell at the close before the meeting
+    (hold weekdays - 1), post = at the close of the session after it (hold weekdays + 1); the "event" exit."""
+    nb = bm_next_kind(ctx, kind).astype(np.int64)
+    trig = (nb >= 2) & (nb <= int(lead))
+    hold = np.where(trig, nb - 1 if mode == "pre" else nb + 1, 0).astype(np.int32)
+    return F._out(trig, 1, np.where(trig, 1.0 / np.maximum(nb, 1), np.nan), hold)
+
+
+def r_fip_mom(ctx, q: float, idt: float):
+    """Frog-in-the-pan momentum (Da, Gurun and Warachka 2014): the 12-1 return (close 21 sessions ago over the close
+    252 sessions ago) enters the top q of the cross-section while its information discreteness ID = sign(ret) x
+    (share of down days - share of up days) over those sessions is <= idt (a continuous, quiet climb). Long."""
+    P = ctx.daily
+    c21, c252 = F.lag(P.c, 21), F.lag(P.c, 252)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ret = c21 / c252 - 1.0
+        r1 = P.c / F.lag(P.c, 1) - 1.0
+    up = _roll(np.where(np.isfinite(r1), (r1 > 0).astype(float), np.nan), 231, "mean", 200)
+    dn = _roll(np.where(np.isfinite(r1), (r1 < 0).astype(float), np.nan), 231, "mean", 200)
+    up, dn = F.lag(up, 21), F.lag(dn, 21)
+    idv = np.sign(ret) * (dn - up)
+    ret = np.where(ca_clean(P, 253), ret, np.nan)
+    import pandas as pd
+    pct = pd.DataFrame(ret).rank(axis=0, pct=True).to_numpy()
+    with np.errstate(invalid="ignore"):
+        inn = np.isfinite(pct) & (pct >= 1.0 - q - 1e-12) & np.isfinite(idv) & (idv <= idt + 1e-12) & (ret > 0)
+        was = F.lag(inn.astype(float), 1)
+        ok = inn & (was == 0)
+    return F._out(ok, 1, _fin(-idv))
+
+
+def r_illiq(ctx, q: float, mv: float):
+    """Amihud illiquidity premium (Amihud 2002): on the first session of each month, buy the stocks in the most
+    illiquid q of the cross-section by the 250-session mean of |daily return| / traded value, among those trading at
+    least mv rupees a day on average (so the trade can be filled). Long."""
+    P = ctx.daily
+    cal = np.asarray(P.cal, np.int64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        val = P.c * P.v
+        r1 = P.c / F.lag(P.c, 1) - 1.0
+        a = np.where((val > 0) & np.isfinite(r1), np.abs(r1) / val, np.nan)
+    ill = _roll(a, 250, "mean", 220)
+    mval = _roll(np.where(val > 0, val, np.nan), 250, "mean", 220)
+    ok_clean = ca_clean(P, 251)
+    ill = np.where(ok_clean & (mval >= mv - 1e-6), ill, np.nan)
+    import pandas as pd
+    pct = pd.DataFrame(ill).rank(axis=0, pct=True).to_numpy()
+    first = np.r_[False, (cal[1:] // 100) != (cal[:-1] // 100)] if len(cal) else np.zeros(0, bool)
+    with np.errstate(invalid="ignore"):
+        ok = first[None, :] & np.isfinite(pct) & (pct >= 1.0 - q - 1e-12)
+    return F._out(ok, 1, _fin(pct))
+
+
+EXPIRY_TUESDAY_FROM = 20250901     # NSE index expiries moved from Thursday to Tuesday (SEBI, 1 Sep 2025)
+
+
+def monthly_expiry(yyyymm: int) -> int:
+    """The nominal NIFTY / BANKNIFTY monthly expiry of a month (no holiday shift): its last Thursday, from Sep 2025
+    its last Tuesday. yyyymmdd."""
+    y, m = divmod(int(yyyymm), 100)
+    end = (np.datetime64(f"{y:04d}-{m:02d}", "M") + 1).astype("datetime64[D]") - 1
+    wd = 3 if y * 100 + m < EXPIRY_TUESDAY_FROM // 100 else 1           # Mon = 0
+    back = (int((end.astype("datetime64[D]").view("int64") - 4) % 7) - wd) % 7   # 1970-01-01 was a Thursday (3)
+    d = end - back
+    return int(str(d).replace("-", ""))
+
+
+def r_idx_expiry_week(ctx, off: int):
+    """Monthly expiry week (Indian practitioner rule): the evening when `off` weekdays lie from today (included) to the
+    nominal monthly expiry (excluded; last Thursday, last Tuesday from Sep 2025; a weekday count, no holiday shift, so
+    the backtest and the live forward run decide identically): long NIFTY from the next open."""
+    cal = np.asarray(ctx.daily.cal, np.int64)
+    _o, c = _nifty(ctx)
+    ok = np.zeros(len(cal), bool)
+    if len(cal):
+        dates = _cal_dates(cal)
+        exp = np.array([monthly_expiry(int(d) // 100) for d in cal], np.int64)
+        exp = np.where(exp < cal, [monthly_expiry(int(d) // 100 + (89 if int(d) // 100 % 100 == 12 else 1))
+                                   for d in cal], exp)
+        left = np.array([np.busday_count(dates[t], _d64(int(exp[t]))) for t in range(len(cal))])
+        ok = (left == int(off)) & np.isfinite(c)
+    return F._out(_row(ok) > 0, 1, _row(np.ones(len(cal))))
+
+
+def r_idx_overnight(ctx, f: str):
+    """Overnight index premium (the night effect: index returns accrue mostly between the close and the next open):
+    buy NIFTY / BANKNIFTY futures at 15:21, sell at the next 09:15 auction; f "up" = only when the index is up on the
+    day at 15:20."""
+    M = ctx.minute
+    c, pc = _mfield(M, "c1520"), _mfield(M, "pc")
+    trig = np.zeros(M.shape, bool)
+    for nm in F.INDEX_MIN:
+        i = M.six[nm]
+        with np.errstate(invalid="ignore"):
+            ok = np.isfinite(c[i]) & np.isfinite(pc[i]) & (pc[i] > 0)
+            if f == "up":
+                ok = ok & (c[i] > pc[i])
+        trig[i] = ok
+    trig &= ctx.m("prev_ok")
+    return F._out(trig, 1, 1.0)
+
+
 EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
@@ -1697,7 +1846,9 @@ EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_
          "r_golden": r_golden, "r_pdhl": r_pdhl, "r_candle2": r_candle2, "r_idx_mom3": r_idx_mom3,
          "r_idx_ma_bounce": r_idx_ma_bounce,
          "r_tom_stock": r_tom_stock, "r_weekend_rev": r_weekend_rev, "r_low_vol": r_low_vol,
-         "r_aft_trend": r_aft_trend, "r_idx_weekend_rev": r_idx_weekend_rev, "r_idx_calm": r_idx_calm}
+         "r_aft_trend": r_aft_trend, "r_idx_weekend_rev": r_idx_weekend_rev, "r_idx_calm": r_idx_calm,
+         "r_pre_meeting": r_pre_meeting, "r_fip_mom": r_fip_mom, "r_illiq": r_illiq,
+         "r_idx_expiry_week": r_idx_expiry_week, "r_idx_overnight": r_idx_overnight}
 
 
 def block_fn(name: str):
