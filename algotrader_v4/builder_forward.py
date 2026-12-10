@@ -287,15 +287,23 @@ def run_pending(root=None, data_root: Optional[str] = None, runner=None, today: 
         return {"skipped": "BUILDER_ENABLED is off or not PAPER"}
     root = Path(root) if root is not None else builder.default_root() / "forward"
     with _RUN_LOCK:
-        return _run_pending(root, data_root, runner, today)
+        out = _run_pending(root, data_root, runner, today)
+        # the paper-only WATCHLIST (builder.WATCH_DSR_MIN): its own family next to this one, never traded; its
+        # failure never touches the promoted family's result
+        try:
+            out["watchlist"] = _run_pending(root.parent / builder.WATCH_DIR, data_root, runner, today, watch=True)
+        except Exception as exc:
+            out["watchlist"] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"[:300]}
+        return out
 
 
-def _run_pending(root: Path, data_root, runner, today) -> dict:
+def _run_pending(root: Path, data_root, runner, today, watch: bool = False) -> dict:
     import builder
     reconciled = []
-    if (root.parent / "registry.jsonl").exists():     # promoted strategies whose registration failed earlier
+    if (root.parent / "registry.jsonl").exists():     # strategies whose registration failed earlier / new watch rows
         try:
-            reconciled = builder.Builder(root.parent).reconcile_forward()
+            b = builder.Builder(root.parent)
+            reconciled = b.reconcile_watchlist() if watch else b.reconcile_forward()
         except Exception as exc:
             reconciled = [f"error: {exc}"[:200]]
     if not (root / "registry.jsonl").exists():
@@ -303,7 +311,7 @@ def _run_pending(root: Path, data_root, runner, today) -> dict:
     bf = BuilderForward(root)
     st = bf.state()
     if not st["strategies"]:
-        return {"skipped": "no builder strategy registered"}
+        return {"skipped": "no builder strategy registered", "reconciled": reconciled}
     vr = bf.registry.verify()
     if not vr["ok"]:
         return {"status": "tamper", "error": vr["error"]}

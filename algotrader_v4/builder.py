@@ -54,6 +54,26 @@ RULE_FILE = HERE / "builder_rule.json"
 # every candidate the builder ever made counts in N and is never drawn again (builder_seed_0001.json, sha256 pinned).
 SEED_FILE = HERE / "builder_seed_0001.json"
 SEED_SHA256 = "15c6c036cd8153ca8be6463be234f55efd3da33e86a4376911d73abd5b3c40d8"
+# The paper-only WATCHLIST (added 10 Dec 2026 at the owner's request): a candidate that passed VALIDATION, its one
+# FINAL look and every proof gate EXCEPT the DSR, with DSR >= 0.80 at the same never-shrinking N, is followed by its
+# own forward family (<root>/forward_watch, builder_forward's rule and statistics, a separate Bonferroni family). It is
+# never traded (agents/builder_promoted.py reads only `promoted`), never in the generated catalogue and never changes
+# a rule, a gate, N or a promotion: DSR >= 0.95 (the frozen rule's `dsr.min`) stays the only way to trade.
+WATCH_DSR_MIN = 0.80
+WATCH_DIR = "forward_watch"
+
+
+def watch_qualifies(row: dict) -> bool:
+    """A batch-summary row on the watchlist: FINAL confirmed but not proven, proof DSR >= WATCH_DSR_MIN, every other
+    proof gate (validation, final, placebo, shuffle, planted) passed."""
+    if not isinstance(row, dict) or row.get("stage") != "final_confirmed":
+        return False
+    prf = row.get("proof") or {}
+    d = (prf.get("dsr") or {}).get("dsr")
+    if d is None or d != d or float(d) < WATCH_DSR_MIN:
+        return False
+    gates = prf.get("gates") or {}
+    return bool(gates) and all(bool(v) for k, v in gates.items() if k != "dsr")
 # The sandbox's batches 0002-0006 (evaluated 2026-11-16 under builder/v1 on the lab's data), imported after seed 0001:
 # N continues from 4,979, their 2,000 keys are never re-drawn, the server's own first batch is 0007, and the proven
 # strategy of batch 0003 is imported as a "promoted" record (registered with the builder/v1 forward family by
@@ -374,7 +394,8 @@ class Builder:
 
     # ── folded registry state ──
     def state(self) -> dict:
-        st = {"genesis": None, "batches": {}, "final_open": {}, "results": {}, "promoted": [], "n_used": 0,
+        st = {"genesis": None, "batches": {}, "final_open": {}, "results": {}, "promoted": [], "watchlist": [],
+              "watch_scanned": {}, "n_used": 0,
               "evaluated": 0, "final_looks": 0, "attempts": {}, "rules": [], "upgrades": []}
         for rec in self.registry.records():
             k, d = rec["kind"], rec["data"]
@@ -402,6 +423,17 @@ class Builder:
                             pr["forward_registered"], pr["forward_error"] = True, None
                         else:
                             pr["forward_error"] = d.get("error")
+            elif k == "watchlist":
+                st["watchlist"].append({**d, "ts": rec["ts"], "hash": rec["hash"], "forward_registered": False})
+            elif k in ("watch_registered", "watch_register_failed"):
+                for w in st["watchlist"]:
+                    if w["id"] == d["id"]:
+                        if k == "watch_registered":
+                            w["forward_registered"], w["forward_error"] = True, None
+                        else:
+                            w["forward_error"] = d.get("error")
+            elif k == "watch_scanned":
+                st["watch_scanned"][d["batch"]] = d.get("watch") or []
             elif k == "attempt":
                 st["attempts"][d["batch"]] = int(d["n"])
             elif k == "batch_failed":
@@ -680,19 +712,73 @@ class Builder:
                 shutil.rmtree(d, ignore_errors=True)
             return self.state()["results"][bid]
 
-    def _register_forward(self, p: dict) -> bool:
+    def _register_forward(self, p: dict, watch: bool = False) -> bool:
+        """Register a promoted strategy with the builder/v1 forward family (<root>/forward), or a WATCHLIST entry with
+        its own separate family (<root>/forward_watch: never in the promoted family's Bonferroni count, never in the
+        plan the live agent reads)."""
+        ok_kind, bad_kind = ("watch_registered", "watch_register_failed") if watch else \
+            ("forward_registered", "forward_register_failed")
         try:
             import builder_forward
             row = {"id": p["id"], "batch": p["batch"], "cand": p["cand"], "reference": p["reference"],
                    "fingerprint": p.get("fingerprint") or sha256_obj(p["cand"])[:16]}
             if p.get("universe_names"):
                 row["universe_names"] = list(p["universe_names"])
-            builder_forward.BuilderForward(self.root / "forward").register([row], first_day=int(p.get("first_day") or 0))
+            builder_forward.BuilderForward(self.root / (WATCH_DIR if watch else "forward")).register(
+                [row], first_day=int(p.get("first_day") or 0))
         except Exception as exc:
-            self.registry.append("forward_register_failed", {"id": p["id"], "error": f"{type(exc).__name__}: {exc}"[:300]})
+            self.registry.append(bad_kind, {"id": p["id"], "error": f"{type(exc).__name__}: {exc}"[:300]})
             return False
-        self.registry.append("forward_registered", {"id": p["id"]})
+        self.registry.append(ok_kind, {"id": p["id"]})
         return True
+
+    def reconcile_watchlist(self) -> list:
+        """The paper-only WATCHLIST (DSR >= WATCH_DSR_MIN, every other proof gate passed, not proven): scans each
+        evaluated batch's stored result once (record `watch_scanned`; batches evaluated before the watchlist existed
+        are back-filled), adds the qualifying candidates and registers every entry not yet held by the watch forward
+        family. Idempotent; never changes a gate, N, a promotion or the catalogue. Returns the ids registered now."""
+        st = self.state()
+        done = []
+        for bid, r in sorted(st["results"].items()):
+            if bid in st["watch_scanned"] or r.get("failed"):
+                continue
+            path = self.result_path(bid)
+            if not path.exists():
+                self.registry.append("watch_scanned", {"batch": bid, "watch": [], "missing": True})
+                continue
+            try:
+                summary = json.loads(gzip.decompress(path.read_bytes()))
+            except Exception as exc:
+                self.registry.append("watch_scanned", {"batch": bid, "watch": [], "error": f"{exc}"[:200]})
+                continue
+            done += [w["id"] for w in self._watch_batch(bid, summary) if w.get("forward_registered")]
+        st = self.state()
+        todo = [w for w in st["watchlist"] if not w.get("forward_registered")]
+        if not todo:
+            return done
+        import builder_forward
+        fw_root = self.root / WATCH_DIR
+        have = set()
+        if (fw_root / "registry.jsonl").exists():
+            have = set(builder_forward.BuilderForward(fw_root).state()["strategies"])
+        for w in todo:
+            if w["id"] in have:
+                self.registry.append("watch_registered", {"id": w["id"], "found": True})
+                done.append(w["id"])
+            elif self._register_forward(w, watch=True):
+                done.append(w["id"])
+        return done
+
+    def _watch_batch(self, bid: str, summary: dict) -> list:
+        ids = [r["id"] for r in summary.get("rows") or [] if watch_qualifies(r)]
+        out = []
+        for cid in ids:
+            try:
+                out.append(self.watch(bid, cid, summary))
+            except Exception as exc:                  # the watchlist never breaks an ingest
+                out.append({"id": cid, "error": f"{type(exc).__name__}: {exc}"[:200]})
+        self.registry.append("watch_scanned", {"batch": bid, "watch": ids})
+        return out
 
     def reconcile_forward(self) -> list:
         """Register every promoted strategy the builder/v1 family does not hold yet (a failed or interrupted
@@ -760,16 +846,50 @@ class Builder:
                 out["trials_appended"] = append_trials(trials_path, bid, summary)
             for cid in summary["proven"]:
                 out.setdefault("promoted", []).append(self.promote(bid, cid, summary))
+            try:
+                w = self._watch_batch(bid, summary)
+                if w:
+                    out["watchlist"] = w
+            except Exception as exc:                  # reporting tier only: never fails an ingest
+                out["watchlist_error"] = f"{type(exc).__name__}: {exc}"[:200]
             return out
 
     # ── 4. promotion ──
-    def promote(self, bid: str, cid: str, summary: dict) -> dict:
+    def _strategy_record(self, bid: str, cid: str, summary: dict, st: dict):
         doc = json.loads(self.candidates_path(bid).read_text())
         row = next(r for r in doc["candidates"] if r["id"] == cid)
         res = next(r for r in summary["rows"] if r["id"] == cid)
+        return row, res
+
+    def watch(self, bid: str, cid: str, summary: dict) -> dict:
+        """Put a near-miss on the paper-only WATCHLIST: forward-tested in its own family, NEVER traded (the live agent
+        reads only `promoted`), never in the catalogue; DSR >= 0.95 stays the only promotion."""
+        st = self.state()
+        if any(w["id"] == cid for w in st["watchlist"]) or any(p["id"] == cid for p in st["promoted"]):
+            return {"id": cid, "already": True}
+        row, res = self._strategy_record(bid, cid, summary, st)
+        if not watch_qualifies(res):
+            raise ValueError(f"{cid} does not qualify for the watchlist")
+        prf = res["proof"]
+        rec = {"id": cid, "batch": bid, "key": row["key"], "cand": row["cand"], "text": row["text"],
+               "frozen_hash": st["batches"][bid]["frozen_hash"], "dsr": prf["dsr"]["dsr"],
+               "dsr_min": WATCH_DSR_MIN, "gates": prf.get("gates") or {},
+               "reference": reference_series(self, bid, cid, res), "first_day": int(summary["windows"]["T"]),
+               "fingerprint": sha256_obj(row["cand"])[:16], "rule_sha256": st["batches"][bid].get("rule_sha256"),
+               "trades": False}
+        from stratlab import builder_grammar as G
+        rec["universe"] = G.Candidate.from_json(row["cand"]).stock_universe
+        if prf.get("universe_names"):
+            rec["universe_names"] = list(prf["universe_names"])
+        self.registry.append("watchlist", rec)
+        rec["forward_registered"] = self._register_forward(rec, watch=True)
+        return rec
+
+    def promote(self, bid: str, cid: str, summary: dict) -> dict:
+        st = self.state()
+        row, res = self._strategy_record(bid, cid, summary, st)
         if res["stage"] != "proven":
             raise ValueError(f"{cid} is not proven: never promoted")
-        st = self.state()
         if any(p["id"] == cid for p in st["promoted"]):
             return {"id": cid, "already": True}
         ref = reference_series(self, bid, cid, res)
@@ -1379,6 +1499,8 @@ def api_status(root=None) -> dict:
            "lab_retest_trials": int((rule.get("dsr") or {}).get("lab_retest_trials", 0) or 0),
            "evaluated": 0, "final_looks": 0,
            "promoted": 0, "last_run": _jload(_status_path(root), {}), "chain_ok": True,
+           "watchlist": {"dsr_min": WATCH_DSR_MIN, "trades": False, "count": 0, "unregistered": 0, "strategies": [],
+                         "note": "paper forward test only, never traded; DSR >= 0.95 stays the only promotion"},
            "rules": [{"version": v, "sha256": s, "file": Path(f).name} for v, f, s in RULES],
            "size": {"text": (rule.get("costs") or {}).get("size"), "capital": (rule.get("costs") or {}).get("capital"),
                     **rule_sizes(rule)},
@@ -1487,6 +1609,22 @@ def api_status(root=None) -> dict:
         out["universes"]["last_batch"] = last_universes
     out["promoted"] = len(st["promoted"])
     out["promoted_unregistered"] = sum(1 for p in st["promoted"] if not p.get("forward_registered"))
+    wfw = {}
+    if st["watchlist"]:
+        try:
+            import builder_forward
+            wfw = builder_forward.BuilderForward(root / WATCH_DIR).status_by_id()
+        except Exception:
+            wfw = {}
+    out["watchlist"] = {
+        "dsr_min": WATCH_DSR_MIN, "trades": False,
+        "note": "paper forward test only, never traded; DSR >= 0.95 stays the only promotion",
+        "count": len(st["watchlist"]),
+        "unregistered": sum(1 for w in st["watchlist"] if not w.get("forward_registered")),
+        "strategies": [{"id": w["id"], "batch": w["batch"], "agent": w["cand"].get("agent"),
+                        "mtype": w["cand"].get("mtype"), "text": w["text"], "dsr": w.get("dsr"),
+                        "universe": w.get("universe"), "ts": w.get("ts"),
+                        "forward": wfw.get(w["id"])} for w in st["watchlist"]]}
     return out
 
 

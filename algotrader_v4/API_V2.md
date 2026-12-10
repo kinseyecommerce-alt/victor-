@@ -367,6 +367,10 @@ seeds' 4,979 plus, under builder/v3, `lab_retest_trials` 455 = 5,434; `seed` = b
 `status: "seeded"` (no candidate rows on the server; `/builder/batches/{id}` shows its `seed` record incl.
 `proven`), the server's first own batch is 0007. The seeds' proven strategy is a `promoted` entry (`seeded: true`),
 counted in `promoted_unregistered` until the next builder run registers it with the builder/v1 forward family.
+`watchlist` (paper-only tier, added 10 Dec 2026): `{dsr_min: 0.8, trades: false, note, count, unregistered,
+strategies: [{id, batch, agent, mtype, text, dsr, universe, ts, forward: {status, inconsistent, days, trades, net, ready,
+registered_on} | null}]}` - candidates that passed VALIDATION, FINAL and every proof gate except the DSR, with
+0.80 <= DSR, followed by their own forward family (`<builder>/forward_watch`); never traded, never promoted.
 ```json
 {"enabled": false, "rule_version": "builder/v3", "rule_sha256": "bcf23e8d3098…", "rule_error": null,
  "rules": [{"version": "builder/v1", "sha256": "a455009021b9…", "file": "builder_rule.json"},
