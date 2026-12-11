@@ -4555,7 +4555,7 @@ def test_live_next_open_entries_equal_the_engines_next_session_plan():
             names = ED.frozen_names(c)
             held = {x[1] for x in BE.run_jobs(ED, [BE.Job("k", c, None, 0, D, False, names=names and tuple(names))]
                                               )["k"]["trades"] if x[-1] == "window_end"}
-            pend = BL.pending_next_open(ED, c, held, names)
+            pend = BL.pending_next_open(ED, c, held, names, next_day=D1)
             EN = BE.Engine(SP.ServerSource(syn_root(), upto=D1))
             got = [(x[1], int(x[3])) for x in BE.run_jobs(EN, [BE.Job("k", c, None, 0, D1, False,
                                                                       names=names and tuple(names))])["k"]["trades"]
@@ -4601,6 +4601,27 @@ def test_forward_run_writes_live_inputs_for_minute_next_morning_and_index_rules(
     assert set(h["fields"]) >= {"pc", "c1059", "nb", "vw0944"} and len(h["fields"]["pc"][0]) == BL.HIST
     import json
     json.loads(json.dumps(out))                                # the plan file is plain JSON (NaN allowed)
+
+
+def test_options_live_step_turn_of_month_uses_the_next_session_date():
+    """idx_tom reads the next session's date: on the last session of the data live_step decides it with the session it
+    plans for, so a turn-of-the-month options rule enters live exactly when the engine does one session later."""
+    E = engine()
+    c = [x for m in G.MARKET_TYPES for x in G.cell_grammar("options", m, CUR_G)
+         if x.block == "idx_tom" and x.instrument == "NIFTY" and x.structure == "long_atm:weekly"
+         and x.exit[0] == "opt_hold"][0]
+    lo = int(E.dcal[250])
+    ts = [int(t) for t in E.signals(c)["t"].tolist() if 260 < int(t) < len(E.dcal) - 3]
+    seen = 0
+    for t in ts[:3]:
+        D, D1, D2 = (int(E.dcal[t + i]) for i in range(3))
+        ls = BO.live_step(BE.Engine(SP.ServerSource(syn_root(), upto=D)), c, "k", lo, D1)
+        full = BE.run_jobs(BE.Engine(SP.ServerSource(syn_root(), upto=D2)), [BE.Job("k", c, None, lo, D2, False)])
+        entered = [x for x in full["k"]["trades"] if int(x[2]) == D1]
+        if ls["held"] is None and not ls["exit_today"]:
+            assert bool(ls["entry"]) == bool(entered) or (ls["entry"] and not entered), (D, ls, entered)
+            seen += bool(ls["entry"])
+    assert seen >= 1, "a month end must produce a live entry"
 
 
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]

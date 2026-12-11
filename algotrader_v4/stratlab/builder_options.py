@@ -511,9 +511,18 @@ def run_option_job(E, job) -> dict:
 # ══════════════════════════════════════════════════════════════════════════
 # live support (agents/builder_promoted.py, 11 Dec 2026): the engine's own decision for the NEXT session
 # ══════════════════════════════════════════════════════════════════════════
-def _signal_side_on(E, cand, idx: int) -> int | None:
+def _signal_side_on(E, cand, idx: int, next_day: int | None = None) -> int | None:
     """The side of the candidate's signal on daily session index `idx` (its entry is the next session's close),
-    exactly as run_option_job builds its entry map (first signal of the session wins; side 0 = +1)."""
+    exactly as run_option_job builds its entry map (first signal of the session wins; side 0 = +1). On the LAST
+    session a block that reads the next session's date (builder_live.CAL_AHEAD: idx_tom) is decided with next_day."""
+    if next_day is not None and int(idx) == len(E.dcal) - 1:
+        from .builder_live import CAL_AHEAD
+        from .builder_engine import MT_CODE
+        if cand.block in CAL_AHEAD:
+            if int(E.regime_d[idx]) != MT_CODE[cand.mtype]:
+                return None
+            hit, side, _rk = CAL_AHEAD[cand.block](int(E.dcal[idx]), int(next_day), dict(cand.params))
+            return (int(side) or 1) if hit else None
     sig = E.signals(cand)
     cal = E.dcal
     last = int(idx)
@@ -587,7 +596,7 @@ def live_step(E, cand, key: str, lo: int, day: int) -> dict:
                         pos_t = N.Position(sym, t_day, plan_t, N.lot_size(sym, t_day), fills)
                     pos_t.marks.append((t_day, N._mark(pos_t, t_day)))
                     captured.append(pos_t)
-    side_next = _signal_side_on(E, cand, len(cal) - 1)
+    side_next = _signal_side_on(E, cand, len(cal) - 1, next_day=int(day))
     spec = option_spec(E, cand, key, {int(day): side_next} if side_next is not None else {})
     ctx = N.Ctx(sym, int(day), N.Asof(sym, int(day), int(day)), 0)
     if captured:

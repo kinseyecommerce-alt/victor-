@@ -276,7 +276,8 @@ def forward_trades(root: str, data_root: Optional[str], day: int, source: str = 
         try:
             if g in ("daily", "idx_daily", "prev_eod") and j.cand.agent != "options":
                 held = {t[1] for t in res.get(j.key, {}).get("trades", []) if t[-1] == "window_end"}
-                pending[j.key] = [list(x) for x in BL.pending_next_open(E, j.cand, held, j.names)]
+                nd = int(day) if len(E.dcal) and int(E.dcal[-1]) < int(day) else None
+                pending[j.key] = [list(x) for x in BL.pending_next_open(E, j.cand, held, j.names, next_day=nd)]
             elif g in ("minute", "idx_minute") and j.cand.entry in BL.LIVE_ENTRIES:
                 mrows |= set(BL.minute_rows(E, j.cand, j.names))
         except Exception as exc:                       # one strategy's failure never stops the forward run

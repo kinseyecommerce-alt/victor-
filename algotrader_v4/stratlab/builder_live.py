@@ -38,7 +38,13 @@ INDEX_ROWS = {"NIFTY": "_NIFTY50_min", "BANKNIFTY": "_NIFTYBANK_min"}
 # ══════════════════════════════════════════════════════════════════════════
 # next-open rules (forward run)
 # ══════════════════════════════════════════════════════════════════════════
-def pending_next_open(E, c: G.Candidate, held=(), names=None) -> list:
+# blocks whose signal on a session reads the NEXT session's date (the engine's calendar): on the last session of the
+# data that date is unknown, so the forward run passes the session it plans for (next_day) and the signal on the last
+# session is re-evaluated with it - the exchange calendar decides it in advance, as the engine does in hindsight
+CAL_AHEAD = {"idx_tom": lambda last_day, next_day, params: (int(last_day) // 100 != int(next_day) // 100, 1, 1.0)}
+
+
+def pending_next_open(E, c: G.Candidate, held=(), names=None, next_day: int | None = None) -> list:
     """[(symbol, side, rank)] the engine enters at the session AFTER the last one of E's data, in its order.
     daily: Engine.pending_daily; idx_daily: at most one (the instrument, unless held); prev_eod: EVERY eligible name
     in order (the live agent drops names without an entry price / with a corporate action and then takes
@@ -48,6 +54,12 @@ def pending_next_open(E, c: G.Candidate, held=(), names=None) -> list:
         return E.pending_daily(c, E.signals(c, names=names), held)
     t_last = len(E.dcal) - 1
     if g == "idx_daily":
+        if c.block in CAL_AHEAD:
+            if next_day is None or t_last < 0 or int(E.regime_d[t_last]) != BE.MT_CODE[c.mtype] \
+                    or c.instrument in set(held):
+                return []
+            hit, side, rk = CAL_AHEAD[c.block](int(E.dcal[t_last]), next_day, dict(c.params))
+            return [(c.instrument, int(side), float(rk))] if hit else []
         sig = E.signals(c)
         for t, side, rk, h in zip(sig["t"].tolist(), sig["side"].tolist(), sig["rank"].tolist(),
                                   sig["hold"].tolist()):
