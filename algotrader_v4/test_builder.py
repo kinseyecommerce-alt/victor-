@@ -1121,6 +1121,11 @@ def test_watchlist_forward_tests_near_misses_and_never_trades():
         api = B.api_status(b.root)["watchlist"]
         assert api["count"] == 1 and api["trades"] is False and api["dsr_min"] == 0.80
         assert api["strategies"][0]["id"] == ids[1] and api["strategies"][0]["forward"]["status"] == "watching"
+        lb = B.api_status(b.root)["leaderboard"]
+        assert [r["id"] for r in lb["rows"] if r["tier"] == "watchlist"] == [ids[1]]
+        w = next(r for r in lb["rows"] if r["tier"] == "watchlist")
+        assert w["trades_live"] is False and w["capital_rs"] > 0 and w["forward"]["status"] == "watching"
+        assert [r["rank"] for r in lb["rows"]] == list(range(1, len(lb["rows"]) + 1))
 
         # back-fill: a batch ingested while the watchlist step failed is scanned once from its stored result
         b2 = new_builder("watchfill")
@@ -4254,6 +4259,129 @@ def test_rule_v23_pinned_and_v22_unchanged():
                 not k.startswith("candidate_note"):
             assert r.get(k) == r22[k], k
 
+
+
+def test_bg24_long_otm_plan_and_lots():
+    from types import SimpleNamespace
+    k = np.arange(24000.0, 26050.0, 50.0)
+    c = SimpleNamespace(spot=25010.0, expiry=20210128, strike=k, ce_close=np.full(len(k), 10.0),
+                        pe_close=np.full(len(k), 10.0), ce_vol=np.full(len(k), 5.0), pe_vol=np.full(len(k), 5.0))
+    up = BO.make_plan(c, "long_otm", +1, "expiry")
+    dn = BO.make_plan(c, "long_otm", -1, "expiry")
+    assert [(l.typ, l.strike, l.side) for l in up.legs] == [("CE", 25500.0, 1)]      # nearest 25,010 x 1.02 = 25,510
+    assert [(l.typ, l.strike, l.side) for l in dn.legs] == [("PE", 24500.0, 1)]      # nearest 25,010 x 0.98 = 24,510
+    atm = BO.make_plan(c, "long_atm", +1, "expiry")
+    assert [(l.typ, l.strike) for l in atm.legs] == [("CE", 25000.0)], "long_atm unchanged"
+    c.ce_vol[k > c.spot] = 0.0                       # no traded OTM call -> no trade (never an ITM substitute)
+    assert BO.make_plan(c, "long_otm", +1, "expiry") is None
+    cfg = BO.OPTION_SIZES["c10"]
+    assert BO.option_lots("long_otm", [("CE", 25500.0, 1)], [40.0], 75, "NIFTY", 25010.0, cfg)[:1] == \
+        BO.option_lots("long_atm", [("CE", 25500.0, 1)], [40.0], 75, "NIFTY", 25010.0, cfg)[:1]
+    assert BO.option_lots("long_otm", [("CE", 25500.0, 1)], [40.0], 75, "NIFTY", 25010.0, cfg)[1]["rule"] == "premium"
+
+
+def test_bg24_adds_otm_twins_of_long_atm():
+    for a in G.AGENTS:
+        g23, g24 = G.grammar(a, "bg23"), G.grammar(a, "bg24")
+        assert g24[:len(g23)] == g23, a
+        atm = [r for r in g23 if a == "options" and r[6].startswith("long_atm:")]
+        assert g24[len(g23):] == [r[:6] + ("long_otm:" + r[6].split(":")[1],) + r[7:] for r in atm], a
+    assert sum(G.grammar_sizes("bg24").values()) - sum(G.grammar_sizes("bg23").values()) == 2424
+    c24 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg24") if c.version == "bg24"]
+    assert len(c24) == 4 * 2424 == len({c.key for c in c24})
+    assert all(json.loads(c.key)[0] == "bg24" and c.v1_key is None and c.structure.startswith("long_otm:")
+               and c.size == "c10" for c in c24)
+    assert "out of the money" in G.describe(c24[0])
+    for v in G.VERSIONS[:G.VERSIONS.index("bg24")]:
+        assert not any(r[6].startswith("long_otm") for r in G.grammar("options", v)), v
+
+
+def test_rule_v24_pinned_and_v23_unchanged():
+    r = B.load_rule(B.RULE_FILE_V24)
+    assert r["_sha256"] == B.RULE_SHA256_V24 == hashlib.sha256((HERE / "builder_rule_v24.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v24" and r["supersedes"]["sha256"] == B.RULE_SHA256_V23
+    assert r["grammar"]["version"] == "bg24" and r["grammar"]["sha256"] == G.grammar_sha256("bg24")
+    r23 = B.load_rule(B.RULE_FILE_V23)
+    assert r23["grammar"]["sha256"] == G.grammar_sha256("bg23"), "bg23 unchanged"
+    for k in r23:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r23[k], k
+
+
+def test_leaderboard_return_on_capital():
+    opts = [c for c in G.cell_grammar("options", "RISING", "bg24")]
+    strang = next(c for c in opts if c.structure.startswith("short_strangle"))
+    otm = next(c for c in opts if c.structure.startswith("long_otm"))
+    assert B.capital_per_position(strang.to_json()) == (500000.0, "naked margin")
+    assert B.capital_per_position(otm.to_json()) == (100000.0, "premium")
+    intr = next(c for c in G.cell_grammar("intraday", "RISING", "bg24"))
+    assert B.capital_per_position(intr.to_json())[0] == 5.0 * BE.NOTIONAL * B.MIS_MARGIN_PCT
+    ref = {"daily": [0.0, 2000.0, 0.0, 2000.0], "net": 4000.0, "max_dd": 500.0, "sessions": 4}
+    rows = B.leaderboard([{"id": "p1", "cand": strang.to_json(), "text": "s", "dsr": 0.97, "reference": ref}],
+                         [{"id": "w1", "cand": otm.to_json(), "text": "o", "dsr": 0.85, "reference": ref}],
+                         {"p1": {"days": 10, "net": 5000.0, "trades": 2, "status": "watching"}}, {})["rows"]
+    assert [r["id"] for r in rows] == ["w1", "p1"]                 # same Rs, a fifth of the capital ranks first
+    assert rows[0]["ref_daily_pct"] == 1.0 and rows[1]["ref_daily_pct"] == 0.2
+    assert rows[1]["forward"]["daily_pct"] == 0.1 and "forward" not in rows[0]
+    assert rows[0]["trades_live"] is False and rows[1]["trades_live"] is True
+
+
+def test_bg25_option_selling_plans_and_lots():
+    from types import SimpleNamespace
+    k = np.arange(23500.0, 26550.0, 50.0)
+    c = SimpleNamespace(spot=25010.0, expiry=20210128, strike=k, ce_close=np.full(len(k), 10.0),
+                        pe_close=np.full(len(k), 10.0), ce_vol=np.full(len(k), 5.0), pe_vol=np.full(len(k), 5.0))
+    legs = lambda p: [(l.typ, l.strike, l.side) for l in p.legs]          # noqa: E731
+    assert legs(BO.make_plan(c, "credit_spread", +1, "expiry")) == [("PE", 24500.0, -1), ("PE", 23750.0, 1)]
+    assert legs(BO.make_plan(c, "credit_spread", -1, "expiry")) == [("CE", 25500.0, -1), ("CE", 26250.0, 1)]
+    assert legs(BO.make_plan(c, "short_otm", +1, "expiry")) == [("PE", 24500.0, -1)]
+    assert legs(BO.make_plan(c, "short_otm", -1, "expiry")) == [("CE", 25500.0, -1)]
+    c.pe_vol[k < 24500.0] = 0.0                      # no traded wing further out -> no spread (the naked leg still trades)
+    assert BO.make_plan(c, "credit_spread", +1, "expiry") is None
+    assert BO.make_plan(c, "short_otm", +1, "expiry") is not None
+    cfg = BO.OPTION_SIZES["c10"]
+    n, b = BO.option_lots("credit_spread", [("PE", 24500.0, -1), ("PE", 23750.0, 1)], [60.0, 20.0], 75, "NIFTY",
+                          25010.0, cfg)
+    assert b["rule"] == "max_loss" and b["per_lot_rs"] == (750.0 - 40.0) * 75 and n == 1                 # 53,250 a lot
+    n, b = BO.option_lots("short_otm", [("PE", 24500.0, -1)], [60.0], 75, "NIFTY", 25010.0, cfg)
+    assert b["rule"] == "naked_margin" and n == int(500000 // (0.12 * 25010.0 * 75))
+    opts = G.cell_grammar("options", "RISING", "bg25")
+    cs = next(x for x in opts if x.structure.startswith("credit_spread"))
+    so = next(x for x in opts if x.structure.startswith("short_otm"))
+    assert B.capital_per_position(cs.to_json()) == (100000.0, "max loss")
+    assert B.capital_per_position(so.to_json()) == (500000.0, "naked margin")
+
+
+def test_bg25_adds_selling_twins_of_long_atm():
+    for a in G.AGENTS:
+        g24, g25 = G.grammar(a, "bg24"), G.grammar(a, "bg25")
+        assert g25[:len(g24)] == g24, a
+        atm = [r for r in g24 if a == "options" and r[6].startswith("long_atm:")]
+        assert g25[len(g24):] == [r[:6] + (st + ":" + r[6].split(":")[1],) + r[7:]
+                                  for st in ("credit_spread", "short_otm") for r in atm], a
+    assert sum(G.grammar_sizes("bg25").values()) - sum(G.grammar_sizes("bg24").values()) == 4848
+    c25 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg25") if c.version == "bg25"]
+    assert len(c25) == 4 * 4848 == len({c.key for c in c25})
+    assert all(json.loads(c.key)[0] == "bg25" and c.v1_key is None and c.size == "c10" for c in c25)
+    assert {c.structure.split(":")[0] for c in c25} == {"credit_spread", "short_otm"}
+    assert "bull put spread" in G.describe(next(c for c in c25 if c.structure.startswith("credit_spread")))
+    assert "naked" in G.describe(next(c for c in c25 if c.structure.startswith("short_otm")))
+    for v in G.VERSIONS[:G.VERSIONS.index("bg25")]:
+        assert not any(r[6].split(":")[0] in G.OPTION_STRUCTURES_BG25 for r in G.grammar("options", v)), v
+
+
+def test_rule_v25_pinned_and_v24_unchanged():
+    r = B.load_rule(B.RULE_FILE_V25)
+    assert r["_sha256"] == B.RULE_SHA256_V25 == hashlib.sha256((HERE / "builder_rule_v25.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v25" and r["supersedes"]["sha256"] == B.RULE_SHA256_V24
+    assert r["grammar"]["version"] == "bg25" and r["grammar"]["sha256"] == G.grammar_sha256("bg25")
+    r24 = B.load_rule(B.RULE_FILE_V24)
+    assert r24["grammar"]["sha256"] == G.grammar_sha256("bg24"), "bg24 unchanged"
+    for k in r24:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r24[k], k
 
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
 

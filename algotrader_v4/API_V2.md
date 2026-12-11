@@ -371,6 +371,12 @@ counted in `promoted_unregistered` until the next builder run registers it with 
 strategies: [{id, batch, agent, mtype, text, dsr, universe, ts, forward: {status, inconsistent, days, trades, net, ready,
 registered_on} | null}]}` - candidates that passed VALIDATION, FINAL and every proof gate except the DSR, with
 0.80 <= DSR, followed by their own forward family (`<builder>/forward_watch`); never traded, never promoted.
+`leaderboard` (display only, added 11 Dec 2026): `{sort: "ref_daily_pct", note, rows: [{rank, id, tier: promoted |
+watchlist, trades_live, agent, mtype, text, dsr, capital_rs, capital_basis, ref_sessions, ref_exit_days_only, ref_net,
+ref_daily_pct, ref_max_dd_pct, forward?: {days, trades, net, status, daily_pct}}]}` - promoted and watchlist strategies
+ranked by the reference (VALIDATION + FINAL) mean daily net in % of the capital one position ties up (MIS 20 % margin,
+CNC the notional, stock futures 20 % margin, index futures Rs 2.5 lakh estimate, options premium / max loss / naked
+margin); a strategy holding several positions at once earns less per rupee than shown. Never changes a promotion.
 ```json
 {"enabled": false, "rule_version": "builder/v3", "rule_sha256": "bcf23e8d3098…", "rule_error": null,
  "rules": [{"version": "builder/v1", "sha256": "a455009021b9…", "file": "builder_rule.json"},

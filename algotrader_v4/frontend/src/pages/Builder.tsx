@@ -83,6 +83,45 @@ function Grid({ grid, agents, mtypes }: { grid: any[]; agents: string[]; mtypes:
   )
 }
 
+/** Promoted + watchlist strategies ranked by return per day on the capital one position ties up (display only). */
+function Leaderboard({ lb }: { lb: any }) {
+  const rows: any[] = Array.isArray(lb?.rows) ? lb.rows : []
+  const pct = (x: unknown) => { const v = num(x); return v === null ? '—' : `${v.toFixed(2)} %` }
+  return (
+    <Card title={`Return on capital (${rows.length})`}>
+      {rows.length ? (
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs" data-testid="builder-leaderboard">
+            <thead className="text-left text-slate-500">
+              <tr><th className="py-1 pr-2">#</th><th className="pr-2">Strategy</th><th className="pr-2">Tier</th>
+                <th className="pr-2 text-right">Capital / position</th><th className="pr-2 text-right">Lab / day</th>
+                <th className="pr-2 text-right">Lab max DD</th><th className="pr-2 text-right">Forward / day</th><th className="text-right">DSR</th></tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {rows.map((r) => (
+                <tr key={r?.id}>
+                  <td className="py-1 pr-2">{plain(r?.rank)}</td>
+                  <td className="pr-2"><div className="font-mono text-[11px]">{String(r?.id)}</div><div className="text-slate-500">{String(r?.text || '')}</div></td>
+                  <td className="pr-2"><Badge tone={r?.tier === 'promoted' ? 'green' : 'violet'}>{r?.tier === 'promoted' ? 'Proven' : 'Watchlist'}</Badge></td>
+                  <td className="pr-2 text-right" title={String(r?.capital_basis || '')}>{inr(r?.capital_rs)}</td>
+                  <td className={`pr-2 text-right ${pnlClass(r?.ref_daily_pct)}`}>{pct(r?.ref_daily_pct)}</td>
+                  <td className="pr-2 text-right">{pct(r?.ref_max_dd_pct)}</td>
+                  <td className={`pr-2 text-right ${pnlClass(r?.forward?.daily_pct)}`}>{r?.forward ? `${pct(r.forward.daily_pct)} (${plain(r.forward.days)} d)` : '—'}</td>
+                  <td className="text-right">{dsr(r?.dsr)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <p className="text-sm text-slate-500">No proven or watchlist strategy yet.</p>}
+      <p className="mt-2 text-xs text-slate-500">
+        Return per day on the capital ONE position ties up (lab = validation + final, after costs). A strategy that holds several positions at once needs one slot each, so it earns less per rupee than shown.
+        Display only: the watchlist never trades and DSR 0.95 stays the only way to be proven.
+      </p>
+    </Card>
+  )
+}
+
 export function Builder() {
   const poll = usePoll(`${V2}/builder`, 'slow')
   const d = poll.data
@@ -122,6 +161,8 @@ export function Builder() {
             {' '}Each candidate is tested on one stock universe (NIFTY 100, NIFTY 200 or the top 500); a wider version of a rule is a new try with its own proof. Hover a cell for the tries per universe.
           </p>
         </Card>
+
+        <Leaderboard lb={d?.leaderboard} />
 
         <Card title={`Batches (${batches.length})`}>
           <ul className="divide-y divide-slate-100 dark:divide-slate-800" data-testid="builder-batches">
