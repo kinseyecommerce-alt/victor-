@@ -4937,7 +4937,7 @@ def t_bp_options_live_path():
                 out = asyncio.run(a.trade_options(clk[0]))
                 settings.validated_builder_promoted_enabled = True
                 assert out["exited"] == [] and out["reason"] == "kill_switch" and len(a.positions()) == 2, out
-                assert a.state.skip_counts.get("wings_held:short_open") == 1
+                assert a.state.skip_counts.get("wings_held") == 1, a.state.skip_counts
                 gone.clear()
                 clk[0] = _vs_at(d3, 15, 27, 30)        # the 15:27 retry: exits only (the entry run is done)
                 out = asyncio.run(a.trade_options(clk[0]))
