@@ -130,6 +130,10 @@ class Settings(BaseSettings):
     validated_builder_promoted_paused: str = ""                 # comma-separated promoted ids: no new entries
     validated_builder_promoted_daily_loss: float = 75_000.0
     validated_builder_promoted_dd_kill: float = 300_000.0
+    # builder WATCHLIST tier (near misses, proof DSR >= 0.80): traded in PAPER by bld_promoted, small and labelled
+    validated_builder_watchlist_enabled: bool = False
+    validated_builder_watchlist_trade_rs: float = 100_000.0     # stock trades: Rs per trade (options: 1 lot)
+    validated_builder_watchlist_per_cell: int = 1               # best N per (agent, market type) by proof DSR
     # EV-PEAD-LONG-H60 candidate (agents/validated_pead.py): PAPER only, OFF by default (no job is scheduled)
     validated_pead_enabled: bool = False
     validated_pead_max_positions: int = 100

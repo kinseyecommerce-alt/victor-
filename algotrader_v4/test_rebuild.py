@@ -750,6 +750,77 @@ def test_builder_promoted_agent_trades_swing_rules_from_the_forward_plan():
             assert "missing" in asyncio.run(a._swing(d2.date(), rules))["reason"]
 
 
+def test_builder_watchlist_tier_trades_small_and_separately():
+    """VALIDATED_BUILDER_WATCHLIST_ENABLED (default off): the best watchlist near miss per (agent, market type) by proof
+    DSR trades in PAPER at a fixed Rs per stock trade, from the watchlist forward family's own plan, labelled tier
+    "watchlist"; its swing exits never touch a promoted position and vice versa."""
+    import asyncio
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+    import builder
+    import agents.builder_promoted as BP
+    a = ALL_AGENTS["bld_promoted"]
+    lng = {"agent": "swing", "mtype": "HIGH_VOL", "block": "high52", "params": [["x", 0.03]], "entry": "next_open",
+           "exit": ["hold", 5], "instrument": "STOCKS", "product": "cnc/fut", "structure": "", "universe": "TOP500",
+           "size": ""}
+    low = dict(lng, mtype="LOW_VOL")
+    st = {"promoted": [{"id": "bldP", "cand": lng}],
+          "watchlist": [{"id": "bldP", "cand": lng, "dsr": 0.99},              # promoted too: never a watch rule
+                        {"id": "w1", "cand": lng, "dsr": 0.82}, {"id": "w2", "cand": lng, "dsr": 0.90},
+                        {"id": "w3", "cand": low, "dsr": 0.81},
+                        {"id": "wbad", "cand": {"agent": "nope"}, "dsr": 0.95}]}
+
+    class FakeB:
+        def __init__(self, root):
+            pass
+
+        def state(self):
+            return st
+    assert type(settings)().validated_builder_watchlist_enabled is False, "default OFF"
+    with patch.object(builder, "Builder", FakeB):
+        assert [r["id"] for r in BP.all_rules()] == ["bldP"], "off: promoted only"
+        w = BP.watchlist_rules()
+        assert [r["id"] for r in w] == ["w2", "w3"] and {r["tier"] for r in w} == {"watchlist"}, w
+        with patch.object(settings, "validated_builder_watchlist_per_cell", 2):
+            assert [r["id"] for r in BP.watchlist_rules()] == ["w2", "w1", "w3"]
+        with patch.object(settings, "validated_builder_watchlist_enabled", True):
+            assert [(r["id"], r["tier"]) for r in BP.all_rules()] == [("bldP", "promoted"), ("w2", "watchlist"),
+                                                                      ("w3", "watchlist")]
+    prom = [{"id": "bldP", "cand": lng, "universe_names": [], "universe": "TOP500", "ok": True, "why": ""}]
+    watch = [{"id": "w2", "cand": lng, "universe_names": [], "universe": "TOP500", "ok": True, "why": "",
+              "tier": "watchlist"}]
+    d1 = _dt(2026, 11, 26, 9, 15, 5, tzinfo=ZoneInfo("Asia/Kolkata"))
+    quotes = {"AAA": {"open": 250.0, "ltp": 251.0}, "BBB": {"open": 400.0, "ltp": 401.0}}
+    pplan = {"last_daily": 20261125, "pending": {"bldP": [["AAA", 1, 0.5]]}, "trades": {}}
+    wplan = {"last_daily": 20261125, "pending": {"w2": [["BBB", 1, 0.5]]}, "trades": {}}
+    with isolated_book(), kite_paper(), patch.object(settings, "validated_builder_promoted_enabled", True), \
+            patch.object(settings, "validated_builder_watchlist_enabled", True), \
+            patch.object(settings, "validated_builder_watchlist_trade_rs", 50_000.0), \
+            patch.object(BP, "promoted_rules", lambda: [dict(r) for r in prom]), \
+            patch.object(BP, "watchlist_rules", lambda: [dict(r) for r in watch]), \
+            patch.object(BP, "forward_plan", lambda d: pplan), patch.object(BP, "watch_plan", lambda d: wplan), \
+            patch.object(BP.VD, "quotes", lambda ins: quotes), \
+            patch.object(BP.VD, "price_adjusting_actions", lambda s, d: []):
+        a.state.running = True
+        out = asyncio.run(a.enter(d1))
+        assert out["swing"]["entered"] == ["bldP:AAA"] and out["swing_watchlist"]["entered"] == ["w2:BBB"], out
+        pos = {p.symbol: p for p in a.positions()}
+        assert pos["AAA"].meta["tier"] == "promoted" and pos["AAA"].qty == int(100_000 // 250.0)
+        assert pos["BBB"].meta["tier"] == "watchlist" and pos["BBB"].qty == int(50_000 // 400.0), "fixed Rs per trade"
+        assert {r["id"]: r["tier"] for r in a.get_status()["rules"]} == {"bldP": "promoted", "w2": "watchlist"}
+        # the promoted plan says nothing about BBB (it is not in its trades): a promoted-tier exit pass leaves it
+        d2 = d1.replace(day=27).date()
+        p2 = {"last_daily": 20261126, "pending": {}, "trades": {}}
+        with patch.object(BP, "forward_plan", lambda d: p2):
+            sw = asyncio.run(a._swing(d2, prom))
+        assert sw["exited"] == ["AAA"] and sorted(p.symbol for p in a.positions()) == ["BBB"], sw
+        with patch.object(BP, "watch_plan", lambda d: p2):
+            sw = asyncio.run(a._swing(d2, [], tier="watchlist"))
+        assert sw["exited"] == ["BBB"] and a.positions() == [], sw
+        row = [r for r in a.ledger_rows() if r["symbol"] == "BBB"][-1]
+        assert row.get("tier") == "watchlist", row
+
+
 def test_approval_mode_gates_entries_by_day_ticket():
     import approvals as AP
     import trading_state as TS

@@ -246,6 +246,57 @@ def promoted_rules() -> list[dict]:
     return out
 
 
+def watchlist_rules() -> list[dict]:
+    """The builder's WATCHLIST tier (builder.WATCH_DSR_MIN near misses: VALIDATION + FINAL passed, proof DSR >= 0.80):
+    the best VALIDATED_BUILDER_WATCHLIST_PER_CELL per (agent, market type) by proof DSR that this agent can run,
+    never one that was also promoted. Marked tier "watchlist": small fixed size, its own forward plan, labelled in the
+    ledger. Unproven: a paper candidate tier, never a promotion."""
+    try:
+        import builder
+        st = builder.Builder(builder.default_root()).state()
+    except Exception as exc:
+        logger.warning("[bld_promoted] builder registry unavailable: {}", exc)
+        return []
+    promoted = {p.get("id") for p in st.get("promoted") or []}
+    per_cell = max(0, int(getattr(settings, "validated_builder_watchlist_per_cell", 1) or 0))
+    cells: dict = {}
+    for w in st.get("watchlist") or []:
+        if w.get("id") in promoted:
+            continue
+        try:
+            c = G.Candidate.from_json(w["cand"])
+        except Exception:
+            continue
+        ok, why = supported(c)
+        if not ok:
+            continue
+        cells.setdefault((c.agent, c.mtype), []).append(
+            {"id": w["id"], "cand": w["cand"], "universe_names": list(w.get("universe_names") or []),
+             "universe": c.stock_universe, "hash": w.get("hash"), "ok": True, "why": "", "tier": "watchlist",
+             "dsr": float(w.get("dsr") or 0.0)})
+    out = []
+    for k in sorted(cells):
+        out += sorted(cells[k], key=lambda r: (-r["dsr"], r["id"]))[:per_cell]
+    return out
+
+
+def watchlist_on() -> bool:
+    return bool(getattr(settings, "validated_builder_watchlist_enabled", False))
+
+
+def all_rules() -> list[dict]:
+    """Promoted strategies, then (VALIDATED_BUILDER_WATCHLIST_ENABLED) the watchlist tier."""
+    rules = [dict(r, tier=r.get("tier") or "promoted") for r in promoted_rules()]
+    if watchlist_on():
+        rules += watchlist_rules()
+    return rules
+
+
+def tier_of(x) -> str:
+    """A rule dict's or a position meta's tier ("promoted" when absent: every position opened before the tier)."""
+    return (x or {}).get("tier") or "promoted"
+
+
 def paused_ids() -> set:
     """Promoted strategies the operator paused (VALIDATED_BUILDER_PROMOTED_PAUSED, comma-separated ids): they open no
     new position; positions already open still exit by their own rule (exits never consult this list)."""
@@ -381,6 +432,26 @@ def forward_plan(day: date) -> Optional[dict]:
         return None
 
 
+def watch_plan(day: date) -> Optional[dict]:
+    """The watchlist forward family's run of `day` (same 07:05 job, <root>/forward_watch), same layout."""
+    import gzip
+    import json
+    try:
+        import builder
+        f = builder.default_root() / builder.WATCH_DIR / "work" / f"forward_{day.strftime('%Y%m%d')}.json.gz"
+        if not f.exists():
+            return None
+        with gzip.open(f, "rt") as fh:
+            return json.load(fh)
+    except Exception as exc:
+        logger.warning("[bld_promoted] watchlist plan unreadable: {}", exc)
+        return None
+
+
+def plan_for(tier: str, day: date) -> Optional[dict]:
+    return watch_plan(day) if tier == "watchlist" else forward_plan(day)
+
+
 def fair_order(rules: list, plan_of) -> list:
     """The day's entries of every strategy, taken in turns: each strategy's 1st entry, then each one's 2nd, ... (each
     strategy keeps its own order). A gross cap that binds is then shared across the strategies instead of going to
@@ -433,8 +504,16 @@ class BuilderPromotedAgent(ValidatedAgent):
         return float(getattr(settings, "validated_builder_promoted_dd_kill", 0.0) or 0.0)
 
     def _ledger_extra(self, pos: ValidatedPosition, exit_px: float) -> dict:
-        return {"rule": pos.meta.get("rule"), "gap": pos.meta.get("gap"), "exit_reason": pos.meta.get("exit_reason"),
+        return {"rule": pos.meta.get("rule"), "tier": tier_of(pos.meta), "gap": pos.meta.get("gap"), "exit_reason": pos.meta.get("exit_reason"),
                 "deadline_min": pos.meta.get("deadline_min")}
+
+    def _stock_qty(self, r: dict, c: G.Candidate, side: int, px: float) -> int:
+        """Shares of one stock trade: the candidate's size regime (promoted), or the watchlist tier's fixed Rs per
+        trade (VALIDATED_BUILDER_WATCHLIST_TRADE_RS), times the agent scale."""
+        if tier_of(r) == "watchlist":
+            rs = float(getattr(settings, "validated_builder_watchlist_trade_rs", 100_000.0) or 100_000.0)
+            return max(1, int(rs * self._scale() // float(px)))
+        return max(1, int(trade_qty(c, side, px) * self._scale()))
 
     def overnight_holdings(self) -> dict[tuple[str, str], int]:
         """The 15:15 square-off must leave an open position to its own exit (a bracket rule exits at the 15:15 bar
@@ -460,17 +539,22 @@ class BuilderPromotedAgent(ValidatedAgent):
             self._skip("*", block)
             out["reason"] = block
             return out
-        rules = await asyncio.to_thread(promoted_rules)
+        rules = await asyncio.to_thread(all_rules)
         paused = paused_ids()
         for r in rules:
             r["paused"] = r.get("id") in paused
-        self.last_rules = [{k: r.get(k) for k in ("id", "ok", "why", "universe", "paused")} for r in rules]
+        self.last_rules = [{k: r.get(k) for k in ("id", "ok", "why", "universe", "paused", "tier")} for r in rules]
         live = [r for r in rules if r.get("ok") and not r["paused"]]
         swing = [r for r in live if is_swing(G.Candidate.from_json(r["cand"]))]
         opts = [r for r in live if is_option(G.Candidate.from_json(r["cand"]))]
         live = [r for r in live if r not in swing and r not in opts]     # option rules trade at 15:24 (trade_options)
-        if swing:
-            out["swing"] = await self._swing(today, swing)
+        sw_p = [r for r in swing if tier_of(r) == "promoted"]
+        sw_w = [r for r in swing if tier_of(r) == "watchlist"]
+        if sw_p:
+            out["swing"] = await self._swing(today, sw_p)
+        if sw_w or any(p.meta.get("kind") == "swing" and tier_of(p.meta) == "watchlist"
+                       for p in self._positions.values()):
+            out["swing_watchlist"] = await self._swing(today, sw_w, tier="watchlist")
         if not live:
             self.mark_done("entry")
             out["reason"] = "no supported promoted strategy"
@@ -509,7 +593,7 @@ class BuilderPromotedAgent(ValidatedAgent):
                 [(r, G.Candidate.from_json(r["cand"])) for r in live],
                 lambda r, c: plan_rule(c, gaps, nifty_gap, names_of[r["id"]], excluded)):
                 px = opens[sym]
-                qty = max(1, int(trade_qty(c, side, px) * self._scale()))
+                qty = self._stock_qty(r, c, side, px)
                 if gross + qty * px > cap:
                     out["skipped"][f"{r['id']}:{sym}"] = "gross_cap"
                     self._skip(sym, "gross_cap", log=False)
@@ -533,7 +617,7 @@ class BuilderPromotedAgent(ValidatedAgent):
                 pt = PlannedTrade(symbol=sym, side=side, qty=qty, entry_ref=px, entry_t="09:15",
                                   exit_t=c.exit[0], key=r["id"])
                 self._open(pt, "MIS", "NSE", fill, oid,
-                           meta={"rule": r["id"], "gap": round(gaps[sym], 6), "rank": round(rank, 6),
+                           meta={"rule": r["id"], "tier": tier_of(r), "gap": round(gaps[sym], 6), "rank": round(rank, 6),
                                  "cand": r["cand"], "deadline_min": exit_deadline_min(c), "day": today.isoformat()})
                 gross += qty * px
                 out["entered"].append(f"{r['id']}:{sym}")
@@ -598,9 +682,9 @@ class BuilderPromotedAgent(ValidatedAgent):
         return super()._close(pos, exit_px, note, kind)
 
     # ── swing rules (daily grid, CNC longs): exits mirror the engine's own trade, entries its pending_daily ──
-    async def _swing(self, today: date, rules: list) -> dict:
+    async def _swing(self, today: date, rules: list, tier: str = "promoted") -> dict:
         res = {"entered": [], "exited": [], "skipped": {}}
-        plan = await asyncio.to_thread(forward_plan, today)
+        plan = await asyncio.to_thread(plan_for, tier, today)
         want = int(_prev_td(today).strftime("%Y%m%d"))
         if plan is None or plan.get("last_daily") != want:
             res["reason"] = (f"data unavailable: forward plan of {today} "
@@ -611,7 +695,7 @@ class BuilderPromotedAgent(ValidatedAgent):
         trades = plan.get("trades") or {}
         # 1) exits: each open swing position follows the engine's trade of the same rule, symbol and entry day
         for pos in list(self._positions.values()):
-            if not self._still_open(pos) or pos.meta.get("kind") != "swing":
+            if not self._still_open(pos) or pos.meta.get("kind") != "swing" or tier_of(pos.meta) != tier:
                 continue
             if pos.meta.get("day") == today.isoformat():
                 continue
@@ -655,7 +739,7 @@ class BuilderPromotedAgent(ValidatedAgent):
                     res["skipped"][key] = "already held"
                     continue
                 c = G.Candidate.from_json(r["cand"])
-                qty = max(1, int(trade_qty(c, side, px) * self._scale()))
+                qty = self._stock_qty(r, c, side, px)
                 ck = BE.cost_kind(c, side)                  # equity_cnc (swing long) or future (shorts, futures agent)
                 side_s = "BUY" if side > 0 else "SELL"
                 if gross + qty * px > cap:
@@ -677,7 +761,7 @@ class BuilderPromotedAgent(ValidatedAgent):
                 pt = PlannedTrade(symbol=sym, side=side, qty=qty, entry_ref=px, entry_t="09:15", exit_t=c.exit[0],
                                   key=r["id"])
                 self._open(pt, "CNC", "NSE", fill, oid, overnight=True,
-                           meta={"rule": r["id"], "kind": "swing", "rank": round(float(rank), 6), "cand": r["cand"],
+                           meta={"rule": r["id"], "tier": tier_of(r), "kind": "swing", "rank": round(float(rank), 6), "cand": r["cand"],
                                  "day": today.isoformat(), "cost_kind": ck,
                                  **({"paper_only": "short at the stock price with futures costs (engine booking)"}
                                     if ck == "future" else {})})
@@ -707,18 +791,24 @@ class BuilderPromotedAgent(ValidatedAgent):
         out = {"day": today.isoformat(), "exited": [], "entered": [], "skipped": {}}
         if not is_trading_day(today) or today in SPECIAL_SESSIONS:
             return out
-        plan = await asyncio.to_thread(forward_plan, today)
         want = int(_prev_td(today).strftime("%Y%m%d"))
-        steps = (plan or {}).get("options") or {}
-        fresh = plan is not None and plan.get("last_daily") == want
-        if not fresh:
-            out["plan"] = "missing" if plan is None else f"ends {plan.get('last_daily')}, not {want}"
-            steps = {}
+        tiers = ("promoted", "watchlist") if watchlist_on() or any(
+            tier_of(legs[0].meta) == "watchlist" for legs in self._option_groups().values()) else ("promoted",)
+        steps_by, fresh_by = {}, {}
+        for tier in tiers:
+            plan = await asyncio.to_thread(plan_for, tier, today)
+            fresh_by[tier] = plan is not None and plan.get("last_daily") == want
+            steps_by[tier] = ((plan or {}).get("options") or {}) if fresh_by[tier] else {}
+            if not fresh_by[tier]:
+                key = "plan" if tier == "promoted" else "plan_watchlist"
+                out[key] = "missing" if plan is None else f"ends {plan.get('last_daily')}, not {want}"
         # 1) exits
         closed_rules = set()
         for gid, legs in self._option_groups().items():
             m = legs[0].meta
-            reason = option_exit_reason(steps.get(m.get("rule")) if fresh else None, m.get("entry_date", ""),
+            t = tier_of(m)
+            reason = option_exit_reason(steps_by.get(t, {}).get(m.get("rule")) if fresh_by.get(t) else None,
+                                        m.get("entry_date", ""),
                                         m.get("expiry", today.isoformat()), today)
             if reason is None:
                 continue
@@ -733,9 +823,9 @@ class BuilderPromotedAgent(ValidatedAgent):
                 closed_rules.add(m.get("rule"))
         if self.done_today("options_entry"):
             return out
-        if not fresh:
+        if not any(fresh_by.values()):
             self._skip("*", "options_plan_unavailable", stage="options")
-            self._log("options", "*", "info", f"forward plan {out['plan']}: no option entries today")
+            self._log("options", "*", "info", f"forward plan {out.get('plan')}: no option entries today")
             self.mark_done("options_entry")
             return out
         block = self.entry_block_reason()
@@ -743,7 +833,7 @@ class BuilderPromotedAgent(ValidatedAgent):
             out["reason"] = block
             self.mark_done("options_entry")
             return out
-        rules = await asyncio.to_thread(promoted_rules)
+        rules = await asyncio.to_thread(all_rules)
         paused = paused_ids()
         held_rules = {legs[0].meta.get("rule") for legs in self._option_groups().values()}
         for r in rules:
@@ -752,7 +842,9 @@ class BuilderPromotedAgent(ValidatedAgent):
             c = G.Candidate.from_json(r["cand"])
             if not is_option(c):
                 continue
-            st = steps.get(r["id"])
+            if not fresh_by.get(tier_of(r)):
+                continue
+            st = steps_by.get(tier_of(r), {}).get(r["id"])
             ent = (st or {}).get("entry") if isinstance(st, dict) else None
             if not ent:
                 continue
@@ -796,6 +888,8 @@ class BuilderPromotedAgent(ValidatedAgent):
         else:
             lots, basis = BO.option_lots(ent.get("structure") or c.structure.split(":")[0], legs, fills, lot, und,
                                          spot, cfg)
+        if tier_of(r) == "watchlist":
+            lots, basis = 1, {"rule": "watchlist_one_lot"}
         lots = max(1, int(lots * self._scale()))
         qty = lots * lot
         from sebi_compliance import sebi_compliance
@@ -822,7 +916,7 @@ class BuilderPromotedAgent(ValidatedAgent):
             pt = PlannedTrade(symbol=x.tradingsymbol, side=sd, qty=qty, entry_ref=fills[i], entry_t="15:24",
                               exit_t=str(ent.get("exit")), key=r["id"])
             filled.append(self._open(pt, "NRML", "NFO", fill, oid, overnight=True, group=gid,
-                                     meta={"rule": r["id"], "kind": "option", "cand": r["cand"], "leg": i, "opt": t,
+                                     meta={"rule": r["id"], "tier": tier_of(r), "kind": "option", "cand": r["cand"], "leg": i, "opt": t,
                                            "strike": k, "underlying": und, "expiry": exp.isoformat(),
                                            "entry_date": today.isoformat(), "day": today.isoformat(), "lots": lots,
                                            "lot": lot, "sizing": basis, "structure": ent.get("structure")}))
