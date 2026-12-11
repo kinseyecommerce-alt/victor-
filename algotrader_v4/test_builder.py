@@ -4440,6 +4440,169 @@ def test_options_live_step_equals_the_engine_one_session_later():
                     assert not [x for x in full if int(x[2]) == D1], (c.structure, c.exit, D1, full[-1:])
     assert seen["entry"] >= 10 and seen["legs"] >= 5 and seen["exit"] >= 5 and seen["hold"] >= 5, seen
 
+_BARS: dict = {}
+
+
+def _day_bars(E, sym: str, d: int):
+    if (sym, d) not in _BARS:
+        _BARS[(sym, d)] = _day_bars_raw(E, sym, d)
+    return _BARS[(sym, d)]
+
+
+def _day_bars_raw(E, sym: str, d: int):
+    for sd in E.src.minute_parts(sym):
+        for i, dd in enumerate(sd.days.tolist()):
+            if int(dd) == d:
+                a, b = int(sd.starts[i]), int(sd.ends[i])
+                return {"tt": sd.t[a:b].astype(int), "o": sd.o[a:b], "h": sd.h[a:b], "l": sd.l[a:b], "c": sd.c[a:b],
+                        "v": sd.v[a:b]}
+    return None
+
+
+def test_live_minute_signal_equals_the_engine():
+    """Live support parity (bld_promoted's all-day minute path): the engine's own block function on the live panel
+    (the last HIST sessions of the engine's minute fields + today's column from the day's bars CUT at the entry
+    minute) triggers exactly the engine's symbols, sides and order for that day, and today's entry field is the
+    engine's entry price - for every minute block and entry time of the intraday / scalping agents."""
+    from stratlab import builder_live as BL
+    E = engine()
+    M = E.ctx.minute
+    seen = {}
+    for agent in ("intraday", "scalping"):
+        for mt in G.MARKET_TYPES:
+            for c in G.cell_grammar(agent, mt, CUR_G):
+                if c.grid == "minute" and c.entry in BL.LIVE_ENTRIES:
+                    k = (c.block, c.entry)
+                    if len(seen.setdefault(k, {})) < 2:
+                        seen[k].setdefault(c.params, c)
+    seen = {(b, p, e): c for (b, e), v in seen.items() for p, c in v.items()}
+    assert {k[2] for k in seen} == set(BL.LIVE_ENTRIES), sorted({k[2] for k in seen})
+    checked, days_with = 0, 0
+    blocks_hit = set()
+    for (_b, _p, _e), c in sorted(seen.items(), key=lambda kv: repr(kv[0])):
+        names = E.frozen_names(c)
+        sig = E.signals(c, mtype=None, names=names)
+        ts = sorted({int(t) for t in sig["t"].tolist() if int(t) > BL.HIST + 1})
+        for t in ts[:2] + ts[-1:]:
+            d = int(E.mcal[t])
+            want = [(E.names(c)[s], int(sd)) for s, tt, sd in zip(sig["s"].tolist(), sig["t"].tolist(),
+                                                                  sig["side"].tolist()) if int(tt) == t]
+            rows = BL.minute_rows(E, c, names)
+            hist = BL.minute_history(E, rows, upto=t)
+            cut = G.ENTRY_ALL[c.entry]
+            today = {}
+            for i in rows:
+                b = _day_bars(E, M.syms[i], d)
+                if b is not None:
+                    today[M.syms[i]] = BL.today_fields(b, M.f["pc"][i, t], d, cut)
+            got = BL.minute_signal(c, hist, today, d, names)
+            assert [(x[0], x[1]) for x in got] == want, (c.block, c.params, c.entry, d, got, want)
+            for sym, _sd, _rk in got:
+                eng = M.f[c.entry][M.six[sym], t]
+                if np.isfinite(eng):
+                    assert abs(today[sym][c.entry] - eng) < 1e-9, (c.block, sym, d, today[sym][c.entry], eng)
+            checked += 1
+            days_with += bool(want)
+            blocks_hit.add(c.block)
+    assert checked >= 40 and days_with >= 30 and len(blocks_hit) >= 10, (checked, days_with, sorted(blocks_hit))
+
+
+def test_live_minute_fields_never_read_bars_after_the_entry_minute():
+    """today_fields: a field whose bars end at / after the cut is missing; bars after the cut change nothing."""
+    from stratlab import builder_live as BL
+    E = engine()
+    M = E.ctx.minute
+    sym = M.syms[M.stocks[0]]
+    d = int(E.mcal[100])
+    b = _day_bars(E, sym, d)
+    f945 = BL.today_fields(b, 100.0, d, 585)
+    late = {k: (v + 1000 if k != "tt" else v) for k, v in b.items()}
+    k = np.asarray(b["tt"]) > 585
+    mixed = {kk: np.where(k, late[kk], b[kk]) if kk != "tt" else b[kk] for kk in b}
+    f945b = BL.today_fields(mixed, 100.0, d, 585)
+    assert all((np.isnan(f945[x]) and np.isnan(f945b[x])) or f945[x] == f945b[x] for x in f945 if x != "nb")
+    assert np.isfinite(f945["c0944"]) and np.isfinite(f945["o0945"]) and np.isfinite(f945["h0944"])
+    assert np.isnan(f945["c1059"]) and np.isnan(f945["o1100"]) and np.isnan(f945["c1429"]) and np.isnan(f945["v_day"])
+    assert f945["pc"] == 100.0
+
+
+def test_live_next_open_entries_equal_the_engines_next_session_plan():
+    """Live support parity for rules decided on the evening: what pending_next_open computes on data cut at D is
+    exactly what the engine enters at D+1 once D+1's data exists - the intraday agent's prev_eod rules (every
+    eligible name in order; the engine books the first MAX_PER_DAY with an entry price) and the futures agent's
+    NIFTY / BANKNIFTY index-futures rules (idx_daily, one per day)."""
+    from stratlab import builder_live as BL
+    E = engine()
+    picks = []
+    for mt in G.MARKET_TYPES:
+        for c in G.cell_grammar("intraday", mt, CUR_G):
+            if c.grid == "prev_eod" and c.exit[0] == "time" and c.block in ("high52", "nr7_up", "rsi2_dip",
+                                                                            "st_rev_losers", "ema_cross_up"):
+                picks.append(c)
+        for c in G.cell_grammar("futures", mt, CUR_G):
+            if c.grid == "idx_daily" and c.exit[0] == "hold" and c.exit[1] in (2, 3):
+                picks.append(c)
+    by = {}
+    for c in picks:
+        by.setdefault((c.grid, c.block, c.instrument), c)
+    checked = {"prev_eod": 0, "idx_daily": 0}
+    for (grid, _b, _i), c in sorted(by.items()):
+        days = sorted({int(t) for t in E.signals(c, mtype=None)["t"].tolist()})
+        days = [t for t in days if 250 < t < len(E.dcal) - 2]
+        for t in days[len(days) // 3::max(1, len(days) // 4)][:3]:
+            D, D1 = int(E.dcal[t]), int(E.dcal[t + 1])
+            ED = BE.Engine(SP.ServerSource(syn_root(), upto=D))
+            names = ED.frozen_names(c)
+            held = {x[1] for x in BE.run_jobs(ED, [BE.Job("k", c, None, 0, D, False, names=names and tuple(names))]
+                                              )["k"]["trades"] if x[-1] == "window_end"}
+            pend = BL.pending_next_open(ED, c, held, names)
+            EN = BE.Engine(SP.ServerSource(syn_root(), upto=D1))
+            got = [(x[1], int(x[3])) for x in BE.run_jobs(EN, [BE.Job("k", c, None, 0, D1, False,
+                                                                      names=names and tuple(names))])["k"]["trades"]
+                   if int(x[2]) == D1]
+            if grid == "prev_eod":
+                M = EN.ctx.minute
+                tm = EN.mcal.tolist().index(D1)
+                live = [(s, sd) for s, sd, _r in pend if np.isfinite(M.f[c.entry][M.six[s], tm])][:BE.MAX_PER_DAY]
+                assert sorted(got) == sorted(live), (c.block, D, pend, got)
+            else:
+                assert sorted(got) == sorted((p[0], p[1]) for p in pend), (c.block, c.instrument, D, pend, got)
+            checked[grid] += bool(pend)
+    assert checked["prev_eod"] >= 3 and checked["idx_daily"] >= 3, checked
+
+
+def test_forward_run_writes_live_inputs_for_minute_next_morning_and_index_rules():
+    """builder_forward.forward_trades (07:05): pending lists for next-open rules (daily, idx_daily, prev_eod; options
+    excluded) and the minute history of the minute rules' universes ending on the last session of the data."""
+    from stratlab import builder_live as BL
+    root = Path(_TMP) / "fwd_live"
+    shutil.rmtree(root, ignore_errors=True)
+    pick = {}
+    for mt in G.MARKET_TYPES:
+        for c in G.cell_grammar("intraday", mt, CUR_G):
+            if c.grid == "minute" and c.block == "surge" and c.universe == "NIFTY100":
+                pick.setdefault("minute", c)
+            if c.grid == "prev_eod" and c.block == "high52" and c.universe == "NIFTY100":
+                pick.setdefault("prev_eod", c)
+        for c in G.cell_grammar("futures", mt, CUR_G):
+            if c.grid == "idx_daily":
+                pick.setdefault("idx_daily", c)
+    assert set(pick) == {"minute", "prev_eod", "idx_daily"}, set(pick)
+    fw = BF.BuilderForward(root)
+    fw.register([{"id": k, "batch": "0007", "cand": c.to_json(), "reference": {}, "fingerprint": k}
+                 for k, c in pick.items()], 20260101)
+    out = BF.forward_trades(str(root), syn_root(), 20261109, "synthetic")
+    assert isinstance(out["pending"]["prev_eod"], list) and isinstance(out["pending"]["idx_daily"], list), out["pending"]
+    assert "minute" not in out["pending"]
+    h = out["minute_hist"]
+    E = engine()
+    assert h["cal"][-1] == int(E.mcal[-1]) and len(h["cal"]) == BL.HIST
+    assert {"_NIFTY50_min", "_NIFTYBANK_min"} <= set(h["syms"]) and len(h["syms"]) >= 4
+    assert set(h["fields"]) >= {"pc", "c1059", "nb", "vw0944"} and len(h["fields"]["pc"][0]) == BL.HIST
+    import json
+    json.loads(json.dumps(out))                                # the plan file is plain JSON (NaN allowed)
+
+
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
 
 

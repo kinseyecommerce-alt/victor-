@@ -230,7 +230,25 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   `forward_watch/work`), its swing exit pass touches only its own tier's positions (`out["swing_watchlist"]`); size:
   stock trades `VALIDATED_BUILDER_WATCHLIST_TRADE_RS` (Rs 1 lakh) x the agent scale, options 1 lot x the scale;
   every position / ledger row / status rule carries `tier`; shares the gross cap, gates and pause list. Unproven near
-  misses (DSR 0.80-0.95): a labelled PAPER candidate tier, never a promotion. Parity: `parity_builder_promoted.py` (own process; `t_bp_lab_parity`): 20,320 engine entries of the
+  misses (DSR 0.80-0.95): a labelled PAPER candidate tier, never a promotion. ALL-DAY / INDEX PATHS (11 Dec 2026,
+  `stratlab/builder_live.py`, both tiers): (1) INDEX FUTURES `is_idx_daily` (futures agent, NIFTY / BANKNIFTY,
+  idx_daily grid): the 07:05 forward run writes `pending` = `builder_live.pending_next_open` (the engine's signal on
+  the last session, one per day), entered in `_swing` at 09:15:05 at the index open (`NIFTY 50` / `NIFTY BANK`
+  quote), one lot (`sim.LOT_SIZES`) x the scale, NRML, futures costs, SEBI `is_future` (Rs 25 lakh limit), meta
+  `esym` = the engine's name; exits = the engine's own trade like every swing rule. (2) ALL-DAY MINUTE RULES
+  `is_minute_rule` (minute-grid stock rules, NIFTY / BANKNIFTY idx_minute intraday rules, entries `BL.LIVE_ENTRIES`
+  09:15 09:20 09:30 09:45 11:00 14:30, every walk exit) and NEXT-MORNING rules (prev_eod: the intraday agent's daily
+  blocks, 09:15 / 09:20): job `validated_bld_minute` (every minute 09:00-14:59, :08) -> `enter_minute` acts right
+  after an entry minute (at most `MINUTE_LATE` 4 minutes late, once a day per entry minute): minute rules = the
+  engine's own block function on a live panel (`minute_history`: the forward run's last `HIST` 30 sessions of the
+  engine's minute fields of the rule universes, plan key `minute_hist`; + today's column `today_fields` from Kite
+  1-minute bars cut at the entry minute, a field reading bars at / after the cut is NaN; `minute_signal`), prev_eod
+  rules = the plan's pending list; previous session's market type; engine order, MAX_PER_DAY (1 for an index rule)
+  after the live guards (no entry bar, corporate action, already held); entry at the entry bar's open (`BAR_OPEN`,
+  paper slippage applies), MIS stocks / NRML index (index level, one lot, futures costs); exits by `exit_due`
+  (the engine's walk; jobs every minute 09:16-15:25; index bars with `index_tick`). Parity: test_builder
+  `test_live_minute_signal_equals_the_engine`, `test_live_next_open_entries_equal_the_engines_next_session_plan`.
+  Not live (forward-tested only): 15:21 entries with overnight / hold_m exits. Parity: `parity_builder_promoted.py` (own process; `t_bp_lab_parity`): 20,320 engine entries of the
   eight server promotions of 23-25 Nov matched (prices / ids replayed from the seeds). Not executable as tested
   (auction print), PAPER only, a candidate.
 

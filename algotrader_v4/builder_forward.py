@@ -264,16 +264,29 @@ def forward_trades(root: str, data_root: Optional[str], day: int, source: str = 
     cal = sorted(set(int(x) for x in E.dcal) & set(int(x) for x in E.mcal))
     # live support (agents/builder_promoted.py): each daily-grid stock strategy's entries for the NEXT session's open
     # (signals on the last session of the data), with the symbols it still holds (open at the window end)
+    # (11 Dec 2026, stratlab.builder_live): + the futures agent's index-futures rules (idx_daily, one per day) and the
+    # intraday agent's next-morning rules (prev_eod: every eligible name in the engine's order); the minute rules
+    # decided on the day's own bars get the last builder_live.HIST sessions of the engine's minute fields of their
+    # universe (minute_hist), on which the live agent runs the engine's block function with today's bars
+    from stratlab import builder_live as BL
     pending = {}
+    mrows = set()
     for j in jobs:
-        if j.cand.grid != "daily":
-            continue
+        g = j.cand.grid
         try:
-            held = {t[1] for t in res.get(j.key, {}).get("trades", []) if t[-1] == "window_end"}
-            sig = E.signals(j.cand, names=j.names)
-            pending[j.key] = [list(x) for x in E.pending_daily(j.cand, sig, held)]
+            if g in ("daily", "idx_daily", "prev_eod") and j.cand.agent != "options":
+                held = {t[1] for t in res.get(j.key, {}).get("trades", []) if t[-1] == "window_end"}
+                pending[j.key] = [list(x) for x in BL.pending_next_open(E, j.cand, held, j.names)]
+            elif g in ("minute", "idx_minute") and j.cand.entry in BL.LIVE_ENTRIES:
+                mrows |= set(BL.minute_rows(E, j.cand, j.names))
         except Exception as exc:                       # one strategy's failure never stops the forward run
             pending[j.key] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
+    minute_hist = None
+    if mrows:
+        try:
+            minute_hist = BL.minute_history(E, sorted(mrows))
+        except Exception as exc:
+            minute_hist = {"error": f"{type(exc).__name__}: {exc}"[:200]}
     # options strategies (agents/builder_promoted.py, 11 Dec 2026): the engine's own decision for `day` on data cut
     # before it - entry legs, or the exit of the structure it holds (stratlab.builder_options.live_step)
     options = {}
@@ -287,7 +300,7 @@ def forward_trades(root: str, data_root: Optional[str], day: int, source: str = 
             except Exception as exc:                   # one strategy's failure never stops the forward run
                 options[j.key] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
     return {"day": int(day), "calendar": [d for d in cal if d <= int(day)], "options": options,
-            "last_daily": int(E.dcal[-1]) if len(E.dcal) else None, "pending": pending,
+            "last_daily": int(E.dcal[-1]) if len(E.dcal) else None, "pending": pending, "minute_hist": minute_hist,
             "trades": {k: [list(t) for t in v["trades"]] for k, v in res.items()}}
 
 

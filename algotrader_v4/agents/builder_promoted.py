@@ -44,6 +44,7 @@ import validated_data as VD
 from agents.validated_base import (ValidatedAgent, PlannedTrade, ValidatedPosition, fingerprint, paper_fill_at,
                                    paper_marketable, serialized)
 from config import settings
+from stratlab import builder_live as BL
 from ist_clock import SPECIAL_SESSIONS, is_trading_day
 from stratlab import builder_engine as BE
 from stratlab import builder_grammar as G
@@ -69,6 +70,36 @@ def is_swing(c: G.Candidate) -> bool:
     open): swing longs in delivery (CNC); swing shorts and every futures-agent stock trade at the stock's own price
     with futures costs, exactly as the builder engine books them (builder_engine.cost_kind)."""
     return c.agent in ("swing", "futures") and G.BLOCK[c.block].grid == "daily" and c.instrument == "STOCKS"
+
+
+def is_idx_daily(c: G.Candidate) -> bool:
+    """A futures-agent NIFTY / BANKNIFTY index-futures rule on the daily grid (decided on the evening's close, entered
+    at the next open, the engine's daily exits): traded like a swing rule from the forward plan, booked at the index
+    level with futures costs and one lot (sim.LOT_SIZES), exactly as the engine books it."""
+    return c.agent == "futures" and c.grid == "idx_daily" and c.instrument in ("NIFTY", "BANKNIFTY")
+
+
+def is_daily_plan(c: G.Candidate) -> bool:
+    """Entries from the forward plan's pending list at the open, exits = the engine's own trade (swing + index)."""
+    return is_swing(c) or is_idx_daily(c)
+
+
+def is_gap_rule(c: G.Candidate) -> bool:
+    """The 09:15:05 auction-print path (gap_fade fade_day / idio_gap, o0915, MIS stocks)."""
+    return (c.block in SUPPORTED_BLOCKS and c.entry == "o0915" and c.grid == "minute"
+            and (c.block != "gap_fade" or dict(c.params).get("mode") == "fade_day")
+            and bool(c.exit) and c.exit[0] in SUPPORTED_EXITS and c.product == "mis" and c.instrument == "STOCKS")
+
+
+def is_minute_rule(c: G.Candidate) -> bool:
+    """The all-day minute path (enter_minute): minute-grid stock rules and NIFTY / BANKNIFTY intraday index-futures
+    rules decided on today's bars, and prev_eod rules (daily signal, next morning), entered at the engine's entry
+    minute (stratlab.builder_live.LIVE_ENTRIES) and exited by the engine's own minute walk."""
+    if is_gap_rule(c) or c.entry not in BL.LIVE_ENTRIES or not c.exit or c.exit[0] not in SUPPORTED_EXITS:
+        return False
+    if c.grid in ("minute", "prev_eod"):
+        return c.instrument == "STOCKS"
+    return c.grid == "idx_minute" and c.instrument in ("NIFTY", "BANKNIFTY")
 
 
 OPTION_UNDERLYINGS = {"NIFTY": "NIFTY 50", "BANKNIFTY": "NIFTY BANK"}     # option underlying -> spot quote
@@ -133,6 +164,10 @@ def supported(c: G.Candidate) -> tuple[bool, str]:
         # exits: the engine's own trade (any exit kind). PAPER books a short at the stock's price with futures costs
         # (the engine's booking); a LIVE short needs the futures contract order path (not built: LIVE is refused).
         return True, ""
+    if is_idx_daily(c) or is_gap_rule(c) or is_minute_rule(c):
+        return True, ""
+    if c.grid in ("minute", "idx_minute", "prev_eod") and c.entry not in BL.LIVE_ENTRIES:
+        return False, f"entry {c.entry} (overnight index / 15:21 rules: forward-tested only)"
     if c.block not in SUPPORTED_BLOCKS:
         return False, f"block {c.block}"
     if c.block == "gap_fade" and dict(c.params).get("mode") != "fade_day":
@@ -222,6 +257,24 @@ def exit_deadline_min(c: G.Candidate) -> int:
 def trade_qty(c: G.Candidate, side: int, price: float) -> int:
     """builder_engine.build_trades: max(1, notional of the size regime // entry price)."""
     return max(1, int(BE.trade_notional(c, BE.cost_kind(c, side)) // float(price)))
+
+
+PANEL_TO_KITE = {"_NIFTY50_min": "NIFTY 50", "_NIFTYBANK_min": "NIFTY BANK"}
+MINUTE_LATE = 4             # an entry minute's job may still run up to 4 minutes after the entry bar (restart / lock)
+
+
+def day_minutes_many(panel_names: list[str], day: date) -> dict:
+    """{panel name: today's 1-minute bars} (index rows from NIFTY 50 / NIFTY BANK); names without bars left out."""
+    out = {}
+    for n in panel_names:
+        try:
+            b = day_minutes(PANEL_TO_KITE.get(n, n), day)
+        except Exception as exc:
+            logger.warning("[bld_promoted] minute bars {}: {}", n, exc)
+            b = None
+        if b is not None:
+            out[n] = b
+    return out
 
 
 # ── data (module level: tests patch these) ────────────────────────────────────
@@ -369,7 +422,7 @@ def market_labels(today: date) -> dict[int, str]:
 def day_minutes(symbol: str, day: date) -> Optional[dict]:
     """The day's 1-minute bars of a symbol from Kite as arrays {tt (minutes after midnight), o, h, l, c, v}."""
     from kite_client import kite_client
-    tok = kite_client.get_instrument_tokens([symbol], "NSE").get(symbol)
+    tok = kite_client.get_instrument_tokens([symbol], "NSE").get(symbol) or SPOT_TOKENS.get(symbol)
     if not tok:
         return None
     rows = kite_client.historical_data(int(tok), datetime.combine(day, dtime(9, 15)),
@@ -395,7 +448,7 @@ def prev_sessions_hlc(symbol: str, day: date, n: int = BE.ATR_N + 1) -> list:
     """The (high, low, close) of the symbol's last n sessions BEFORE `day` from Kite 1-minute bars, oldest first
     (special sessions skipped) - the builder engine's ATR input (builder/v5)."""
     from kite_client import kite_client
-    tok = kite_client.get_instrument_tokens([symbol], "NSE").get(symbol)
+    tok = kite_client.get_instrument_tokens([symbol], "NSE").get(symbol) or SPOT_TOKENS.get(symbol)
     if not tok:
         return []
     start = day - timedelta(days=45)
@@ -515,6 +568,11 @@ class BuilderPromotedAgent(ValidatedAgent):
             return max(1, int(rs * self._scale() // float(px)))
         return max(1, int(trade_qty(c, side, px) * self._scale()))
 
+    def _index_qty(self, esym: str) -> int:
+        """Index futures: the engine's one lot (sim.LOT_SIZES, every tier) times the agent scale."""
+        from stratlab import sim
+        return max(1, int(sim.LOT_SIZES[esym] * self._scale()))
+
     def overnight_holdings(self) -> dict[tuple[str, str], int]:
         """The 15:15 square-off must leave an open position to its own exit (a bracket rule exits at the 15:15 bar
         open, read at 15:16); listed like an overnight holding until the exit books it."""
@@ -545,9 +603,9 @@ class BuilderPromotedAgent(ValidatedAgent):
             r["paused"] = r.get("id") in paused
         self.last_rules = [{k: r.get(k) for k in ("id", "ok", "why", "universe", "paused", "tier")} for r in rules]
         live = [r for r in rules if r.get("ok") and not r["paused"]]
-        swing = [r for r in live if is_swing(G.Candidate.from_json(r["cand"]))]
-        opts = [r for r in live if is_option(G.Candidate.from_json(r["cand"]))]
-        live = [r for r in live if r not in swing and r not in opts]     # option rules trade at 15:24 (trade_options)
+        swing = [r for r in live if is_daily_plan(G.Candidate.from_json(r["cand"]))]
+        # option rules trade at 15:24 (trade_options), minute / prev_eod rules from 09:16 (enter_minute)
+        live = [r for r in live if is_gap_rule(G.Candidate.from_json(r["cand"]))]
         sw_p = [r for r in swing if tier_of(r) == "promoted"]
         sw_w = [r for r in swing if tier_of(r) == "watchlist"]
         if sw_p:
@@ -627,6 +685,181 @@ class BuilderPromotedAgent(ValidatedAgent):
                     mtype, len(live), len(out["skipped"]))
         return out
 
+    # ── all day (09:16 .. 14:35): minute / idx_minute rules on today's bars, prev_eod rules from the forward plan ──
+    @serialized
+    async def enter_minute(self, now: Optional[datetime] = None) -> dict:
+        """Every minute rule whose entry minute (BL.LIVE_ENTRIES: 09:15 09:20 09:30 09:45 11:00 14:30) has just passed:
+        the engine's own decision on the live panel (stratlab.builder_live.minute_signal: the forward plan's minute
+        history + today's bars cut at the entry minute) or, for prev_eod rules, the forward plan's pending list; the
+        previous session's market type; the engine's order, MAX_PER_DAY (one for an index rule) after the live
+        guards (no entry bar, corporate action, already held); entry at the entry bar's open; exit = exit_due (the
+        engine's minute walk). Each entry minute runs once a day (done flag), never later than MINUTE_LATE."""
+        now = now or self._now()
+        today = now.date()
+        mins = now.hour * 60 + now.minute
+        out = {"day": today.isoformat(), "entered": [], "skipped": {}}
+        if not is_trading_day(today) or today in SPECIAL_SESSIONS:
+            return out
+        due = [e for e in BL.LIVE_ENTRIES if G.ENTRY_ALL[e] < mins <= G.ENTRY_ALL[e] + MINUTE_LATE
+               and not self.done_today(f"minute_{e}")]
+        if not due:
+            return out
+        out["entries"] = due
+
+        def done_all():
+            for e in due:
+                self.mark_done(f"minute_{e}")
+        block = self.entry_block_reason()
+        if block:
+            self._skip("*", block, stage="minute")
+            out["reason"] = block
+            done_all()
+            return out
+        rules = await asyncio.to_thread(all_rules)
+        paused = paused_ids()
+        todo = []
+        for r in rules:
+            if not r.get("ok") or r.get("id") in paused:
+                continue
+            c = G.Candidate.from_json(r["cand"])
+            if is_minute_rule(c) and c.entry in due:
+                todo.append((r, c))
+        if not todo:
+            done_all()
+            return out
+        d = int(today.strftime("%Y%m%d"))
+        want = int(_prev_td(today).strftime("%Y%m%d"))
+        labels = await asyncio.to_thread(market_labels, today)
+        if label_day_for(d, labels) != want:
+            out["reason"] = f"data unavailable: market label for {want} missing"
+            self._skip("*", "market_label_stale", stage="minute")
+            done_all()
+            return out
+        mtype = regime_for(d, labels)
+        out["market_type"] = mtype
+        todo = [(r, c) for r, c in todo if c.mtype == mtype]
+        plans = {}
+        for tier in sorted({tier_of(r) for r, _c in todo}):
+            plans[tier] = await asyncio.to_thread(plan_for, tier, today)
+        inputs, need = {}, set()
+        for r, c in todo:
+            p = plans.get(tier_of(r))
+            if p is None or p.get("last_daily") != want:
+                out["skipped"][r["id"]] = "forward plan unavailable"
+                self._skip("*", "minute_plan_unavailable", stage="minute", log=False)
+                continue
+            if c.grid == "prev_eod":
+                pend = (p.get("pending") or {}).get(r["id"])
+                if not isinstance(pend, list):
+                    out["skipped"][r["id"]] = "no pending list"
+                    continue
+                inputs[r["id"]] = ("pending", pend)
+                need |= {x[0] for x in pend}
+                continue
+            h = p.get("minute_hist")
+            if not h or not h.get("cal") or int(h["cal"][-1]) != want:
+                out["skipped"][r["id"]] = "minute history unavailable"
+                self._skip("*", "minute_history_unavailable", stage="minute", log=False)
+                continue
+            names = universe_names(r) if c.grid == "minute" else None
+            have = set(h["syms"])
+            inputs[r["id"]] = ("hist", (h, names))
+            need |= set(BL.INDEX_ROWS.values()) & have
+            if c.grid == "minute":
+                need |= (set(names) & have) if names else {x for x in have if not x.startswith("_")}
+        if not inputs:
+            done_all()
+            return out
+        bars = await asyncio.to_thread(day_minutes_many, sorted(need), today)
+        pcs = await asyncio.to_thread(prev_closes, sorted(need), today)
+        excluded = {x for x in need if not x.startswith("_") and VD.price_adjusting_actions(x, today)}
+        cache: dict = {}
+
+        def fields(psym: str, cut: int):
+            if (psym, cut) not in cache:
+                b = bars.get(psym)
+                cache[(psym, cut)] = BL.today_fields(b, pcs.get(psym), d, cut) if b is not None else None
+            return cache[(psym, cut)]
+
+        def held(rid: str, esym: str) -> bool:
+            return any(p.meta.get("rule") == rid and p.meta.get("esym", p.symbol) == esym
+                       for p in self._positions.values() if self._still_open(p))
+
+        def plan_of(r, c):
+            kind, x = inputs[r["id"]]
+            cut = G.ENTRY_ALL[c.entry]
+            if kind == "pending":
+                cands = x
+            else:
+                h, names = x
+                today_cols = {s: f for s in h["syms"] if s in need for f in [fields(s, cut)] if f is not None}
+                try:
+                    cands = BL.minute_signal(c, h, today_cols, d, names)
+                except Exception as exc:          # a block needing data the live panel does not carry
+                    out["skipped"][r["id"]] = f"block {c.block}: {type(exc).__name__}"
+                    self._skip("*", f"minute_block_unavailable:{c.block}", stage="minute", log=False)
+                    return []
+            picks = []
+            for sym, side, rank in cands:
+                psym = BL.INDEX_ROWS.get(sym, sym)
+                if psym in excluded or held(r["id"], sym):
+                    continue
+                f = fields(psym, cut)
+                px = (f or {}).get(c.entry)
+                if px is None or not np.isfinite(px) or px <= 0:
+                    continue
+                picks.append((sym, int(side), float(rank)))
+                if len(picks) >= (1 if c.single else BE.MAX_PER_DAY):
+                    break
+            return picks
+
+        cap = float(getattr(settings, "validated_builder_promoted_max_gross", 5_000_000.0)) * self._scale()
+        gross = sum(p.entry_px * p.qty for p in self._positions.values() if self._still_open(p))
+        from sebi_compliance import sebi_compliance
+        for r, c, esym, side, rank in fair_order([(r, c) for r, c in todo if r["id"] in inputs], plan_of):
+            index = esym in OPTION_UNDERLYINGS
+            sym = OPTION_UNDERLYINGS.get(esym, esym)
+            key = f"{r['id']}:{esym}"
+            px = float(fields(BL.INDEX_ROWS.get(esym, esym), G.ENTRY_ALL[c.entry])[c.entry])
+            side = 1 if side > 0 else -1
+            qty = self._index_qty(esym) if index else self._stock_qty(r, c, side, px)
+            if gross + qty * px > cap:
+                out["skipped"][key] = "gross_cap"
+                self._skip(sym, "gross_cap", stage="minute", log=False)
+                continue
+            side_s = "BUY" if side > 0 else "SELL"
+            prod = "NRML" if index else "MIS"
+            try:
+                ok, _algo, why = sebi_compliance.pre_order_check(
+                    strategy=self.name, symbol=sym, exchange="NSE", transaction_type=side_s, quantity=qty,
+                    order_type="MARKET", price_at_signal=px, signal_source=f"validated:{r['id']}", regime=mtype or "n/a",
+                    is_future=index)
+                if not ok:
+                    out["skipped"][key] = f"sebi: {why}"
+                    self._skip(sym, f"sebi: {why}", stage="minute", log=False)
+                    continue
+                oid, fill = paper_fill_at(sym, "NSE", side_s, qty, prod, round(px, 2), TAG, "BAR_OPEN")
+                sebi_compliance.record_order_id(self.name, sym, oid)
+            except Exception as exc:
+                self._error(f"minute entry {sym}", exc)
+                continue
+            pt = PlannedTrade(symbol=sym, side=side, qty=qty, entry_ref=px, entry_t=G.HHMM[c.entry],
+                              exit_t=c.exit[0], key=r["id"])
+            ck = BE.cost_kind(c, side)
+            self._open(pt, prod, "NSE", fill, oid,
+                       meta={"rule": r["id"], "tier": tier_of(r), "kind": "minute", "grid": c.grid,
+                             "entry": c.entry, "rank": round(rank, 6), "cand": r["cand"], "esym": esym, "index": index,
+                             "deadline_min": exit_deadline_min(c), "day": today.isoformat(), "cost_kind": ck,
+                             **({"paper_only": "index futures at the index level, one lot (engine booking)"}
+                                if index else {})})
+            gross += qty * px
+            out["entered"].append(key)
+        done_all()
+        self._save_book()
+        logger.info("[bld_promoted] minute entries {}: {} entered, {} rules, {} skipped", ",".join(due),
+                    len(out["entered"]), len(inputs), len(out["skipped"]))
+        return out
+
     # ── exits: each position at its rule's own exit (walk_session on the day's minute bars) ──
     @serialized
     async def exit_due(self, now: Optional[datetime] = None) -> list[str]:
@@ -650,7 +883,7 @@ class BuilderPromotedAgent(ValidatedAgent):
                     self._deviation("no_atr_history", pos.symbol, "fewer than 15 earlier sessions: exit at the LTP")
             if bars is not None and walk is not None:
                 res = BE.walk_session(bars["tt"], bars["o"], bars["h"], bars["l"], bars["c"], bars["v"], pos.sign,
-                                      walk, int(day.strftime("%Y%m%d")))
+                                      walk, int(day.strftime("%Y%m%d")), index_tick=bool(pos.meta.get("index")))
             if res is None:
                 q = await asyncio.to_thread(VD.quotes, [f"NSE:{pos.symbol}"])
                 px = float((q.get(pos.symbol) or {}).get("ltp") or 0) or pos.entry_px
@@ -661,7 +894,8 @@ class BuilderPromotedAgent(ValidatedAgent):
                 kind = "CLOSE"
             pos.meta["exit_reason"] = reason
             back = "SELL" if pos.side == "BUY" else "BUY"
-            _oid, fill = paper_fill_at(pos.symbol, "NSE", back, pos.qty, "MIS", round(float(px), 2), TAG, kind)
+            _oid, fill = paper_fill_at(pos.symbol, "NSE", back, pos.qty, pos.product or "MIS", round(float(px), 2), TAG,
+                                       kind)
             self._close(pos, fill, f"{pos.meta.get('rule')}: {reason}")
             done.append(pos.symbol)
         if done:
@@ -700,7 +934,8 @@ class BuilderPromotedAgent(ValidatedAgent):
             if pos.meta.get("day") == today.isoformat():
                 continue
             ed = int(date.fromisoformat(pos.meta["day"]).strftime("%Y%m%d"))
-            tr = [t for t in trades.get(pos.meta.get("rule"), []) if t[1] == pos.symbol and int(t[2]) == ed]
+            esym = pos.meta.get("esym", pos.symbol)              # the engine's name (index rules: NIFTY / BANKNIFTY)
+            tr = [t for t in trades.get(pos.meta.get("rule"), []) if t[1] == esym and int(t[2]) == ed]
             if tr and tr[0][-1] == "window_end":
                 continue                                     # the engine still holds it
             if tr:
@@ -712,34 +947,36 @@ class BuilderPromotedAgent(ValidatedAgent):
                 self._deviation("swing_not_in_engine", pos.symbol, "exit at the LTP")
             pos.meta["exit_reason"] = reason
             back = "SELL" if pos.side == "BUY" else "BUY"
-            _oid, fill = paper_fill_at(pos.symbol, "NSE", back, pos.qty, "CNC", round(px, 2), TAG, kind)
+            _oid, fill = paper_fill_at(pos.symbol, "NSE", back, pos.qty, pos.product or "CNC", round(px, 2), TAG, kind)
             self._close(pos, fill, f"{pos.meta.get('rule')}: {reason}")
             res["exited"].append(pos.symbol)
         # 2) entries at today's open: the engine's pending entries (longs only: supported())
         todo = [(r, p) for r in rules for p in (plan.get("pending") or {}).get(r["id"]) or []
                 if isinstance(p, list)]
         if todo:
-            syms = sorted({p[0] for _r, p in todo})
+            syms = sorted({OPTION_UNDERLYINGS.get(p[0], p[0]) for _r, p in todo})
             q = await asyncio.to_thread(VD.quotes, [f"NSE:{x}" for x in syms])
             cap = float(getattr(settings, "validated_builder_promoted_max_gross", 5_000_000.0)) * self._scale()
             gross = sum(p.entry_px * p.qty for p in self._positions.values() if self._still_open(p))
             from sebi_compliance import sebi_compliance
-            for r, (sym, side, rank) in todo:
-                key = f"{r['id']}:{sym}"
+            for r, (esym, side, rank) in todo:
+                index = esym in OPTION_UNDERLYINGS            # an index-futures rule: booked at the index level
+                sym = OPTION_UNDERLYINGS.get(esym, esym)
+                key = f"{r['id']}:{esym}"
                 px = float((q.get(sym) or {}).get("open") or 0)
                 if px <= 0:
                     res["skipped"][key] = "no open price"
                     continue
                 side = 1 if int(side) > 0 else -1
-                if VD.price_adjusting_actions(sym, today):
+                if not index and VD.price_adjusting_actions(sym, today):
                     res["skipped"][key] = "corporate action"
                     continue
-                if any(p.symbol == sym and p.meta.get("rule") == r["id"] for p in self._positions.values()
-                       if self._still_open(p)):
+                if any(p.meta.get("esym", p.symbol) == esym and p.meta.get("rule") == r["id"]
+                       for p in self._positions.values() if self._still_open(p)):
                     res["skipped"][key] = "already held"
                     continue
                 c = G.Candidate.from_json(r["cand"])
-                qty = self._stock_qty(r, c, side, px)
+                qty = self._index_qty(esym) if index else self._stock_qty(r, c, side, px)
                 ck = BE.cost_kind(c, side)                  # equity_cnc (swing long) or future (shorts, futures agent)
                 side_s = "BUY" if side > 0 else "SELL"
                 if gross + qty * px > cap:
@@ -749,22 +986,25 @@ class BuilderPromotedAgent(ValidatedAgent):
                 try:
                     ok, _algo, why = sebi_compliance.pre_order_check(
                         strategy=self.name, symbol=sym, exchange="NSE", transaction_type=side_s, quantity=qty,
-                        order_type="MARKET", price_at_signal=px, signal_source=f"validated:{r['id']}", regime="n/a")
+                        order_type="MARKET", price_at_signal=px, signal_source=f"validated:{r['id']}", regime="n/a",
+                        is_future=index)
                     if not ok:
                         res["skipped"][key] = f"sebi: {why}"
                         continue
-                    oid, fill = paper_fill_at(sym, "NSE", side_s, qty, "CNC", px, TAG, "AUCTION")
+                    prod = "NRML" if index else "CNC"
+                    oid, fill = paper_fill_at(sym, "NSE", side_s, qty, prod, px, TAG, "AUCTION")
                     sebi_compliance.record_order_id(self.name, sym, oid)
                 except Exception as exc:
                     self._error(f"swing entry {sym}", exc)
                     continue
                 pt = PlannedTrade(symbol=sym, side=side, qty=qty, entry_ref=px, entry_t="09:15", exit_t=c.exit[0],
                                   key=r["id"])
-                self._open(pt, "CNC", "NSE", fill, oid, overnight=True,
+                paper = ("index futures at the index level, one lot (engine booking)" if index else
+                         "short at the stock price with futures costs (engine booking)")
+                self._open(pt, prod, "NSE", fill, oid, overnight=True,
                            meta={"rule": r["id"], "tier": tier_of(r), "kind": "swing", "rank": round(float(rank), 6), "cand": r["cand"],
-                                 "day": today.isoformat(), "cost_kind": ck,
-                                 **({"paper_only": "short at the stock price with futures costs (engine booking)"}
-                                    if ck == "future" else {})})
+                                 "day": today.isoformat(), "cost_kind": ck, "esym": esym, "index": index,
+                                 **({"paper_only": paper} if ck == "future" else {})})
                 gross += qty * px
                 res["entered"].append(key)
         self._save_book()
