@@ -102,9 +102,9 @@ def capital_per_position(cand: dict) -> tuple:
         cfg = BO.OPTION_SIZES.get(c.size)
         if not cfg:
             return LEGACY_OPTION_CAPITAL_RS, "1 lot (estimate)"
-        if st == "iron_condor":
+        if st in ("iron_condor", "credit_spread"):
             return float(cfg["max_loss_rs"]), "max loss"
-        if st == "short_strangle":
+        if st in ("short_strangle", "short_otm"):
             return float(cfg["naked_margin_rs"]), "naked margin"
         return float(cfg["premium_rs"]), "premium"
     if c.single:
@@ -228,6 +228,8 @@ RULE_FILE_V23 = HERE / "builder_rule_v23.json"
 RULE_SHA256_V23 = "ed86baae0828d5824fb9e68b17201cf33cd187845c4bb1d3c0c04fd3046220d5"
 RULE_FILE_V24 = HERE / "builder_rule_v24.json"
 RULE_SHA256_V24 = "c17d0e87f371cd1e60dfbe01ad68ff887bb7c9ad900a69795486ca456455f06d"
+RULE_FILE_V25 = HERE / "builder_rule_v25.json"
+RULE_SHA256_V25 = "9513a3b2a4856b47bbe835e8e9b75a786e00d8d7ed3b9933c78d07d93560f2fc"
 # the pinned versions in order: a registry may only move forward along this chain (record "rule_upgrade")
 RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RULE_SHA256_V2),
          ("builder/v3", RULE_FILE_V3, RULE_SHA256_V3), ("builder/v4", RULE_FILE_V4, RULE_SHA256_V4),
@@ -248,7 +250,8 @@ RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RU
          ("builder/v21", RULE_FILE_V21, RULE_SHA256_V21),
          ("builder/v22", RULE_FILE_V22, RULE_SHA256_V22),
          ("builder/v23", RULE_FILE_V23, RULE_SHA256_V23),
-         ("builder/v24", RULE_FILE_V24, RULE_SHA256_V24))
+         ("builder/v24", RULE_FILE_V24, RULE_SHA256_V24),
+         ("builder/v25", RULE_FILE_V25, RULE_SHA256_V25))
 CURRENT_RULE_FILE, CURRENT_RULE_SHA256 = RULES[-1][1], RULES[-1][2]
 DEFAULT_MAX_MB = 400.0
 MAX_ATTEMPTS = 3            # failed evaluation runs of one batch before it is recorded `failed` (bookkeeping, not a gate)

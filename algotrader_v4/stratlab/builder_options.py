@@ -19,6 +19,9 @@ D's close). Structures (the side of a directional block picks calls / puts):
   long_atm        buy the ATM call (+) / put (-)
   long_otm        (bg24) buy the call nearest spot x (1 + OTM_PCT) (+) / the put nearest spot x (1 - OTM_PCT) (-),
                   out of the money only (options_r4._nearest), OTM_PCT = 2 %
+  credit_spread   (bg25) bullish: sell the PE nearest spot x (1 - OTM_PCT), buy the PE nearest spot x (1 - CREDIT_WING_PCT);
+                  bearish: sell the CE nearest spot x (1 + OTM_PCT), buy the CE nearest spot x (1 + CREDIT_WING_PCT)
+  short_otm       (bg25) bullish: sell the PE nearest spot x (1 - OTM_PCT); bearish: the CE nearest spot x (1 + OTM_PCT)
   debit_spread    buy ATM, sell the strike nearest spot x (1 +- 2 %), same type
   short_strangle  sell the CE nearest spot x 1.04 and the PE nearest spot x 0.96
   iron_condor     the strangle + long wings 3 % further out
@@ -33,8 +36,8 @@ LOTS (grammar bg3, size regime "c10" = Rs 10 lakh capital per agent; OPTION_SIZE
 costs.size_rs.options). A bg1 / bg2 candidate trades 1 lot, as ever. A re-sized candidate's lots are decided AT ENTRY
 from the entry fills only (option_lots; no later price is read), the same for every leg:
   long_atm, long_otm, debit_spread   max(1, floor(Rs 1,00,000 / net premium paid per lot))        - Rs 1 lakh of premium at risk
-  iron_condor              max(1, floor(Rs 1,00,000 / max loss per lot)), max loss = (widest wing - net credit) x lot
-  short_strangle (naked)   max(1, floor(Rs 5,00,000 / margin per lot)), margin = 12 % of spot notional per lot (the
+  iron_condor, credit_spread   max(1, floor(Rs 1,00,000 / max loss per lot)), max loss = (widest wing - net credit) x lot
+  short_strangle, short_otm (naked)   max(1, floor(Rs 5,00,000 / margin per lot)), margin = 12 % of spot notional per lot (the
                            lab's own estimate, options_vrp.NAKED_MARGIN_PCT; spot = the index close of the entry
                            session, else the mean of the two short strikes)
   cap                      at most `max_units_per_leg` units per leg (NIFTY 1,800 / BANKNIFTY 600: one un-sliced order
@@ -288,6 +291,18 @@ def make_plan(c, structure: str, side: int, exit_):
         if k is None:
             return None
         return O4._plan(c, [(typ, k, +1)], exit_, f"spot {c.spot:.1f}")
+    if structure in ("credit_spread", "short_otm"):
+        typ, sgn = ("PE", -1) if side > 0 else ("CE", +1)
+        k = O4._nearest(c, typ, c.spot * (1 + sgn * G.OTM_PCT))
+        if k is None:
+            return None
+        legs = [(typ, k, -1)]
+        if structure == "credit_spread":
+            w = O4._nearest(c, typ, c.spot * (1 + sgn * G.CREDIT_WING_PCT))
+            if w is None or (w - k) * sgn <= 0:          # the wing must be further out than the short
+                return None
+            legs.append((typ, w, +1))
+        return O4._plan(c, legs, exit_, f"spot {c.spot:.1f}")
     if structure == "debit_spread":
         k = O4._atm(c)
         if side > 0:
@@ -388,11 +403,11 @@ def option_lots(structure: str, legs: list, fills: list, lot: int, symbol: str, 
     net = sum(sd * f for (_t, _k, sd), f in zip(legs, fills))           # per unit: > 0 debit, < 0 credit
     if structure in ("long_atm", "long_otm", "debit_spread"):
         rule, budget, per_lot = "premium", float(cfg["premium_rs"]), net * lot
-    elif structure == "iron_condor":
+    elif structure in ("iron_condor", "credit_spread"):
         widths = [abs(a[1] - b[1]) for a in legs for b in legs if a[0] == b[0] and a[2] < 0 < b[2]]
         rule, budget = "max_loss", float(cfg["max_loss_rs"])
         per_lot = max(0.0, (max(widths) if widths else 0.0) + net) * lot    # widest wing - net credit
-    elif structure == "short_strangle":
+    elif structure in ("short_strangle", "short_otm"):
         shorts = [k for _t, k, sd in legs if sd < 0]
         s = float(spot) if spot is not None and spot == spot and spot > 0 else sum(shorts) / max(1, len(shorts))
         rule, budget, per_lot = "naked_margin", float(cfg["naked_margin_rs"]), float(cfg["naked_margin_pct"]) * s * lot

@@ -4326,6 +4326,63 @@ def test_leaderboard_return_on_capital():
     assert rows[1]["forward"]["daily_pct"] == 0.1 and "forward" not in rows[0]
     assert rows[0]["trades_live"] is False and rows[1]["trades_live"] is True
 
+
+def test_bg25_option_selling_plans_and_lots():
+    from types import SimpleNamespace
+    k = np.arange(23500.0, 26550.0, 50.0)
+    c = SimpleNamespace(spot=25010.0, expiry=20210128, strike=k, ce_close=np.full(len(k), 10.0),
+                        pe_close=np.full(len(k), 10.0), ce_vol=np.full(len(k), 5.0), pe_vol=np.full(len(k), 5.0))
+    legs = lambda p: [(l.typ, l.strike, l.side) for l in p.legs]          # noqa: E731
+    assert legs(BO.make_plan(c, "credit_spread", +1, "expiry")) == [("PE", 24500.0, -1), ("PE", 23750.0, 1)]
+    assert legs(BO.make_plan(c, "credit_spread", -1, "expiry")) == [("CE", 25500.0, -1), ("CE", 26250.0, 1)]
+    assert legs(BO.make_plan(c, "short_otm", +1, "expiry")) == [("PE", 24500.0, -1)]
+    assert legs(BO.make_plan(c, "short_otm", -1, "expiry")) == [("CE", 25500.0, -1)]
+    c.pe_vol[k < 24500.0] = 0.0                      # no traded wing further out -> no spread (the naked leg still trades)
+    assert BO.make_plan(c, "credit_spread", +1, "expiry") is None
+    assert BO.make_plan(c, "short_otm", +1, "expiry") is not None
+    cfg = BO.OPTION_SIZES["c10"]
+    n, b = BO.option_lots("credit_spread", [("PE", 24500.0, -1), ("PE", 23750.0, 1)], [60.0, 20.0], 75, "NIFTY",
+                          25010.0, cfg)
+    assert b["rule"] == "max_loss" and b["per_lot_rs"] == (750.0 - 40.0) * 75 and n == 1                 # 53,250 a lot
+    n, b = BO.option_lots("short_otm", [("PE", 24500.0, -1)], [60.0], 75, "NIFTY", 25010.0, cfg)
+    assert b["rule"] == "naked_margin" and n == int(500000 // (0.12 * 25010.0 * 75))
+    opts = G.cell_grammar("options", "RISING", "bg25")
+    cs = next(x for x in opts if x.structure.startswith("credit_spread"))
+    so = next(x for x in opts if x.structure.startswith("short_otm"))
+    assert B.capital_per_position(cs.to_json()) == (100000.0, "max loss")
+    assert B.capital_per_position(so.to_json()) == (500000.0, "naked margin")
+
+
+def test_bg25_adds_selling_twins_of_long_atm():
+    for a in G.AGENTS:
+        g24, g25 = G.grammar(a, "bg24"), G.grammar(a, "bg25")
+        assert g25[:len(g24)] == g24, a
+        atm = [r for r in g24 if a == "options" and r[6].startswith("long_atm:")]
+        assert g25[len(g24):] == [r[:6] + (st + ":" + r[6].split(":")[1],) + r[7:]
+                                  for st in ("credit_spread", "short_otm") for r in atm], a
+    assert sum(G.grammar_sizes("bg25").values()) - sum(G.grammar_sizes("bg24").values()) == 4848
+    c25 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg25") if c.version == "bg25"]
+    assert len(c25) == 4 * 4848 == len({c.key for c in c25})
+    assert all(json.loads(c.key)[0] == "bg25" and c.v1_key is None and c.size == "c10" for c in c25)
+    assert {c.structure.split(":")[0] for c in c25} == {"credit_spread", "short_otm"}
+    assert "bull put spread" in G.describe(next(c for c in c25 if c.structure.startswith("credit_spread")))
+    assert "naked" in G.describe(next(c for c in c25 if c.structure.startswith("short_otm")))
+    for v in G.VERSIONS[:G.VERSIONS.index("bg25")]:
+        assert not any(r[6].split(":")[0] in G.OPTION_STRUCTURES_BG25 for r in G.grammar("options", v)), v
+
+
+def test_rule_v25_pinned_and_v24_unchanged():
+    r = B.load_rule(B.RULE_FILE_V25)
+    assert r["_sha256"] == B.RULE_SHA256_V25 == hashlib.sha256((HERE / "builder_rule_v25.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v25" and r["supersedes"]["sha256"] == B.RULE_SHA256_V24
+    assert r["grammar"]["version"] == "bg25" and r["grammar"]["sha256"] == G.grammar_sha256("bg25")
+    r24 = B.load_rule(B.RULE_FILE_V24)
+    assert r24["grammar"]["sha256"] == G.grammar_sha256("bg24"), "bg24 unchanged"
+    for k in r24:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r24[k], k
+
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
 
 
