@@ -4383,6 +4383,63 @@ def test_rule_v25_pinned_and_v24_unchanged():
                 not k.startswith("candidate_note"):
             assert r.get(k) == r24[k], k
 
+
+def test_options_live_step_equals_the_engine_one_session_later():
+    """Live support parity (agents/builder_promoted options path): what live_step decides for session D+1 on data cut
+    at D - the entry's legs, the exit (expiry / hold / manage) or holding on - is exactly what the options engine does
+    at D+1 once D+1's data exists, for every structure (buying, spreads, condor, strangle, credit spread, naked)."""
+    E = engine()
+    cache = {}
+
+    def eng(d):
+        if d not in cache:
+            x = BE.Engine(SP.ServerSource(syn_root(), upto=d))
+            x.cache_dir = E.cache_dir
+            cache[d] = x
+        return cache[d]
+    lo = int(E.dcal[250])
+    cands = {}
+    for c in G.cell_grammar("options", "RISING", "bg25"):
+        if c.instrument == "NIFTY" and c.block in ("fii_flow", "vrp_rich") and c.structure.endswith(":weekly"):
+            cands.setdefault((c.structure, c.exit[0]), c)
+    assert {k[0].split(":")[0] for k in cands} == {"long_atm", "long_otm", "debit_spread", "credit_spread", "short_otm",
+                                                   "short_strangle", "iron_condor"}
+    seen = {"entry": 0, "legs": 0, "exit": 0, "hold": 0}
+    for (_st, _ex), c in sorted(cands.items()):
+        sig_days = sorted({int(t) for t in E.signals(c)["t"].tolist() if 260 < int(t) < len(E.dcal) - 4})
+        for t in sig_days[:2]:
+            for k in (t, t + 1, t + 2):
+                D, D1, D2, D3 = (int(E.dcal[k + i]) for i in range(4))
+                ls = BO.live_step(eng(D), c, "k", lo, D1)
+                full = BE.run_jobs(eng(D2), [BE.Job("k", c, None, lo, D2, False)])["k"]["trades"]
+                if ls["held"]:
+                    tr = [x for x in full if int(x[2]) == ls["held"]["entry_date"]]
+                    assert tr, (c.structure, c.exit, D1, ls)
+                    if ls["exit_today"]:
+                        assert int(tr[0][6]) == D1 and tr[0][-1].startswith(ls["exit_today"]), (c.structure, ls, tr[0])
+                        seen["exit"] += 1
+                    else:
+                        assert int(tr[0][6]) > D1, (c.structure, c.exit, D1, ls, tr[0])
+                        seen["hold"] += 1
+                elif ls["entry"]:
+                    if not [x for x in full if int(x[2]) == D1]:
+                        # the engine fills at D1's EOD close: a leg without a traded D1 row means no entry (live: no
+                        # two-sided quote = no order); anything else is a parity failure
+                        from stratlab import nsedata as N
+                        rows = [N.option_eod("NIFTY", ls["entry"]["expiry"], k, typ, D1)
+                                for typ, k, _sd in ls["entry"]["legs"]]
+                        assert any(r is None or not r["contracts"] > 0 or not r["close"] > 0 for r in rows), \
+                            (c.structure, c.exit, D1, ls)
+                        continue
+                    l2 = BO.live_step(eng(D2), c, "k", lo, D3)
+                    if l2["held"] and l2["held"]["entry_date"] == D1:
+                        assert l2["held"]["legs"] == ls["entry"]["legs"], (l2, ls)
+                        seen["legs"] += 1
+                    seen["entry"] += 1
+                else:
+                    assert not [x for x in full if int(x[2]) == D1], (c.structure, c.exit, D1, full[-1:])
+    assert seen["entry"] >= 10 and seen["legs"] >= 5 and seen["exit"] >= 5 and seen["hold"] >= 5, seen
+
 TESTS = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
 
 

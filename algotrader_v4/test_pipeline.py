@@ -4808,6 +4808,168 @@ def t_vs_contract_checks():
         assert a.state.skip_counts.get("no_data:vix") == 1 and not a.positions()
 
 
+
+def t_vs_vix_brake():
+    """VIX brake (entries only, default off): a new structure is skipped when India VIX rose more than
+    VALIDATED_VIX_BRAKE_CHG5 over the 5 VIX sessions before the entry day; off, missing or short history = the lab."""
+    assert abs(_VS.vix_chg5([10] * 5 + [13.0]) - 0.3) < 1e-12
+    assert _VS.vix_chg5([10] * 5) is None and _VS.vix_chg5([]) is None
+    assert abs(_VS.vix_chg5([99, 10, 10, 10, 10, 10, 11.0]) - 0.1) < 1e-12, "only the last 6 closes count"
+    old = (settings.validated_vix_brake_enabled, settings.validated_vix_brake_chg5)
+    try:
+        assert old == (False, 0.25), "default off, B3 threshold"
+        # off: the history is never read and the structure opens (the lab)
+        with _vs_env(_vs_at(_VS_ENTRY, 10, 20)) as (a, clk, p):
+            with _patch.object(_VS, "vix_closes_before", side_effect=AssertionError("read while off")):
+                asyncio.run(a.decide_and_enter())
+            assert len(a.positions()) == 4
+        settings.validated_vix_brake_enabled = True
+        with _vs_env(_vs_at(_VS_ENTRY, 10, 20)) as (a, clk, p):
+            with _patch.object(_VS, "vix_closes_before", return_value=[12.0] * 5 + [15.5]):    # +29 %
+                out = asyncio.run(a.decide_and_enter())
+            assert out["reason"] == "vix_brake" and not a.positions() and a.done_today("entry")
+        with _vs_env(_vs_at(_VS_ENTRY, 10, 20)) as (a, clk, p):
+            with _patch.object(_VS, "vix_closes_before", return_value=[12.0] * 5 + [14.9]):    # +24 %
+                asyncio.run(a.decide_and_enter())
+            assert len(a.positions()) == 4
+        with _vs_env(_vs_at(_VS_ENTRY, 10, 20)) as (a, clk, p):                              # no history: take it
+            with _patch.object(_VS, "vix_closes_before", side_effect=RuntimeError("kite down")):
+                asyncio.run(a.decide_and_enter())
+            assert len(a.positions()) == 4
+    finally:
+        settings.validated_vix_brake_enabled, settings.validated_vix_brake_chg5 = old
+
+def t_bp_options_live_path():
+    """bld_promoted's option path (15:24): the forward plan's entry legs open as one NRML structure (buys first, lots
+    from builder_options.option_lots on the quote fills, SEBI per leg), once a day; the engine's exit (manage) closes
+    every leg (shorts first); a missing plan never closes a structure early but the expiry day always does; a
+    structure the engine does not hold closes as a deviation; a blocked entry gate never blocks an exit."""
+    import agents.builder_promoted as _BP
+    from agents.strategy_agents import ALL_AGENTS as _ALL
+    from stratlab import builder_grammar as _G
+    from stratlab import builder_options as _BO
+    cand = next(c for c in _G.cell_grammar("options", "TRENDING_UP", "bg25")
+                if c.structure.startswith("credit_spread") and c.instrument == "NIFTY")
+    assert _BP.is_option(cand) and _BP.supported(cand) == (True, "")
+    rule = {"id": "bldT_opt", "cand": cand.to_json(), "ok": True, "why": "", "universe": None, "universe_names": []}
+    exp = date(2026, 12, 22)
+    inst = _vs_instruments(exp=exp)
+    legs = [["PE", 25000.0, -1], ["PE", 24500.0, 1]]
+    px = {_vs_tsym("PE", 25000, exp): (100.0, 101.0), _vs_tsym("PE", 24500, exp): (40.0, 41.0)}
+    gone = set()
+
+    def qfn(ins):
+        out = {}
+        for i in ins:
+            sym = i.split(":", 1)[1]
+            if sym == "NIFTY 50":
+                out[sym] = {"ltp": 25500.0, "open": 25500.0, "prev_close": 25500.0, "bid": 0, "ask": 0, "volume": 0}
+            elif sym in px and sym not in gone:
+                b, a_ = px[sym]
+                out[sym] = {"ltp": (b + a_) / 2, "open": 0, "prev_close": 0, "bid": b, "ask": a_, "volume": 100}
+        return out
+    plans = {}
+    clk = [_vs_at(date(2026, 12, 14), 15, 24, 30)]
+
+    def env():
+        a = _BP.BuilderPromotedAgent()
+        a.state.running = True
+        return a
+    p, _ = _fresh_perf()
+    prev = {k: getattr(settings, k) for k in ("trading_mode", "paper_data_source", "validated_only",
+                                             "validated_builder_promoted_enabled")}
+    prev_en = _bs_va.is_agent_enabled("bld_promoted")
+    with _pb_isolated():
+        a = env()
+        prev_agent = _ALL.get("bld_promoted")
+        _ALL["bld_promoted"] = a
+        settings.trading_mode, settings.paper_data_source, settings.validated_only = "PAPER", "KITE", True
+        settings.validated_builder_promoted_enabled = True
+        _bs_va._agent_enabled["bld_promoted"] = True
+        try:
+            with _patch.object(_BP, "now_ist", side_effect=lambda: clk[0], create=True), \
+                 _patch.object(_perf_mod, "now_ist", side_effect=lambda: clk[0]), \
+                 _patch.object(_pb, "now_ist", side_effect=lambda: clk[0]), \
+                 _patch.object(_perf_mod, "performance", p), \
+                 _patch.object(_BP.VD, "quotes", side_effect=qfn), \
+                 _patch.object(_ORS_vs, "_instruments", side_effect=lambda: inst), \
+                 _patch.object(_BP, "promoted_rules", side_effect=lambda: [dict(rule)]), \
+                 _patch.object(_BP, "forward_plan", side_effect=lambda d: plans.get(d)), \
+                 _patch.object(_sebi_x, "pre_order_check", return_value=(True, "ALGO-BLD", "ok")) as sebi:
+                d1, d2, d3 = date(2026, 12, 14), date(2026, 12, 15), date(2026, 12, 16)
+                # day 1: the engine's entry
+                plans[d1] = {"last_daily": 20261211, "options": {"bldT_opt": {
+                    "held": None, "exit_today": None,
+                    "entry": {"side": 1, "expiry": 20261222, "structure": "credit_spread", "legs": legs, "exit": "x"}}}}
+                out = asyncio.run(a.trade_options(clk[0]))
+                assert len(out["entered"]) == 1, out
+                pos = sorted(a.positions(), key=lambda q: q.meta["leg"])
+                lots, basis = _BO.option_lots("credit_spread", [tuple(x) for x in legs], [100.0, 41.0], 65, "NIFTY",
+                                              25500.0, _BO.OPTION_SIZES["c10"])
+                assert basis["rule"] == "max_loss" and lots == 100000 // int((500 - 59) * 65) == 3
+                assert [(q.side, q.qty, q.entry_px, q.product, q.exchange) for q in pos] == \
+                    [("SELL", 195, 100.0, "NRML", "NFO"), ("BUY", 195, 41.0, "NRML", "NFO")]
+                orders = [o for o in _te_kite_client._paper_orders if o.get("tag") == _BP.TAG]
+                assert [o["transaction_type"] for o in orders] == ["BUY", "SELL"], "the long wing first"
+                assert sebi.call_count == 2 and pos[0].group == pos[1].group == "BLD-bldT_opt-20261214"
+                assert a.overnight_holdings()[(pos[0].symbol, "NRML")] == -195, "the 15:15 square-off leaves it"
+                assert not asyncio.run(a.trade_options(clk[0]))["entered"], "one entry run a day"
+                assert asyncio.run(a.exit_due(clk[0])) == [], "the minute exit job never touches option legs"
+                # day 2: the engine still holds it -> kept; then a missing plan -> kept (no early exit without a plan)
+                clk[0] = _vs_at(d2, 15, 24, 30)
+                held = {"entry_date": 20261214, "expiry": 20261222, "structure": "credit_spread", "legs": legs,
+                        "fills": [100.0, 41.0], "lots": 3, "held": 1}
+                plans[d2] = {"last_daily": 20261214, "options": {"bldT_opt": {"held": held, "exit_today": None,
+                                                                              "entry": None}}}
+                out = asyncio.run(a.trade_options(clk[0]))
+                assert not out["exited"] and len(a.positions()) == 2
+                plans.pop(d2)
+                a.days_done.clear()
+                out = asyncio.run(a.trade_options(clk[0]))
+                assert out["plan"] == "missing" and not out["exited"] and len(a.positions()) == 2
+                # day 3: the engine's manage exit; the entry gate is closed (disabled) and never blocks it
+                clk[0] = _vs_at(d3, 15, 24, 30)
+                plans[d3] = {"last_daily": 20261215, "options": {"bldT_opt": {"held": dict(held, held=2),
+                                                                              "exit_today": "manage", "entry": None}}}
+                settings.validated_builder_promoted_enabled = False
+                out = asyncio.run(a.trade_options(clk[0]))
+                settings.validated_builder_promoted_enabled = True
+                assert out["exited"] == ["bldT_opt:BLD-bldT_opt-20261214:manage"] and out["reason"] == "kill_switch"
+                assert not a.positions()
+                orders = [o for o in _te_kite_client._paper_orders if o.get("tag") == _BP.TAG]
+                assert [o["transaction_type"] for o in orders[2:]] == ["BUY", "SELL"], "the short bought back first"
+                # pure exit rule: the expiry day closes even without a plan; a structure the engine does not hold
+                assert _BP.option_exit_reason(None, "2026-12-14", "2026-12-22", date(2026, 12, 22)) == "expiry"
+                assert _BP.option_exit_reason(None, "2026-12-14", "2026-12-22", date(2026, 12, 21)) is None
+                assert _BP.option_exit_reason({"held": None}, "2026-12-14", "2026-12-22", d2) == "not_in_engine"
+                assert _BP.option_exit_reason({"held": None}, "2026-12-15", "2026-12-22", d2) is None, "entered today"
+                assert _BP.option_exit_reason({"held": dict(held, entry_date=20261211)}, "2026-12-14",
+                                              "2026-12-22", d2) == "not_in_engine"
+                assert _BP.option_exit_reason({"error": "x"}, "2026-12-14", "2026-12-22", d2) is None
+                # an expiry-day leg without a quote settles at intrinsic against the spot (25,500: both puts at 0)
+                a.days_done.clear()
+                clk[0] = _vs_at(d3, 15, 24, 30)
+                plans[d3]["options"]["bldT_opt"] = {"held": None, "exit_today": None, "entry": plans[d1]["options"][
+                    "bldT_opt"]["entry"]}
+                out = asyncio.run(a.trade_options(clk[0]))
+                assert len(out["entered"]) == 0 and out["skipped"] == {"bldT_opt": "exited_today"}, out
+                clk[0] = _vs_at(date(2026, 12, 17), 15, 24, 30)
+                plans[date(2026, 12, 17)] = {"last_daily": 20261216, "options": plans[d3]["options"]}
+                out = asyncio.run(a.trade_options(clk[0]))
+                assert len(out["entered"]) == 1 and len(a.positions()) == 2
+                gone.update(px)
+                clk[0] = _vs_at(exp, 15, 24, 30)
+                out = asyncio.run(a.trade_options(clk[0]))
+                assert len(out["exited"]) == 1 and out["exited"][0].endswith(":expiry") and not a.positions()
+                st = [o for o in _te_kite_client._paper_orders if o.get("tag") == _BP.TAG][-2:]
+                assert all(float(o.get("price") or o.get("average_price") or 0) == 0 for o in st), st
+        finally:
+            _ALL["bld_promoted"] = prev_agent
+            for k, v in prev.items():
+                setattr(settings, k, v)
+            _bs_va._agent_enabled["bld_promoted"] = prev_en
+
+
 def t_vs_entry_window_and_blocks():
     with _vs_env(_vs_at(date(2026, 11, 12), 10, 20)) as (a, clk, p):
         out = asyncio.run(a.decide_and_enter())
@@ -5331,6 +5493,8 @@ run("strangle LIVE PATH: 4 NRML legs at size, wings first → 15:15 → restarts
 run("strangle: settles from 15:31 on the expiry day; no candles → pending (alert after 2 trading days)", t_vs_settle_on_expiry_day_and_pending)
 run("strangle: never a partial structure (missing leg quote; short rejected after wings → unwound)", t_vs_no_partial_structure)
 run("strangle: expiry_mismatch, no_contract, lot_mismatch (Kite lot), risk_cap, VIX fallback", t_vs_contract_checks)
+run("strangle: VIX brake (entries only, default off, +25 % over 5 VIX sessions)", t_vs_vix_brake)
+run("builder promoted: option rules trade from the forward plan (15:24, NRML legs, exits never gated)", t_bp_options_live_path)
 run("strangle: entry window / late catch-up entry / blocks / one structure at a time", t_vs_entry_window_and_blocks)
 run("strangle: LIVE refused (no orders, no settlement fills); kill switch still settles", t_vs_live_mode_refused_and_kill_switch_still_settles)
 run("strangle: drawdown kill (scales with lots); scheduler jobs never send Telegram", t_vs_drawdown_kill_and_no_telegram)

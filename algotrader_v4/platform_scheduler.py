@@ -86,6 +86,9 @@ class PlatformScheduler:
                             day_of_week=VALIDATED_DOW, id="validated_bld_exit", misfire_grace_time=50)
         self._sched.add_job(self._validated_bld_exit, "cron", hour=15, minute="16,20,25", second=20,
                             day_of_week=VALIDATED_DOW, id="validated_bld_exit_eod", misfire_grace_time=120)
+        # the builder's promoted OPTION rules: exits + entries at 15:24 (forward plan), a retry for unquoted legs 15:27
+        self._sched.add_job(self._validated_bld_options, "cron", hour=15, minute="24,27", second=30,
+                            day_of_week=VALIDATED_DOW, id="validated_bld_options", misfire_grace_time=60)
         # STRADDLE920-sl50-expiry candidate: 09:20 entry on a NIFTY expiry day, leg stops every minute, 15:15 exit
         self._sched.add_job(self._validated_stx_entry, "cron", hour=9, minute=20, second=0, day_of_week=VALIDATED_DOW,
                             id="validated_stx_entry", misfire_grace_time=50)
@@ -386,6 +389,10 @@ class PlatformScheduler:
         a = self._validated_agents().get("bld_promoted")
         if a is not None and a.positions():
             await self._validated_call("bld_promoted", "exit_due")
+
+    async def _validated_bld_options(self) -> None:
+        if _trading_today():
+            await self._validated_call("bld_promoted", "trade_options")
 
     async def _validated_stx_entry(self) -> None:
         if _trading_today():

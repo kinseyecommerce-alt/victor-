@@ -97,6 +97,12 @@ class Settings(BaseSettings):
     validated_vrp_max_margin: float = 250_000.0
     validated_vrp_max_loss: float = 75_000.0
     validated_vrp_dd_kill: float = 195_000.0
+    # VIX brake (11 Dec 2026, the owner's request; entries only, never an exit): every strangle / condor agent
+    # (vrp_winged, vrp_naked, opt_ic2510, opt_wcfri) skips a NEW structure when India VIX rose more than
+    # VALIDATED_VIX_BRAKE_CHG5 over the 5 VIX sessions before the entry day (stratlab vix-brake study variant B3:
+    # max drawdown -19 %, net +46 % on the winged lab cycles, short of the pre-registered 20 % bar). Default off.
+    validated_vix_brake_enabled: bool = False
+    validated_vix_brake_chg5: float = 0.25
     # VRP-STRANGLE-016-NAKED (agents/validated_strangle.NakedStrangleAgent): off by default, 1 lot (the tested size)
     validated_strangle_naked_enabled: bool = False
     validated_vrp_naked_lots: int = 1
