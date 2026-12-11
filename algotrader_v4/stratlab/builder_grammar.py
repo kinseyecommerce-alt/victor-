@@ -87,10 +87,12 @@ GRAMMAR_V20 = "bg20"
 GRAMMAR_V21 = "bg21"
 GRAMMAR_V22 = "bg22"
 GRAMMAR_V23 = "bg23"
+GRAMMAR_V24 = "bg24"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
             GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14, GRAMMAR_V15,
-            GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18, GRAMMAR_V19, GRAMMAR_V20, GRAMMAR_V21, GRAMMAR_V22, GRAMMAR_V23)
-GRAMMAR_VERSION = GRAMMAR_V23             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18, GRAMMAR_V19, GRAMMAR_V20, GRAMMAR_V21, GRAMMAR_V22, GRAMMAR_V23,
+            GRAMMAR_V24)
+GRAMMAR_VERSION = GRAMMAR_V24             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -836,6 +838,12 @@ def _exits(agent: str) -> list:
 
 FUT_MINUTE_EXITS = [("overnight",), ("hold_m", 5), ("time", "o1515"), ("bracket", 0.005, 3.0), ("signal", "vwap")]
 OPTION_STRUCTURES = {"directional": ("long_atm", "debit_spread"), "neutral": ("short_strangle", "iron_condor")}
+# bg24 (builder/v24, 11 Dec 2026): OUT-OF-THE-MONEY option buying - every long_atm sentence of bg23 gets a twin that
+#   buys the strike nearest spot x (1 +- OTM_PCT) instead (call if bullish, put if bearish), same block, expiry, exit
+#   and size (Rs 1 lakh of premium); the highest-convexity directional structure our end-of-day chains can test.
+#   Kept out of OPTION_STRUCTURES so bg1-bg23 never change.
+OPTION_STRUCTURES_BG24 = ("long_otm",)
+OTM_PCT = 0.02
 OPTION_EXPIRY = ("weekly", "monthly")
 
 
@@ -859,6 +867,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.agent == "options" and self.structure.split(":")[0] in OPTION_STRUCTURES_BG24:
+            return GRAMMAR_V24                # an OTM option-buying sentence exists only in bg24: always new
         if self.block in BG23_BLOCKS:
             return GRAMMAR_V23                # a bg23 block exists only in bg23: always a new candidate
         if self.block in BG22_BLOCKS:
@@ -922,6 +932,8 @@ class Candidate:
     def v1_key(self) -> str | None:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
+        if self.structure.split(":")[0] in OPTION_STRUCTURES_BG24:
+            return None                      # bg24 OTM option buying is new: no twin in bg1 / bg2
         if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS | BG17_BLOCKS | BG18_BLOCKS | BG19_BLOCKS | BG20_BLOCKS | BG21_BLOCKS | BG22_BLOCKS | BG23_BLOCKS or (
                 self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
             return None                      # a re-sized bg3 / a bg4 trailing sentence is new: no twin in bg1 / bg2
@@ -1100,6 +1112,8 @@ def grammar(agent: str, version: str | None = None) -> list:
         return _grammar_bg22(agent)
     if version == GRAMMAR_V23:
         return _grammar_bg23(agent)
+    if version == GRAMMAR_V24:
+        return _grammar_bg24(agent)
     if version not in (GRAMMAR_V2, GRAMMAR_V3):
         raise KeyError(version)
     out = []
@@ -1215,6 +1229,17 @@ def _grammar_bg9(agent: str) -> list:
     for row in rows:
         for u in universes_for(agent, row[2], row[0]):
             extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+def _grammar_bg24(agent: str) -> list:
+    """bg23 byte for byte, then OUT-OF-THE-MONEY option buying for the options agent: one long_otm twin of every bg23
+    long_atm sentence (same instrument, block, parameters, expiry, exit, universe and size). Other agents: nothing."""
+    base = grammar(agent, GRAMMAR_V23)
+    if agent != "options":
+        return base
+    extra = [row[:6] + ("long_otm:" + row[6].split(":", 1)[1],) + row[7:]
+             for row in base if row[6].startswith("long_atm:")]
     return base + extra
 
 
@@ -2006,6 +2031,7 @@ def describe(c: Candidate) -> str:
     if c.agent == "options":
         st, exp = c.structure.split(":")
         what = {"long_atm": "buy the at-the-money call (put if the signal is bearish)",
+                "long_otm": f"buy the call {OTM_PCT * 100:.0f} % out of the money (the put if the signal is bearish)",
                 "debit_spread": "buy a 2 %-wide debit spread in the signal's direction (bull call / bear put)",
                 "short_strangle": "sell a 4 %-out-of-the-money strangle",
                 "iron_condor": "sell a 4 % strangle with 3 % wings (iron condor)"}[st]

@@ -74,6 +74,84 @@ def watch_qualifies(row: dict) -> bool:
         return False
     gates = prf.get("gates") or {}
     return bool(gates) and all(bool(v) for k, v in gates.items() if k != "dsr")
+
+
+# RETURN-ON-CAPITAL LEADERBOARD (GET /api/v2/builder `leaderboard`, 11 Dec 2026; display only - it never changes a
+# rule, a gate, N, a promotion or a trade). The capital ONE position of a strategy ties up, by what it trades:
+#   MIS stock (intraday, scalping)        the trade's notional x MIS_MARGIN_PCT
+#   CNC delivery long (swing long)        the full notional
+#   stock futures (swing short, futures)  the notional x FUT_MARGIN_PCT
+#   NIFTY / BANKNIFTY futures (1 lot)     INDEX_FUT_MARGIN_RS (an estimate: about 12 % of one lot's notional)
+#   options                               OPTION_SIZES (premium / max loss / naked margin); 1 lot (bg1 / bg2) an estimate
+# Return per day = the reference (VALIDATION + FINAL) mean daily net / that capital: what one slot of capital earned.
+# Overlapping positions need one slot each, so a strategy that holds several at once earns less per rupee than shown.
+MIS_MARGIN_PCT = 0.20
+FUT_MARGIN_PCT = 0.20
+INDEX_FUT_MARGIN_RS = 250000.0
+LEGACY_OPTION_CAPITAL_RS = 25000.0
+
+
+def capital_per_position(cand: dict) -> tuple:
+    """(Rs of capital one position ties up, basis text) for a candidate JSON."""
+    from stratlab import builder_engine as BE
+    from stratlab import builder_grammar as G
+    from stratlab import builder_options as BO
+    c = G.Candidate.from_json(cand)
+    if c.agent == "options":
+        st = (c.structure or "").split(":")[0]
+        cfg = BO.OPTION_SIZES.get(c.size)
+        if not cfg:
+            return LEGACY_OPTION_CAPITAL_RS, "1 lot (estimate)"
+        if st == "iron_condor":
+            return float(cfg["max_loss_rs"]), "max loss"
+        if st == "short_strangle":
+            return float(cfg["naked_margin_rs"]), "naked margin"
+        return float(cfg["premium_rs"]), "premium"
+    if c.single:
+        return INDEX_FUT_MARGIN_RS, "index futures margin, 1 lot (estimate)"
+    # a swing sentence is a CNC long exactly when its size regime stayed legacy (size_regime: long-only story);
+    # a two-sided swing sentence's longs are CNC Rs 1 lakh and its shorts futures margin on Rs 5 lakh = Rs 1 lakh too
+    kind = BE.cost_kind(c, 1 if c.size == G.SIZE_LEGACY else -1)
+    n = BE.trade_notional(c, kind)
+    if kind == "equity_mis":
+        return n * MIS_MARGIN_PCT, f"MIS margin {MIS_MARGIN_PCT:.0%} of Rs {n:,.0f}"
+    if kind == "equity_cnc":
+        return n, "CNC delivery"
+    return n * FUT_MARGIN_PCT, f"futures margin {FUT_MARGIN_PCT:.0%} of Rs {n:,.0f}"
+
+
+def leaderboard_row(rec: dict, tier: str, forward: Optional[dict] = None) -> dict:
+    cap, basis = capital_per_position(rec["cand"])
+    ref = rec.get("reference") or {}
+    daily = [float(x) for x in (ref.get("daily") or [])]
+    sessions = int(ref.get("sessions") or len(daily) or 0)
+    net = float(ref.get("net", sum(daily)) or 0.0)
+    mean = net / sessions if sessions else None
+    row = {"id": rec["id"], "tier": tier, "trades_live": tier == "promoted", "agent": rec["cand"].get("agent"),
+           "mtype": rec["cand"].get("mtype"), "text": rec.get("text"), "dsr": rec.get("dsr"),
+           "capital_rs": round(cap, 2), "capital_basis": basis, "ref_sessions": sessions,
+           "ref_exit_days_only": "sessions" not in ref, "ref_net": round(net, 2),
+           "ref_daily_pct": round(100.0 * mean / cap, 4) if mean is not None and cap > 0 else None,
+           "ref_max_dd_pct": round(100.0 * float(ref.get("max_dd") or 0.0) / cap, 2) if cap > 0 else None}
+    if forward:
+        fd = int(forward.get("days") or 0)
+        fn = float(forward.get("net") or 0.0)
+        row["forward"] = {"days": fd, "trades": forward.get("trades"), "net": round(fn, 2),
+                          "status": forward.get("status"),
+                          "daily_pct": round(100.0 * fn / fd / cap, 4) if fd and cap > 0 else None}
+    return row
+
+
+def leaderboard(promoted: list, watchlist: list, fw: dict, wfw: dict) -> dict:
+    rows = [leaderboard_row(p, "promoted", fw.get(p["id"])) for p in promoted] + \
+        [leaderboard_row(w, "watchlist", wfw.get(w["id"])) for w in watchlist]
+    rows.sort(key=lambda r: (r["ref_daily_pct"] is None, -(r["ref_daily_pct"] or 0.0), r["id"]))
+    for i, r in enumerate(rows, 1):
+        r["rank"] = i
+    return {"sort": "ref_daily_pct", "rows": rows,
+            "note": "return per day on the capital ONE position ties up (reference = VALIDATION + FINAL, after costs); "
+                    "overlapping positions need one slot each; display only - DSR >= 0.95 stays the only promotion "
+                    "and the watchlist never trades"}
 # The sandbox's batches 0002-0006 (evaluated 2026-11-16 under builder/v1 on the lab's data), imported after seed 0001:
 # N continues from 4,979, their 2,000 keys are never re-drawn, the server's own first batch is 0007, and the proven
 # strategy of batch 0003 is imported as a "promoted" record (registered with the builder/v1 forward family by
@@ -148,6 +226,8 @@ RULE_FILE_V22 = HERE / "builder_rule_v22.json"
 RULE_SHA256_V22 = "0df24a07533cd53f7adcaf561f1f774a9c467b7166477a2a5fbc52ed764d9443"
 RULE_FILE_V23 = HERE / "builder_rule_v23.json"
 RULE_SHA256_V23 = "ed86baae0828d5824fb9e68b17201cf33cd187845c4bb1d3c0c04fd3046220d5"
+RULE_FILE_V24 = HERE / "builder_rule_v24.json"
+RULE_SHA256_V24 = "c17d0e87f371cd1e60dfbe01ad68ff887bb7c9ad900a69795486ca456455f06d"
 # the pinned versions in order: a registry may only move forward along this chain (record "rule_upgrade")
 RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RULE_SHA256_V2),
          ("builder/v3", RULE_FILE_V3, RULE_SHA256_V3), ("builder/v4", RULE_FILE_V4, RULE_SHA256_V4),
@@ -167,7 +247,8 @@ RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RU
          ("builder/v20", RULE_FILE_V20, RULE_SHA256_V20),
          ("builder/v21", RULE_FILE_V21, RULE_SHA256_V21),
          ("builder/v22", RULE_FILE_V22, RULE_SHA256_V22),
-         ("builder/v23", RULE_FILE_V23, RULE_SHA256_V23))
+         ("builder/v23", RULE_FILE_V23, RULE_SHA256_V23),
+         ("builder/v24", RULE_FILE_V24, RULE_SHA256_V24))
 CURRENT_RULE_FILE, CURRENT_RULE_SHA256 = RULES[-1][1], RULES[-1][2]
 DEFAULT_MAX_MB = 400.0
 MAX_ATTEMPTS = 3            # failed evaluation runs of one batch before it is recorded `failed` (bookkeeping, not a gate)
@@ -1499,6 +1580,7 @@ def api_status(root=None) -> dict:
            "lab_retest_trials": int((rule.get("dsr") or {}).get("lab_retest_trials", 0) or 0),
            "evaluated": 0, "final_looks": 0,
            "promoted": 0, "last_run": _jload(_status_path(root), {}), "chain_ok": True,
+           "leaderboard": {"sort": "ref_daily_pct", "rows": []},
            "watchlist": {"dsr_min": WATCH_DSR_MIN, "trades": False, "count": 0, "unregistered": 0, "strategies": [],
                          "note": "paper forward test only, never traded; DSR >= 0.95 stays the only promotion"},
            "rules": [{"version": v, "sha256": s, "file": Path(f).name} for v, f, s in RULES],
@@ -1625,6 +1707,10 @@ def api_status(root=None) -> dict:
                         "mtype": w["cand"].get("mtype"), "text": w["text"], "dsr": w.get("dsr"),
                         "universe": w.get("universe"), "ts": w.get("ts"),
                         "forward": wfw.get(w["id"])} for w in st["watchlist"]]}
+    try:
+        out["leaderboard"] = leaderboard(st["promoted"], st["watchlist"], fw, wfw)
+    except Exception as exc:  # noqa: BLE001 - a display section never breaks the status
+        out["leaderboard"] = {"rows": [], "error": f"{type(exc).__name__}: {exc}"[:200]}
     return out
 
 
