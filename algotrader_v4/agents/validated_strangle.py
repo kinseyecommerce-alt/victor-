@@ -191,6 +191,32 @@ def vix_prev_close_hist(today: date) -> Optional[float]:
     return best[1] if best else None
 
 
+VIX_BRAKE_WINDOW = 5                       # VIX sessions (the study's CHG_WINDOW)
+
+
+def vix_chg5(closes: list[float]) -> Optional[float]:
+    """India VIX change over the last VIX_BRAKE_WINDOW sessions: closes[-1] / closes[-1 - 5] - 1 (closes strictly
+    before the entry day, oldest first). None when the history is too short (the brake then does nothing)."""
+    c = [float(x) for x in closes if x and float(x) > 0]
+    if len(c) <= VIX_BRAKE_WINDOW:
+        return None
+    return c[-1] / c[-1 - VIX_BRAKE_WINDOW] - 1.0
+
+
+def vix_closes_before(today: date) -> list[float]:
+    """India VIX day closes strictly before `today`, oldest first (about 4 weeks: >= 6 sessions)."""
+    from kite_client import kite_client
+    rows = kite_client.historical_data(_token(VIX_QUOTE, INDIA_VIX_TOKEN),
+                                       datetime.combine(today - timedelta(days=30), dtime(0, 0)),
+                                       datetime.combine(today, dtime(0, 0)), "day") or []
+    out = []
+    for r in rows:
+        ts = r["date"] if not isinstance(r["date"], str) else datetime.fromisoformat(r["date"])
+        if ts.date() < today and float(r.get("close") or 0) > 0:
+            out.append((ts, float(r["close"])))
+    return [c for _, c in sorted(out)]
+
+
 # ── the agent ────────────────────────────────────────────────────────────────
 class WingedStrangleAgent(ValidatedAgent):
     name = "vrp_winged"
@@ -316,6 +342,16 @@ class WingedStrangleAgent(ValidatedAgent):
             return skip("no_data:spot")
         if vix <= 0:
             return skip("no_data:vix")
+        if getattr(settings, "validated_vix_brake_enabled", False):        # entry-only overlay, default off
+            try:
+                chg = vix_chg5(await asyncio.to_thread(vix_closes_before, today))
+            except Exception as exc:
+                self._error("vix brake history", exc)
+                chg = None                                                  # no history: take the trade (the lab)
+            th = float(getattr(settings, "validated_vix_brake_chg5", 0.25))
+            if chg is not None and chg > th:
+                self._log("entry", "*", "info", f"vix_brake: VIX +{chg:.1%} over 5 sessions > {th:.0%}")
+                return skip("vix_brake")
         lots = self.alloc_lots(self._lots())
         if lots <= 0:
             return skip("allocator_zero")

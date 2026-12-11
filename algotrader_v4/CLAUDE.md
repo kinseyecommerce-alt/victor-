@@ -135,6 +135,10 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
 
 #### Validated agents (lab protocol): VRP-STRANGLE-016-WINGED (`agents/validated_strangle.py`, key `vrp_winged`)
 
+- VIX brake (11 Dec 2026, `VALIDATED_VIX_BRAKE_ENABLED` default false, `VALIDATED_VIX_BRAKE_CHG5` 0.25; every
+  strangle-family agent: winged, naked, ic2510, wcfri): a NEW structure is skipped (`vix_brake`) when India VIX rose
+  more than 25 % over the 5 VIX sessions before the entry day (Kite day closes strictly before today, `vix_chg5`);
+  missing history = the lab decision; exits never consulted (study variant B3, VIX study 11 Dec 2026).
 - Only the WINGED (defined-risk) variant trades; NAKED was also confirmed but is not traded, VRP-WINGED-HIGHVIX failed
   the screen. The decision is the lab engine itself: `stratlab.options_vrp.BY_ID[...].strategy()` (an
   `options_replay.ShortStrangle`), `next_expiry`, `MarketView`, `bs`, `_max_risk`, `lot_size_on`; `LAB_FINGERPRINT`
@@ -205,7 +209,20 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   on the day; `VALIDATED_BUILDER_PROMOTED_MAX_GROSS` (Rs 50 lakh) over all strategies; `VALIDATED_BUILDER_PROMOTED_PAUSED`
   (comma-separated promoted ids, default empty): an operator-paused strategy opens no new position (its open positions
   still exit by its rule; the status lists it `paused: true`); `VALIDATED_BUILDER_PROMOTED_NOTIONAL_SCALE` sizes trades. Open positions are listed in
-  `overnight_holdings()` so the 15:15 square-off leaves them to their own exit. `VALIDATED_BUILDER_PROMOTED_ENABLED`
+  `overnight_holdings()` so the 15:15 square-off leaves them to their own exit. OPTION rules (11 Dec 2026; `is_option`:
+  options-agent rules on NIFTY / BANKNIFTY, every structure incl. long_otm / credit_spread / short_otm): the 07:05
+  builder forward run writes `options[rule]` = `stratlab.builder_options.live_step` (the engine's own decision for the
+  day on data cut before it: entry legs + expiry, or the held structure's exit_today expiry / hold / manage;
+  parity-tested against the engine one session later in test_builder); job `validated_bld_options` 15:24:30 (+ 15:27
+  retry) = `trade_options`: exits first (the engine's exit; the expiry day / a missed expiry always closes, a missing
+  or stale plan never closes early; a structure the engine does not hold closes as deviation `not_in_engine`; never
+  gated), then entries (entry gates, operator pause; one structure per rule; no entry on a rule's exit day):
+  `options_resolver.resolve_exact` per leg, two-sided quotes, lots = `builder_options.option_lots` on the quote fills
+  and Kite's lot x the agent scale, SEBI per leg, buys first then sells (NRML, NFO, unwound on failure), one group
+  `BLD-<rule>-<day>`. Fills at the
+  15:24 touch vs the engine's EOD close (a known gap); a short leg that cannot be bought back keeps its wings on (never a
+  naked short); expiry legs settle after 15:31 at intrinsic against the expiry fixing (mean 15:00-15:29 index closes,
+  `settle_due`, in `OPTION_AGENTS`), never at a quote. `VALIDATED_BUILDER_PROMOTED_ENABLED`
   default false. Parity: `parity_builder_promoted.py` (own process; `t_bp_lab_parity`): 20,320 engine entries of the
   eight server promotions of 23-25 Nov matched (prices / ids replayed from the seeds). Not executable as tested
   (auction print), PAPER only, a candidate.

@@ -506,3 +506,120 @@ def run_option_job(E, job) -> dict:
             tr5, _d5, _s5 = N._simulate_one(spec, cand.instrument, calendar, job.lo, job.hi, N.SENS_MULT)
     key = lambda t: (t[2], t[1])
     return {"trades": sorted(tr, key=key), "trades5": sorted(tr5, key=key), "lots": lots}
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# live support (agents/builder_promoted.py, 11 Dec 2026): the engine's own decision for the NEXT session
+# ══════════════════════════════════════════════════════════════════════════
+def _signal_side_on(E, cand, idx: int) -> int | None:
+    """The side of the candidate's signal on daily session index `idx` (its entry is the next session's close),
+    exactly as run_option_job builds its entry map (first signal of the session wins; side 0 = +1)."""
+    sig = E.signals(cand)
+    cal = E.dcal
+    last = int(idx)
+    minute_grid = cand.grid in ("idx_minute", "minute")
+    for s, t, side in zip(sig["s"].tolist(), sig["t"].tolist(), sig["side"].tolist()):
+        if minute_grid:
+            d = int(E.mcal[t])
+            t = int(np.searchsorted(cal, d))
+            if t >= len(cal) or int(cal[t]) != d:
+                continue
+        if t == last:
+            return int(side) if side else 1
+    return None
+
+
+def live_step(E, cand, key: str, lo: int, day: int) -> dict:
+    """The options engine's own decision for session `day` (the session AFTER the data's last one; the data is cut
+    before `day`, as decide() / manage() see it): replays the strategy from `lo` (its forward registration) through the
+    last session, then, as nsedata._simulate_one would on `day`:
+      held        the position the engine still holds (entry day, expiry, legs with strikes / sides / entry fills,
+                  lots) or None
+      exit_today  "expiry" / "hold" / "manage" when the engine closes it at `day`'s close, else None
+      entry       when flat and the candidate signalled on the last session: {"side", "expiry", "legs"
+                  [[typ, strike, side]], "exit"} from decide() on `day` (strikes from the last session's real chain)
+    One action per session (an exit today means no entry today), as the simulator."""
+    ensure_loaded(E)
+    cal = E.dcal
+    t_day = int(cal[-1])
+    out = {"day": int(day), "last_daily": t_day, "held": None, "exit_today": None, "entry": None}
+    if int(day) <= t_day:
+        raise ValueError(f"live_step: day {day} is not after the data's last session {t_day}")
+    captured = []
+    orig_close = N._close_position
+
+    def _capture(spec, pos, d, reason, mult, settle):
+        if reason == "period_end" and int(d) == t_day:
+            captured.append(pos)
+        return orig_close(spec, pos, d, reason, mult, settle)
+    N._close_position = _capture
+    try:
+        from .builder_engine import Job
+        res = run_option_job(E, Job(key, cand, None, int(lo), t_day, False))
+    finally:
+        N._close_position = orig_close
+    structure = cand.structure.split(":")[0]
+    sym = cand.instrument
+    # the simulator never ENTERS on the last session of its data (it would close at once): the entry the live agent
+    # made at that session's close (the previous live_step's "entry") is replayed here from the same decide() and
+    # the session's real EOD fills, so its exits follow exactly as in a run whose data goes one session further
+    if not captured and t_day >= int(lo) and len(cal) >= 2 and int(cal[-1]) in set(int(x) for x in N.fo_sessions()) \
+            and not any(int(tr[6]) == t_day for tr in res["trades"] if tr[-1] != "period_end"):
+        side_t = _signal_side_on(E, cand, len(cal) - 2)
+        if side_t is not None:
+            spec_t = option_spec(E, cand, key, {t_day: side_t})
+            ctx_t = N.Ctx(sym, t_day, N.Asof(sym, t_day, t_day), 0)
+            with N.cutoff(t_day):
+                plan_t = spec_t.decide(ctx_t, spec_t.p)
+            if plan_t is not None and min(N._leg_expiry(plan_t, l) for l in plan_t.legs) > t_day:
+                fills = []
+                for leg in plan_t.legs:
+                    r = N.option_eod(sym, N._leg_expiry(plan_t, leg), leg.strike, leg.typ, t_day)
+                    if r is None or not r["contracts"] > 0 or not r["close"] > 0:
+                        fills = None
+                        break
+                    fills.append(N._fill(r["close"], leg.side, 1.0)[0])
+                if fills:
+                    cfg = (getattr(E, "option_sizes", None) or OPTION_SIZES).get(cand.size) if cand.size else None
+                    close = E.idx[sym]["c"]
+                    spot_t = float(close[-1]) if np.isfinite(close[-1]) else None
+                    with _sized_positions(cfg, structure, lambda _d: spot_t):
+                        pos_t = N.Position(sym, t_day, plan_t, N.lot_size(sym, t_day), fills)
+                    pos_t.marks.append((t_day, N._mark(pos_t, t_day)))
+                    captured.append(pos_t)
+    side_next = _signal_side_on(E, cand, len(cal) - 1)
+    spec = option_spec(E, cand, key, {int(day): side_next} if side_next is not None else {})
+    ctx = N.Ctx(sym, int(day), N.Asof(sym, int(day), int(day)), 0)
+    if captured:
+        pos = captured[-1]
+        if int(pos.entry_date) < t_day:              # the simulator marks every session it holds through
+            pos.marks.append((t_day, N._mark(pos, t_day)))
+        held_next = pos.held + 1
+        first_exp = min(N._leg_expiry(pos, l) for l in pos.plan.legs)
+        reason = None
+        if first_exp <= int(day):
+            reason = "expiry"
+        elif isinstance(pos.plan.exit, int) and held_next >= pos.plan.exit:
+            reason = "hold"
+        elif spec.manage is not None:
+            with N.cutoff(int(day)):
+                if spec.manage(ctx, pos, spec.p):
+                    reason = "manage"
+        out["held"] = {"entry_date": int(pos.entry_date), "expiry": int(pos.plan.expiry), "structure": structure,
+                       "legs": [[l.typ, float(l.strike), int(l.side)] for l in pos.plan.legs],
+                       "fills": [round(float(f), 4) for f in pos.fills], "lots": int(pos.plan.legs[0].lots),
+                       "held": int(held_next)}
+        out["exit_today"] = reason
+        return out
+    if side_next is None or int(day) < int(lo):
+        return out
+    with N.cutoff(int(day)):
+        plan = spec.decide(ctx, spec.p)
+    if plan is None:
+        return out
+    if min(N._leg_expiry(plan, l) for l in plan.legs) <= int(day):
+        return out
+    out["entry"] = {"side": int(side_next), "expiry": int(plan.expiry), "structure": structure,
+                    "legs": [[l.typ, float(l.strike), int(l.side)] for l in plan.legs],
+                    "exit": plan.exit if isinstance(plan.exit, int) else str(plan.exit)}
+    return out

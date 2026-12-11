@@ -41,7 +41,8 @@ import numpy as np
 from loguru import logger
 
 import validated_data as VD
-from agents.validated_base import ValidatedAgent, PlannedTrade, ValidatedPosition, fingerprint, paper_fill_at, serialized
+from agents.validated_base import (ValidatedAgent, PlannedTrade, ValidatedPosition, fingerprint, paper_fill_at,
+                                   paper_marketable, serialized)
 from config import settings
 from ist_clock import SPECIAL_SESSIONS, is_trading_day
 from stratlab import builder_engine as BE
@@ -70,8 +71,63 @@ def is_swing(c: G.Candidate) -> bool:
     return c.agent in ("swing", "futures") and G.BLOCK[c.block].grid == "daily" and c.instrument == "STOCKS"
 
 
+OPTION_UNDERLYINGS = {"NIFTY": "NIFTY 50", "BANKNIFTY": "NIFTY BANK"}     # option underlying -> spot quote
+OPTION_T = dtime(15, 24)
+SPOT_TOKENS = {"NIFTY 50": 256265, "NIFTY BANK": 260105}                  # fallbacks for the instrument master
+FIX_FROM, FIX_TO, FIX_N = dtime(15, 0), dtime(15, 29), 30
+SETTLE_AFTER = dtime(15, 31)
+
+
+def expiry_fixing_closes(underlying: str, expiry: date) -> list[float]:
+    """The underlying index's 1-minute closes stamped 15:00..15:29 on the expiry date (Kite historical candles):
+    their mean is the expiry fixing (NSE settles index options at the index's closing price, the weighted average
+    of its last 30 minutes), as the strangle agents settle. [] when unavailable."""
+    from kite_client import kite_client
+    spot = OPTION_UNDERLYINGS[underlying]
+    try:
+        tok = int(kite_client.get_instrument_tokens([spot], "NSE").get(spot) or SPOT_TOKENS[spot])
+    except Exception:
+        tok = SPOT_TOKENS[spot]
+    rows = kite_client.historical_data(tok, datetime.combine(expiry, dtime(9, 15)),
+                                       datetime.combine(expiry, dtime(15, 30)), "minute") or []
+    out = []
+    for r in rows:
+        ts = r["date"] if not isinstance(r["date"], str) else datetime.fromisoformat(r["date"])
+        if ts.date() == expiry and FIX_FROM <= ts.time().replace(tzinfo=None) <= FIX_TO and float(r.get("close") or 0) > 0:
+            out.append((ts, float(r["close"])))
+    return [c for _t, c in sorted(out)]
+
+
+def is_option(c: G.Candidate) -> bool:
+    """An options-agent rule on NIFTY / BANKNIFTY options (the builder's end-of-day options simulator)."""
+    return c.agent == "options" and c.instrument in OPTION_UNDERLYINGS
+
+
+def option_exit_reason(step: Optional[dict], entry_date: str, expiry: str, today: date) -> Optional[str]:
+    """Why an open option structure of a rule closes today (None = keep it). step = the forward plan's options entry
+    of the rule (None when the plan is missing). The engine's own exit first (expiry / hold / manage); the local
+    fallbacks never wait for a plan: the expiry day (or a missed one) always closes; a structure the engine does not
+    hold (the plan is flat and was not entered today) closes as a deviation."""
+    if date.fromisoformat(expiry) <= today:
+        return "expiry"
+    if step is None or "error" in step:
+        return None
+    if step.get("exit_today"):
+        return str(step["exit_today"])
+    held = step.get("held")
+    if held is None and entry_date != today.isoformat():
+        return "not_in_engine"
+    if held is not None and str(held.get("entry_date")) != date.fromisoformat(entry_date).strftime("%Y%m%d"):
+        return "not_in_engine"
+    return None
+
+
 def supported(c: G.Candidate) -> tuple[bool, str]:
     """Can this promoted candidate be traded live by this agent? (ok, reason)."""
+    if is_option(c):
+        # the builder forward run (07:05) writes the engine's own decision for the day (stratlab.builder_options.
+        # live_step: entry legs on the last session's chain, or the exit of the structure it holds); traded at 15:24
+        return True, ""
     if is_swing(c):
         # entries: the builder forward run's pending_daily (the engine's own filters, F&O names only for shorts);
         # exits: the engine's own trade (any exit kind). PAPER books a short at the stock's price with futures costs
@@ -411,7 +467,8 @@ class BuilderPromotedAgent(ValidatedAgent):
         self.last_rules = [{k: r.get(k) for k in ("id", "ok", "why", "universe", "paused")} for r in rules]
         live = [r for r in rules if r.get("ok") and not r["paused"]]
         swing = [r for r in live if is_swing(G.Candidate.from_json(r["cand"]))]
-        live = [r for r in live if r not in swing]
+        opts = [r for r in live if is_option(G.Candidate.from_json(r["cand"]))]
+        live = [r for r in live if r not in swing and r not in opts]     # option rules trade at 15:24 (trade_options)
         if swing:
             out["swing"] = await self._swing(today, swing)
         if not live:
@@ -493,7 +550,7 @@ class BuilderPromotedAgent(ValidatedAgent):
         mins = now.hour * 60 + now.minute
         done = []
         for pos in list(self._positions.values()):
-            if not self._still_open(pos) or pos.meta.get("kind") == "swing":
+            if not self._still_open(pos) or pos.meta.get("kind") in ("swing", "option"):
                 continue
             day = date.fromisoformat(pos.meta.get("day") or now.date().isoformat())
             if day == now.date() and mins <= int(pos.meta.get("deadline_min", BE.SQUARE_MIN)):
@@ -631,10 +688,238 @@ class BuilderPromotedAgent(ValidatedAgent):
                     len(res["exited"]), len(res["skipped"]))
         return res
 
+    # ── option rules (NIFTY / BANKNIFTY, NRML): 15:24, the engine's decision for today from the forward plan ──
+    def _option_groups(self) -> dict:
+        out: dict = {}
+        for p in self._positions.values():
+            if (p.meta or {}).get("kind") == "option" and self._still_open(p):
+                out.setdefault(p.group, []).append(p)
+        return out
+
+    @serialized
+    async def trade_options(self, now: Optional[datetime] = None) -> dict:
+        """Exits of the open option structures (always: the engine's exit, the expiry day, or a structure the engine
+        does not hold), then the entries of the promoted option rules (the entry gates apply). Fills at the leg quotes
+        (marketable: BUY at the ask, SELL at the bid); the engine fills at the session's EOD close. One structure per
+        rule at a time; one action per rule per session (an exit today means no entry today), as the simulator."""
+        now = now or self._now()
+        today = now.date()
+        out = {"day": today.isoformat(), "exited": [], "entered": [], "skipped": {}}
+        if not is_trading_day(today) or today in SPECIAL_SESSIONS:
+            return out
+        plan = await asyncio.to_thread(forward_plan, today)
+        want = int(_prev_td(today).strftime("%Y%m%d"))
+        steps = (plan or {}).get("options") or {}
+        fresh = plan is not None and plan.get("last_daily") == want
+        if not fresh:
+            out["plan"] = "missing" if plan is None else f"ends {plan.get('last_daily')}, not {want}"
+            steps = {}
+        # 1) exits
+        closed_rules = set()
+        for gid, legs in self._option_groups().items():
+            m = legs[0].meta
+            reason = option_exit_reason(steps.get(m.get("rule")) if fresh else None, m.get("entry_date", ""),
+                                        m.get("expiry", today.isoformat()), today)
+            if reason is None:
+                continue
+            if reason == "expiry":
+                # settled at intrinsic against the expiry fixing after the close (settle_due), as the engine
+                # settles an expiry exit at the final settlement price - never at an intraday quote
+                closed_rules.add(m.get("rule"))
+                continue
+            ok = await self._close_option_group(gid, legs, reason, today)
+            if ok:
+                out["exited"].append(f"{m.get('rule')}:{gid}:{reason}")
+                closed_rules.add(m.get("rule"))
+        if self.done_today("options_entry"):
+            return out
+        if not fresh:
+            self._skip("*", "options_plan_unavailable", stage="options")
+            self._log("options", "*", "info", f"forward plan {out['plan']}: no option entries today")
+            self.mark_done("options_entry")
+            return out
+        block = self.entry_block_reason()
+        if block:
+            out["reason"] = block
+            self.mark_done("options_entry")
+            return out
+        rules = await asyncio.to_thread(promoted_rules)
+        paused = paused_ids()
+        held_rules = {legs[0].meta.get("rule") for legs in self._option_groups().values()}
+        for r in rules:
+            if not r.get("ok") or r.get("id") in paused:
+                continue
+            c = G.Candidate.from_json(r["cand"])
+            if not is_option(c):
+                continue
+            st = steps.get(r["id"])
+            ent = (st or {}).get("entry") if isinstance(st, dict) else None
+            if not ent:
+                continue
+            if r["id"] in held_rules or r["id"] in closed_rules:
+                out["skipped"][r["id"]] = "position_open" if r["id"] in held_rules else "exited_today"
+                continue
+            res = await self._open_option(r, c, ent, today)
+            if res.startswith("ok"):
+                out["entered"].append(f"{r['id']}:{res[3:]}")
+            else:
+                out["skipped"][r["id"]] = res
+        self.mark_done("options_entry")
+        self._save_book()
+        logger.info("[bld_promoted] options: {} exited, {} entered, {} skipped", len(out["exited"]),
+                    len(out["entered"]), len(out["skipped"]))
+        return out
+
+    async def _open_option(self, r: dict, c: G.Candidate, ent: dict, today: date) -> str:
+        import options_resolver as ORS
+        from stratlab import builder_options as BO
+        und = c.instrument
+        exp = datetime.strptime(str(ent["expiry"]), "%Y%m%d").date()
+        legs = [(str(t), float(k), int(sd)) for t, k, sd in ent["legs"]]
+        contracts = [ORS.resolve_exact(und, exp, k, t) for t, k, _sd in legs]
+        if any(x is None for x in contracts):
+            return "no_contract"
+        lot = int(contracts[0].lot_size or 0)
+        if lot <= 0:
+            return "no_lot_size"
+        lq = await asyncio.to_thread(VD.quotes, [f"NFO:{x.tradingsymbol}" for x in contracts]
+                                     + [f"NSE:{OPTION_UNDERLYINGS[und]}"])
+        for x in contracts:
+            q = (lq or {}).get(x.tradingsymbol) or {}
+            if not (float(q.get("bid") or 0) > 0 and float(q.get("ask") or 0) > 0):
+                return "no_data:leg_quote"
+        fills = [float(lq[x.tradingsymbol]["ask" if sd > 0 else "bid"]) for x, (_t, _k, sd) in zip(contracts, legs)]
+        spot = float(((lq or {}).get(OPTION_UNDERLYINGS[und]) or {}).get("ltp") or 0) or None
+        cfg = BO.OPTION_SIZES.get(c.size) if c.size else None
+        if cfg is None:
+            lots, basis = 1, {"rule": "one_lot"}
+        else:
+            lots, basis = BO.option_lots(ent.get("structure") or c.structure.split(":")[0], legs, fills, lot, und,
+                                         spot, cfg)
+        lots = max(1, int(lots * self._scale()))
+        qty = lots * lot
+        from sebi_compliance import sebi_compliance
+        for (t, k, sd), x, f in zip(legs, contracts, fills):
+            ok, _algo, why = sebi_compliance.pre_order_check(
+                strategy=self.name, symbol=x.tradingsymbol, exchange="NFO", transaction_type="BUY" if sd > 0 else "SELL",
+                quantity=qty, order_type="LIMIT", price_at_signal=f, signal_source=f"validated:{r['id']}", regime="n/a")
+            if not ok:
+                return f"sebi: {why}"
+        gid = f"BLD-{r['id']}-{today.strftime('%Y%m%d')}"
+        order = sorted(range(len(legs)), key=lambda i: 0 if legs[i][2] > 0 else 1)      # buys first, then sells
+        filled: list[ValidatedPosition] = []
+        for i in order:
+            t, k, sd = legs[i]
+            x = contracts[i]
+            side_s = "BUY" if sd > 0 else "SELL"
+            try:
+                oid, fill = paper_marketable(x.tradingsymbol, "NFO", side_s, qty, "NRML", lq[x.tradingsymbol], TAG)
+            except Exception as exc:
+                self._error(f"option entry {x.tradingsymbol}", exc)
+                self._unwind_option(filled, lq, "partial_structure")
+                return "partial_structure" if filled else "order_failed"
+            sebi_compliance.record_order_id(self.name, x.tradingsymbol, oid)
+            pt = PlannedTrade(symbol=x.tradingsymbol, side=sd, qty=qty, entry_ref=fills[i], entry_t="15:24",
+                              exit_t=str(ent.get("exit")), key=r["id"])
+            filled.append(self._open(pt, "NRML", "NFO", fill, oid, overnight=True, group=gid,
+                                     meta={"rule": r["id"], "kind": "option", "cand": r["cand"], "leg": i, "opt": t,
+                                           "strike": k, "underlying": und, "expiry": exp.isoformat(),
+                                           "entry_date": today.isoformat(), "day": today.isoformat(), "lots": lots,
+                                           "lot": lot, "sizing": basis, "structure": ent.get("structure")}))
+        return f"ok:{gid}"
+
+    def _unwind_option(self, filled: list, lq: dict, kind: str) -> None:
+        for pos in filled:
+            if not self._still_open(pos):
+                continue
+            back = "SELL" if pos.side == "BUY" else "BUY"
+            try:
+                _oid, fill = paper_marketable(pos.symbol, "NFO", back, pos.qty, "NRML", lq.get(pos.symbol) or {},
+                                              f"{TAG}-UNWIND")
+            except Exception as exc:
+                self._error(f"unwind {pos.symbol}", exc)
+                continue
+            self._deviation(kind, pos.symbol, "unwound")
+            self._close(pos, fill, f"{kind}: unwound", kind=kind)
+
+    async def _close_option_group(self, gid: str, legs: list, reason: str, today: date) -> bool:
+        """Close every leg of one structure before its expiry at the quote touch: the short legs are bought back
+        first; the long (protective) legs are sold only once every short leg of the structure is closed, so a
+        defined-risk structure never becomes a naked short. A leg without a two-sided quote (or a failed order)
+        waits for the next run (15:27, then the next session); expiry is left to settle_due."""
+        lq = await asyncio.to_thread(VD.quotes, [f"NFO:{p.symbol}" for p in legs])
+        kind = "normal" if reason in ("hold", "manage") else reason
+        shorts = [p for p in legs if p.side == "SELL"]
+        longs = [p for p in legs if p.side == "BUY"]
+        for group in (shorts, longs):
+            if group is longs and any(self._still_open(p) for p in shorts):
+                self._skip(gid, "wings_held:short_open", stage="options")
+                return False
+            for pos in group:
+                if not self._still_open(pos):
+                    continue
+                q = (lq or {}).get(pos.symbol) or {}
+                if not (float(q.get("bid") or 0) > 0 and float(q.get("ask") or 0) > 0):
+                    self._skip(pos.symbol, "no_data:leg_quote", stage="options")
+                    continue
+                back = "SELL" if pos.side == "BUY" else "BUY"
+                try:
+                    _oid, fill = paper_marketable(pos.symbol, "NFO", back, pos.qty, "NRML", q, TAG)
+                except Exception as exc:
+                    self._error(f"option exit {pos.symbol}", exc)
+                    continue
+                if kind != "normal":
+                    self._deviation(kind, pos.symbol, "the engine does not hold this structure: closed")
+                pos.meta["exit_reason"] = reason
+                self._close(pos, fill, f"{pos.meta.get('rule')}: {reason}", kind=kind)
+        return not any(self._still_open(p) for p in legs)
+
+    @serialized
+    async def settle_due(self, now: Optional[datetime] = None) -> list[str]:
+        """Settle every option structure whose expiry has passed its close (15:31 on the expiry day or later): each
+        leg at its intrinsic value against the expiry fixing (mean of the underlying's 15:00-15:29 minute closes),
+        fill kind SETTLEMENT. Never from a guessed price: without the candles it retries (every 10 minutes to 16:51
+        and at restart); on the expiry day only the full 30-close window settles."""
+        now = now or self._now()
+        today = now.date()
+        done = []
+        for gid, legs in self._option_groups().items():
+            exp = date.fromisoformat(legs[0].meta["expiry"])
+            if exp > today or (exp == today and now.time().replace(tzinfo=None) < SETTLE_AFTER):
+                continue
+            if settings.trading_mode != "PAPER":
+                self._skip("*", "live_mode_refused", stage="settle")
+                return done
+            und = legs[0].meta.get("underlying") or "NIFTY"
+            try:
+                closes = await asyncio.to_thread(expiry_fixing_closes, und, exp)
+            except Exception as exc:
+                self._error(f"settlement candles {und} {exp}", exc)
+                closes = []
+            if not closes or (len(closes) < FIX_N and exp >= today):
+                self._skip(gid, f"settlement_pending: {len(closes)}/{FIX_N} closes", stage="settle")
+                continue
+            if len(closes) < FIX_N:
+                self._deviation("partial_settle_window", gid, f"{len(closes)}/{FIX_N} closes")
+            S = float(np.mean(closes))
+            for pos in legs:
+                if not self._still_open(pos):
+                    continue
+                k = float(pos.meta["strike"])
+                iv = round(max(0.0, S - k) if pos.meta.get("opt") == "CE" else max(0.0, k - S), 2)
+                back = "SELL" if pos.side == "BUY" else "BUY"
+                _oid, fill = paper_fill_at(pos.symbol, "NFO", back, pos.qty, "NRML", iv, TAG, "SETTLEMENT")
+                pos.meta["exit_reason"] = "expiry"
+                self._close(pos, iv, f"{pos.meta.get('rule')}: expiry settle S={S:.2f}")
+            done.append(gid)
+        if done:
+            self._save_book()
+        return done
+
     async def catch_up(self, now: Optional[datetime] = None) -> dict:
         now = now or self._now()
         self.auto_start(now.date())
-        return {"exited": await self.exit_due(now)}
+        return {"exited": await self.exit_due(now), "settled": await self.settle_due(now)}
 
     # ── status ──
     def rule_stats(self) -> dict:

@@ -274,7 +274,19 @@ def forward_trades(root: str, data_root: Optional[str], day: int, source: str = 
             pending[j.key] = [list(x) for x in E.pending_daily(j.cand, sig, held)]
         except Exception as exc:                       # one strategy's failure never stops the forward run
             pending[j.key] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
-    return {"day": int(day), "calendar": [d for d in cal if d <= int(day)],
+    # options strategies (agents/builder_promoted.py, 11 Dec 2026): the engine's own decision for `day` on data cut
+    # before it - entry legs, or the exit of the structure it holds (stratlab.builder_options.live_step)
+    options = {}
+    if len(E.dcal) and int(E.dcal[-1]) < int(day):
+        from stratlab import builder_options as BO
+        for j in jobs:
+            if j.cand.agent != "options":
+                continue
+            try:
+                options[j.key] = BO.live_step(E, j.cand, j.key, j.lo, int(day))
+            except Exception as exc:                   # one strategy's failure never stops the forward run
+                options[j.key] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
+    return {"day": int(day), "calendar": [d for d in cal if d <= int(day)], "options": options,
             "last_daily": int(E.dcal[-1]) if len(E.dcal) else None, "pending": pending,
             "trades": {k: [list(t) for t in v["trades"]] for k, v in res.items()}}
 
