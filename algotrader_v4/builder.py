@@ -76,6 +76,54 @@ def watch_qualifies(row: dict) -> bool:
     return bool(gates) and all(bool(v) for k, v in gates.items() if k != "dsr")
 
 
+# BENCH (paper-only tier, 11 Dec 2026, not a rule change: no rule file, gate, N, grammar or promotion changes): every
+# candidate that PASSED VALIDATION (out-of-sample) but was not proven - stage `final_rejected` or `final_confirmed` -
+# becomes a `bench` record (scanned once per batch, `bench_scanned`), scored by its VALIDATION DSR at the batch's own
+# validation N (the candidates carried into VALIDATION, the batch's v): `bench_score`. The best BENCH_PER_AGENT per agent
+# (not promoted, not on the watchlist) are registered with their OWN forward family <root>/forward_bench (same
+# builder_forward rule and statistics, a separate Bonferroni family) and traded only by the opt-in bench tier of
+# agents/builder_promoted.py. A better candidate later pushes a weaker one out of the top BENCH_PER_AGENT; the forward
+# family only grows. DSR >= 0.95 stays the only promotion.
+BENCH_DIR = "forward_bench"
+BENCH_PER_AGENT = 10
+
+
+def bench_qualifies(row: dict) -> bool:
+    """A batch-summary row that passed VALIDATION and was not proven."""
+    if not isinstance(row, dict) or row.get("stage") not in ("final_rejected", "final_confirmed"):
+        return False
+    return bool((row.get("validation") or {}).get("passed"))
+
+
+def bench_score(row: dict, summary: dict) -> Optional[float]:
+    """VALIDATION DSR of the row at n = the batch's validation_tested, v = the batch's v (None when undefined)."""
+    st = (row.get("validation") or {}).get("series") or {}
+    try:
+        from stratlab import builder_engine as BE
+        d = BE.dsr_of(st, max(1, int(summary.get("validation_tested") or 1)), float(summary["v"]))["dsr"]
+        return None if d is None or d != d else round(float(d), 6)
+    except Exception:
+        return None
+
+
+def bench_top(bench: list, exclude=(), per_agent: Optional[int] = None) -> list:
+    """The best `per_agent` bench records per agent by score (then daily Sharpe, then id), excluding `exclude` ids."""
+    ex = set(exclude)
+    per_agent = BENCH_PER_AGENT if per_agent is None else int(per_agent)
+    by: dict = {}
+    for r in bench:
+        if r["id"] in ex:
+            continue
+        by.setdefault(r.get("agent") or "", []).append(r)
+    out = []
+    for agent in sorted(by):
+        rows = sorted(by[agent], key=lambda r: (-(r.get("score") if r.get("score") is not None else -1.0),
+                                                -(r.get("sr_daily") if r.get("sr_daily") is not None else -1e9),
+                                                r["id"]))
+        out += rows[:per_agent]
+    return out
+
+
 # RETURN-ON-CAPITAL LEADERBOARD (GET /api/v2/builder `leaderboard`, 11 Dec 2026; display only - it never changes a
 # rule, a gate, N, a promotion or a trade). The capital ONE position of a strategy ties up, by what it trades:
 #   MIS stock (intraday, scalping)        the trade's notional x MIS_MARGIN_PCT
@@ -479,7 +527,7 @@ class Builder:
     # ── folded registry state ──
     def state(self) -> dict:
         st = {"genesis": None, "batches": {}, "final_open": {}, "results": {}, "promoted": [], "watchlist": [],
-              "watch_scanned": {}, "n_used": 0,
+              "watch_scanned": {}, "bench": [], "bench_scanned": {}, "n_used": 0,
               "evaluated": 0, "final_looks": 0, "attempts": {}, "rules": [], "upgrades": []}
         for rec in self.registry.records():
             k, d = rec["kind"], rec["data"]
@@ -518,6 +566,17 @@ class Builder:
                             w["forward_error"] = d.get("error")
             elif k == "watch_scanned":
                 st["watch_scanned"][d["batch"]] = d.get("watch") or []
+            elif k == "bench":
+                st["bench"].append({**d, "ts": rec["ts"], "hash": rec["hash"], "forward_registered": False})
+            elif k in ("bench_registered", "bench_register_failed"):
+                for w in st["bench"]:
+                    if w["id"] == d["id"]:
+                        if k == "bench_registered":
+                            w["forward_registered"], w["forward_error"] = True, None
+                        else:
+                            w["forward_error"] = d.get("error")
+            elif k == "bench_scanned":
+                st["bench_scanned"][d["batch"]] = d.get("bench") or []
             elif k == "attempt":
                 st["attempts"][d["batch"]] = int(d["n"])
             elif k == "batch_failed":
@@ -796,19 +855,21 @@ class Builder:
                 shutil.rmtree(d, ignore_errors=True)
             return self.state()["results"][bid]
 
-    def _register_forward(self, p: dict, watch: bool = False) -> bool:
+    def _register_forward(self, p: dict, watch: bool = False, bench: bool = False) -> bool:
         """Register a promoted strategy with the builder/v1 forward family (<root>/forward), or a WATCHLIST entry with
         its own separate family (<root>/forward_watch: never in the promoted family's Bonferroni count, never in the
         plan the live agent reads)."""
-        ok_kind, bad_kind = ("watch_registered", "watch_register_failed") if watch else \
+        ok_kind, bad_kind = ("bench_registered", "bench_register_failed") if bench else \
+            ("watch_registered", "watch_register_failed") if watch else \
             ("forward_registered", "forward_register_failed")
+        fdir = BENCH_DIR if bench else WATCH_DIR if watch else "forward"
         try:
             import builder_forward
             row = {"id": p["id"], "batch": p["batch"], "cand": p["cand"], "reference": p["reference"],
                    "fingerprint": p.get("fingerprint") or sha256_obj(p["cand"])[:16]}
             if p.get("universe_names"):
                 row["universe_names"] = list(p["universe_names"])
-            builder_forward.BuilderForward(self.root / (WATCH_DIR if watch else "forward")).register(
+            builder_forward.BuilderForward(self.root / fdir).register(
                 [row], first_day=int(p.get("first_day") or 0))
         except Exception as exc:
             self.registry.append(bad_kind, {"id": p["id"], "error": f"{type(exc).__name__}: {exc}"[:300]})
@@ -863,6 +924,89 @@ class Builder:
                 out.append({"id": cid, "error": f"{type(exc).__name__}: {exc}"[:200]})
         self.registry.append("watch_scanned", {"batch": bid, "watch": ids})
         return out
+
+    def reconcile_bench(self) -> list:
+        """The paper-only BENCH: scans each evaluated batch's stored result once (record `bench_scanned`), records every
+        VALIDATION passer that was not proven (`bench`), then registers the current top BENCH_PER_AGENT per agent (not
+        promoted, not on the watchlist) not yet held by the bench forward family. Idempotent; never changes a gate, N,
+        a promotion or the catalogue. Returns the ids registered now."""
+        st = self.state()
+        for bid, r in sorted(st["results"].items()):
+            if bid in st["bench_scanned"] or r.get("failed"):
+                continue
+            path = self.result_path(bid)
+            if not path.exists():
+                self.registry.append("bench_scanned", {"batch": bid, "bench": [], "missing": True})
+                continue
+            try:
+                summary = json.loads(gzip.decompress(path.read_bytes()))
+            except Exception as exc:
+                self.registry.append("bench_scanned", {"batch": bid, "bench": [], "error": f"{exc}"[:200]})
+                continue
+            self._bench_batch(bid, summary)
+        st = self.state()
+        held = {p["id"] for p in st["promoted"]} | {w["id"] for w in st["watchlist"]}
+        todo = [w for w in bench_top(st["bench"], held) if not w.get("forward_registered")]
+        if not todo:
+            return []
+        import builder_forward
+        fw_root = self.root / BENCH_DIR
+        have = set()
+        if (fw_root / "registry.jsonl").exists():
+            have = set(builder_forward.BuilderForward(fw_root).state()["strategies"])
+        done = []
+        for w in todo:
+            if w["id"] in have:
+                self.registry.append("bench_registered", {"id": w["id"], "found": True})
+                done.append(w["id"])
+                continue
+            try:
+                rec = dict(w)
+                if not rec.get("reference"):
+                    summary = json.loads(gzip.decompress(self.result_path(w["batch"]).read_bytes()))
+                    res = next(r for r in summary["rows"] if r["id"] == w["id"])
+                    try:
+                        rec["reference"] = reference_series(self, w["batch"], w["id"], res)
+                    except Exception:                 # trade files gone: an empty reference (forward stats only)
+                        rec["reference"] = {"daily": [], "net": 0.0, "max_dd": 0.0, "sessions": 0}
+            except Exception as exc:
+                self.registry.append("bench_register_failed", {"id": w["id"], "error": f"{exc}"[:300]})
+                continue
+            if self._register_forward(rec, bench=True):
+                done.append(w["id"])
+        return done
+
+    def _bench_batch(self, bid: str, summary: dict) -> list:
+        """Record a batch's VALIDATION passers that were not proven (`bench`), then `bench_scanned`."""
+        st = self.state()
+        have = {w["id"] for w in st["bench"]}
+        ids = []
+        doc = None
+        for res in summary.get("rows") or []:
+            if not bench_qualifies(res) or res["id"] in have:
+                continue
+            try:
+                if doc is None:
+                    doc = {r["id"]: r for r in json.loads(self.candidates_path(bid).read_text())["candidates"]}
+                row = doc[res["id"]]
+                val = (res.get("validation") or {}).get("series") or {}
+                rec = {"id": res["id"], "batch": bid, "key": row["key"], "cand": row["cand"], "text": row["text"],
+                       "agent": res.get("agent"), "mtype": res.get("mtype"), "stage": res["stage"],
+                       "frozen_hash": st["batches"][bid]["frozen_hash"], "score": bench_score(res, summary),
+                       "sr_daily": val.get("sr_daily"), "validation": {k: val.get(k) for k in
+                                                                       ("trades", "net", "pf", "n_days", "sr_daily")},
+                       "first_day": int(summary["windows"]["T"]), "fingerprint": sha256_obj(row["cand"])[:16],
+                       "rule_sha256": st["batches"][bid].get("rule_sha256"), "trades": False,
+                       "universe": res.get("universe")}
+                names = (res.get("proof") or {}).get("universe_names")
+                if names:
+                    rec["universe_names"] = list(names)
+                self.registry.append("bench", rec)
+                ids.append(res["id"])
+            except Exception as exc:                  # the bench never breaks an ingest
+                self.registry.append("bench_register_failed", {"id": res["id"], "error": f"{exc}"[:200]})
+        self.registry.append("bench_scanned", {"batch": bid, "bench": ids})
+        return ids
 
     def reconcile_forward(self) -> list:
         """Register every promoted strategy the builder/v1 family does not hold yet (a failed or interrupted
@@ -936,6 +1080,12 @@ class Builder:
                     out["watchlist"] = w
             except Exception as exc:                  # reporting tier only: never fails an ingest
                 out["watchlist_error"] = f"{type(exc).__name__}: {exc}"[:200]
+            try:
+                b = self._bench_batch(bid, summary)
+                if b:
+                    out["bench"] = b
+            except Exception as exc:                  # paper tier only: never fails an ingest
+                out["bench_error"] = f"{type(exc).__name__}: {exc}"[:200]
             return out
 
     # ── 4. promotion ──
@@ -1586,6 +1736,7 @@ def api_status(root=None) -> dict:
            "leaderboard": {"sort": "ref_daily_pct", "rows": []},
            "watchlist": {"dsr_min": WATCH_DSR_MIN, "trades": False, "count": 0, "unregistered": 0, "strategies": [],
                          "note": "paper forward test only, never traded; DSR >= 0.95 stays the only promotion"},
+           "bench": {"per_agent": BENCH_PER_AGENT, "recorded": 0, "top": []},
            "rules": [{"version": v, "sha256": s, "file": Path(f).name} for v, f, s in RULES],
            "size": {"text": (rule.get("costs") or {}).get("size"), "capital": (rule.get("costs") or {}).get("capital"),
                     **rule_sizes(rule)},
@@ -1710,6 +1861,21 @@ def api_status(root=None) -> dict:
                         "mtype": w["cand"].get("mtype"), "text": w["text"], "dsr": w.get("dsr"),
                         "universe": w.get("universe"), "ts": w.get("ts"),
                         "forward": wfw.get(w["id"])} for w in st["watchlist"]]}
+    bfw = {}
+    if st["bench"]:
+        try:
+            import builder_forward
+            bfw = builder_forward.BuilderForward(root / BENCH_DIR).status_by_id()
+        except Exception:
+            bfw = {}
+    held = {p["id"] for p in st["promoted"]} | {w["id"] for w in st["watchlist"]}
+    out["bench"] = {
+        "per_agent": BENCH_PER_AGENT, "note": "VALIDATION passers, not proven: a paper tier, never a promotion",
+        "recorded": len(st["bench"]),
+        "top": [{"id": w["id"], "batch": w["batch"], "agent": w.get("agent"), "mtype": w.get("mtype"),
+                 "text": w["text"], "score": w.get("score"), "stage": w.get("stage"), "validation": w.get("validation"),
+                 "forward_registered": bool(w.get("forward_registered")), "forward": bfw.get(w["id"])}
+                for w in bench_top(st["bench"], held)]}
     try:
         out["leaderboard"] = leaderboard(st["promoted"], st["watchlist"], fw, wfw)
     except Exception as exc:  # noqa: BLE001 - a display section never breaks the status

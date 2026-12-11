@@ -230,7 +230,18 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   `forward_watch/work`), its swing exit pass touches only its own tier's positions (`out["swing_watchlist"]`); size:
   stock trades `VALIDATED_BUILDER_WATCHLIST_TRADE_RS` (Rs 1 lakh) x the agent scale, options 1 lot x the scale;
   every position / ledger row / status rule carries `tier`; shares the gross cap, gates and pause list. Unproven near
-  misses (DSR 0.80-0.95): a labelled PAPER candidate tier, never a promotion. ALL-DAY / INDEX PATHS (11 Dec 2026,
+  misses (DSR 0.80-0.95): a labelled PAPER candidate tier, never a promotion. BENCH TIER (11 Dec 2026,
+`VALIDATED_BUILDER_BENCH_ENABLED` default false, not a rule change): every candidate that passed VALIDATION but was
+not proven (`final_rejected` / `final_confirmed`) becomes a `bench` record at ingest (`Builder._bench_batch`;
+`bench_scanned` per batch, earlier batches back-filled by `reconcile_bench`), scored by its VALIDATION DSR at the
+batch's own validation N (`builder.bench_score`); the best `builder.BENCH_PER_AGENT` (10) per agent, never promoted /
+watchlist ones (`builder.bench_top`), are registered with their own forward family `<root>/forward_bench`
+(`builder.BENCH_DIR`, run by the 07:05 job after the watchlist family, `out["bench"]`); a better candidate later
+pushes a weaker one out of the top (the forward family only grows). `bench_rules()` = those registered top ones that
+`supported()` accepts, after promoted + watchlist (one tier per strategy), tier "bench", plan `bench_plan` =
+`forward_bench/work`, size `VALIDATED_BUILDER_BENCH_TRADE_RS` (Rs 1 lakh) per stock trade, options 1 lot,
+`VALIDATED_BUILDER_BENCH_PER_AGENT` (10); swing exits per tier (`out["swing_bench"]`). Out-of-sample passers only, far
+from proven: a labelled PAPER tier, never a promotion. ALL-DAY / INDEX PATHS (11 Dec 2026,
   `stratlab/builder_live.py`, both tiers): (1) INDEX FUTURES `is_idx_daily` (futures agent, NIFTY / BANKNIFTY,
   idx_daily grid): the 07:05 forward run writes `pending` = `builder_live.pending_next_open` (the engine's signal on
   the last session, one per day), entered in `_swing` at 09:15:05 at the index open (`NIFTY 50` / `NIFTY BANK`

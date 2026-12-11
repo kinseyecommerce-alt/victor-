@@ -320,16 +320,23 @@ def run_pending(root=None, data_root: Optional[str] = None, runner=None, today: 
             out["watchlist"] = _run_pending(root.parent / builder.WATCH_DIR, data_root, runner, today, watch=True)
         except Exception as exc:
             out["watchlist"] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"[:300]}
+        # the paper-only BENCH (builder.BENCH_DIR): the top VALIDATION passers per agent, its own family; its failure
+        # never touches the other families' results
+        try:
+            out["bench"] = _run_pending(root.parent / builder.BENCH_DIR, data_root, runner, today, bench=True)
+        except Exception as exc:
+            out["bench"] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"[:300]}
         return out
 
 
-def _run_pending(root: Path, data_root, runner, today, watch: bool = False) -> dict:
+def _run_pending(root: Path, data_root, runner, today, watch: bool = False, bench: bool = False) -> dict:
     import builder
     reconciled = []
     if (root.parent / "registry.jsonl").exists():     # strategies whose registration failed earlier / new watch rows
         try:
             b = builder.Builder(root.parent)
-            reconciled = b.reconcile_watchlist() if watch else b.reconcile_forward()
+            reconciled = b.reconcile_bench() if bench else b.reconcile_watchlist() if watch else \
+                b.reconcile_forward()
         except Exception as exc:
             reconciled = [f"error: {exc}"[:200]]
     if not (root / "registry.jsonl").exists():

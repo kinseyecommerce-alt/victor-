@@ -1140,6 +1140,75 @@ def test_watchlist_forward_tests_near_misses_and_never_trades():
         assert b2.reconcile_watchlist() == [] and len(b2.registry.records()) == n1
 
 
+def _bench_summary(b, bid):
+    """Row 0 proven; rows 1..8 passed VALIDATION (final_rejected) with rising daily Sharpe; row 9 failed VALIDATION."""
+    s = _fake_proven_summary(b, bid)
+    for k in range(1, 10):
+        s["rows"][k]["stage"] = "final_rejected" if k < 9 else "validation_failed"
+        s["rows"][k]["validation"] = {"passed": k < 9, "screen": {}, "series": {
+            "trades": 40, "net": 1000.0 * k, "pf": 1.2, "n_days": 250, "sr_daily": 0.02 * k, "skew_daily": 0.0,
+            "kurt_daily": 3.0}}
+    s["validation_tested"] = 9
+    return s
+
+
+def test_bench_records_validation_passers_and_forward_tests_the_top_per_agent():
+    """BENCH: every VALIDATION passer that was not proven is recorded once per batch, scored by its validation DSR;
+    the top BENCH_PER_AGENT per agent (never promoted / watchlist ones) get their own forward family; a better one
+    pushes a weaker one out of the top; never promoted, never in the catalogue."""
+    from agents import builder_promoted as BP
+    assert B.BENCH_PER_AGENT == 10 and B.BENCH_DIR == "forward_bench"
+    with patch.object(settings, "builder_enabled", True):
+        b = new_builder("bench")
+        rec = b.freeze({"source": "test", "end": 20261109}, per_cell=1)
+        s = _bench_summary(b, rec["batch"])
+        ids = [r["id"] for r in s["rows"]]
+        assert [B.bench_qualifies(r) for r in s["rows"][:10]] == [False] + [True] * 8 + [False]
+        out = b.ingest(rec["batch"], s)
+        st = b.state()
+        assert sorted(out["bench"]) == sorted(ids[1:9])
+        assert sorted(w["id"] for w in st["bench"]) == sorted(ids[1:9]) and st["bench_scanned"][rec["batch"]]
+        sc = {w["id"]: w["score"] for w in st["bench"]}
+        assert all(sc[ids[k]] is not None for k in range(1, 9))
+        assert sc[ids[8]] > sc[ids[1]]                                   # higher validation Sharpe, higher DSR
+        assert [p["id"] for p in st["promoted"]] == [PROVEN_SEEDED, ids[0]]           # promotion unchanged
+        # top 2 per agent
+        with patch.object(B, "BENCH_PER_AGENT", 2):
+            top = B.bench_top(st["bench"], per_agent=2)
+            by = {}
+            for w in top:
+                by.setdefault(w["agent"], []).append(w["id"])
+            assert all(len(v) <= 2 for v in by.values())
+            for agent, got in by.items():
+                pool = sorted((w for w in st["bench"] if w["agent"] == agent), key=lambda w: -w["score"])
+                assert got == [w["id"] for w in pool[:2]]
+            done = b.reconcile_bench()
+        assert sorted(done) == sorted(w["id"] for w in top)
+        fw = BF.BuilderForward(b.root / B.BENCH_DIR).state()["strategies"]
+        assert sorted(fw) == sorted(done)
+        assert not set(done) & set(BF.BuilderForward(b.root / "forward").state()["strategies"])
+        assert not any(i in (b.root / "catalog" / "builder_gen.py").read_text() for i in done)
+        n0 = len(b.registry.records())
+        with patch.object(B, "BENCH_PER_AGENT", 2):
+            assert b.reconcile_bench() == [] and len(b.registry.records()) == n0          # idempotent
+        # the forward step runs the bench family too, without touching the others
+        runner = lambda r, dr, day: {"day": day, "calendar": [], "trades": {}}       # noqa: E731
+        res = BF.run_pending(b.root / "forward", runner=runner, today=20261120)
+        assert "bench" in res and res["bench"].get("status") != "error"
+        api = B.api_status(b.root)["bench"]
+        assert api["recorded"] == 8 and api["per_agent"] == 10 and all(t["forward_registered"] for t in api["top"])
+        # the live agent: off by default; on, it trades the registered top ones it supports, tier "bench"
+        with patch.object(B, "default_root", return_value=b.root):
+            assert all(r["tier"] != "bench" for r in BP.all_rules())
+            with patch.object(settings, "validated_builder_bench_enabled", True):
+                bench = [r for r in BP.all_rules() if r["tier"] == "bench"]
+                fw2 = BF.BuilderForward(b.root / B.BENCH_DIR).state()["strategies"]   # the run registered the top 10
+                assert set(fw) <= set(fw2) and len(fw2) == 8
+                assert {r["id"] for r in bench} <= set(fw2)
+                for r in bench:
+                    assert BP.supported(G.Candidate.from_json(r["cand"]))[0]
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # builder/v2: the stock UNIVERSE as a grammar dimension (bg2), N continuity, wider universe in promotion / forward
 # ══════════════════════════════════════════════════════════════════════════
