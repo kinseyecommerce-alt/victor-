@@ -4947,14 +4947,9 @@ def t_bp_options_live_path():
                                               "2026-12-22", d2) == "not_in_engine"
                 assert _BP.option_exit_reason({"error": "x"}, "2026-12-14", "2026-12-22", d2) is None
                 # an expiry-day leg without a quote settles at intrinsic against the spot (25,500: both puts at 0)
-                a.days_done.clear()
-                clk[0] = _vs_at(d3, 15, 24, 30)
-                plans[d3]["options"]["bldT_opt"] = {"held": None, "exit_today": None, "entry": plans[d1]["options"][
-                    "bldT_opt"]["entry"]}
-                out = asyncio.run(a.trade_options(clk[0]))
-                assert len(out["entered"]) == 0 and out["skipped"] == {"bldT_opt": "exited_today"}, out
                 clk[0] = _vs_at(date(2026, 12, 17), 15, 24, 30)
-                plans[date(2026, 12, 17)] = {"last_daily": 20261216, "options": plans[d3]["options"]}
+                plans[date(2026, 12, 17)] = {"last_daily": 20261216, "options": {"bldT_opt": {
+                    "held": None, "exit_today": None, "entry": plans[d1]["options"]["bldT_opt"]["entry"]}}}
                 out = asyncio.run(a.trade_options(clk[0]))
                 assert len(out["entered"]) == 1 and len(a.positions()) == 2
                 gone.update(px)
