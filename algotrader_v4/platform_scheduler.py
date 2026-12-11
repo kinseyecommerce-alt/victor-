@@ -45,7 +45,7 @@ from kite_client import kite_client  # noqa: F401  (tests patch it here)
 from ist_clock import now_ist as _now_ist   # tz-aware IST: the container clock is UTC
 
 OPTION_AGENTS = ("vrp_winged", "vrp_naked", "opt_ic2510", "opt_wcfri",
-                 "opt_straddle_exp")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
+                 "opt_straddle_exp", "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
 VALIDATED_DOW = "mon-sun"    # validated jobs gate on is_trading_day (weekend Budget sessions included)
 
 

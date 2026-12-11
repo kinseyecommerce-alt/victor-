@@ -220,7 +220,9 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   `options_resolver.resolve_exact` per leg, two-sided quotes, lots = `builder_options.option_lots` on the quote fills
   and Kite's lot x the agent scale, SEBI per leg, buys first then sells (NRML, NFO, unwound on failure), one group
   `BLD-<rule>-<day>`; a leg without a quote on its expiry settles at intrinsic against the spot LTP. Fills at the
-  15:24 touch vs the engine's EOD close (a known gap). `VALIDATED_BUILDER_PROMOTED_ENABLED`
+  15:24 touch vs the engine's EOD close (a known gap); a short leg that cannot be bought back keeps its wings on (never a
+  naked short); expiry legs settle after 15:31 at intrinsic against the expiry fixing (mean 15:00-15:29 index closes,
+  `settle_due`, in `OPTION_AGENTS`), never at a quote. `VALIDATED_BUILDER_PROMOTED_ENABLED`
   default false. Parity: `parity_builder_promoted.py` (own process; `t_bp_lab_parity`): 20,320 engine entries of the
   eight server promotions of 23-25 Nov matched (prices / ids replayed from the seeds). Not executable as tested
   (auction print), PAPER only, a candidate.

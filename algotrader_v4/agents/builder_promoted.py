@@ -73,6 +73,29 @@ def is_swing(c: G.Candidate) -> bool:
 
 OPTION_UNDERLYINGS = {"NIFTY": "NIFTY 50", "BANKNIFTY": "NIFTY BANK"}     # option underlying -> spot quote
 OPTION_T = dtime(15, 24)
+SPOT_TOKENS = {"NIFTY 50": 256265, "NIFTY BANK": 260105}                  # fallbacks for the instrument master
+FIX_FROM, FIX_TO, FIX_N = dtime(15, 0), dtime(15, 29), 30
+SETTLE_AFTER = dtime(15, 31)
+
+
+def expiry_fixing_closes(underlying: str, expiry: date) -> list[float]:
+    """The underlying index's 1-minute closes stamped 15:00..15:29 on the expiry date (Kite historical candles):
+    their mean is the expiry fixing (NSE settles index options at the index's closing price, the weighted average
+    of its last 30 minutes), as the strangle agents settle. [] when unavailable."""
+    from kite_client import kite_client
+    spot = OPTION_UNDERLYINGS[underlying]
+    try:
+        tok = int(kite_client.get_instrument_tokens([spot], "NSE").get(spot) or SPOT_TOKENS[spot])
+    except Exception:
+        tok = SPOT_TOKENS[spot]
+    rows = kite_client.historical_data(tok, datetime.combine(expiry, dtime(9, 15)),
+                                       datetime.combine(expiry, dtime(15, 30)), "minute") or []
+    out = []
+    for r in rows:
+        ts = r["date"] if not isinstance(r["date"], str) else datetime.fromisoformat(r["date"])
+        if ts.date() == expiry and FIX_FROM <= ts.time().replace(tzinfo=None) <= FIX_TO and float(r.get("close") or 0) > 0:
+            out.append((ts, float(r["close"])))
+    return [c for _t, c in sorted(out)]
 
 
 def is_option(c: G.Candidate) -> bool:
@@ -699,6 +722,11 @@ class BuilderPromotedAgent(ValidatedAgent):
                                         m.get("expiry", today.isoformat()), today)
             if reason is None:
                 continue
+            if reason == "expiry":
+                # settled at intrinsic against the expiry fixing after the close (settle_due), as the engine
+                # settles an expiry exit at the final settlement price - never at an intraday quote
+                closed_rules.add(m.get("rule"))
+                continue
             ok = await self._close_option_group(gid, legs, reason, today)
             if ok:
                 out["exited"].append(f"{m.get('rule')}:{gid}:{reason}")
@@ -815,49 +843,83 @@ class BuilderPromotedAgent(ValidatedAgent):
             self._close(pos, fill, f"{kind}: unwound", kind=kind)
 
     async def _close_option_group(self, gid: str, legs: list, reason: str, today: date) -> bool:
-        """Close every leg of one structure: short legs bought back first, then the long legs sold, at the quote
-        touch. A leg without a two-sided quote: on / after its expiry it settles at intrinsic against the underlying's
-        LTP (SETTLEMENT, deviation when it is not the expiry day); otherwise it waits for the next run."""
-        lq = await asyncio.to_thread(VD.quotes, [f"NFO:{p.symbol}" for p in legs]
-                                     + [f"NSE:{OPTION_UNDERLYINGS.get(legs[0].meta.get('underlying'), 'NIFTY 50')}"])
-        spot = float(((lq or {}).get(OPTION_UNDERLYINGS.get(legs[0].meta.get("underlying"), "NIFTY 50")) or {})
-                     .get("ltp") or 0)
-        kind = "normal" if reason in ("expiry", "hold", "manage") else reason
-        all_done = True
-        for pos in sorted(legs, key=lambda p: 0 if p.side == "SELL" else 1):
-            if not self._still_open(pos):
-                continue
-            back = "SELL" if pos.side == "BUY" else "BUY"
-            q = (lq or {}).get(pos.symbol) or {}
-            expired = date.fromisoformat(pos.meta["expiry"]) <= today
-            try:
-                if float(q.get("bid") or 0) > 0 and float(q.get("ask") or 0) > 0:
-                    _oid, fill = paper_marketable(pos.symbol, "NFO", back, pos.qty, "NRML", q, TAG)
-                elif expired and spot > 0:
-                    k = float(pos.meta["strike"])
-                    iv = max(0.0, spot - k) if pos.meta.get("opt") == "CE" else max(0.0, k - spot)
-                    _oid, fill = paper_fill_at(pos.symbol, "NFO", back, pos.qty, "NRML", round(iv, 2), TAG,
-                                               "SETTLEMENT")
-                    if date.fromisoformat(pos.meta["expiry"]) < today:
-                        self._deviation("missed_expiry", pos.symbol, "settled at intrinsic on the underlying's LTP")
-                else:
-                    all_done = False
+        """Close every leg of one structure before its expiry at the quote touch: the short legs are bought back
+        first; the long (protective) legs are sold only once every short leg of the structure is closed, so a
+        defined-risk structure never becomes a naked short. A leg without a two-sided quote (or a failed order)
+        waits for the next run (15:27, then the next session); expiry is left to settle_due."""
+        lq = await asyncio.to_thread(VD.quotes, [f"NFO:{p.symbol}" for p in legs])
+        kind = "normal" if reason in ("hold", "manage") else reason
+        shorts = [p for p in legs if p.side == "SELL"]
+        longs = [p for p in legs if p.side == "BUY"]
+        for group in (shorts, longs):
+            if group is longs and any(self._still_open(p) for p in shorts):
+                self._skip(gid, "wings_held:short_open", stage="options")
+                return False
+            for pos in group:
+                if not self._still_open(pos):
+                    continue
+                q = (lq or {}).get(pos.symbol) or {}
+                if not (float(q.get("bid") or 0) > 0 and float(q.get("ask") or 0) > 0):
                     self._skip(pos.symbol, "no_data:leg_quote", stage="options")
                     continue
-            except Exception as exc:
-                self._error(f"option exit {pos.symbol}", exc)
-                all_done = False
+                back = "SELL" if pos.side == "BUY" else "BUY"
+                try:
+                    _oid, fill = paper_marketable(pos.symbol, "NFO", back, pos.qty, "NRML", q, TAG)
+                except Exception as exc:
+                    self._error(f"option exit {pos.symbol}", exc)
+                    continue
+                if kind != "normal":
+                    self._deviation(kind, pos.symbol, "the engine does not hold this structure: closed")
+                pos.meta["exit_reason"] = reason
+                self._close(pos, fill, f"{pos.meta.get('rule')}: {reason}", kind=kind)
+        return not any(self._still_open(p) for p in legs)
+
+    @serialized
+    async def settle_due(self, now: Optional[datetime] = None) -> list[str]:
+        """Settle every option structure whose expiry has passed its close (15:31 on the expiry day or later): each
+        leg at its intrinsic value against the expiry fixing (mean of the underlying's 15:00-15:29 minute closes),
+        fill kind SETTLEMENT. Never from a guessed price: without the candles it retries (every 10 minutes to 16:51
+        and at restart); on the expiry day only the full 30-close window settles."""
+        now = now or self._now()
+        today = now.date()
+        done = []
+        for gid, legs in self._option_groups().items():
+            exp = date.fromisoformat(legs[0].meta["expiry"])
+            if exp > today or (exp == today and now.time().replace(tzinfo=None) < SETTLE_AFTER):
                 continue
-            if kind != "normal":
-                self._deviation(kind, pos.symbol, "the engine does not hold this structure: closed")
-            pos.meta["exit_reason"] = reason
-            self._close(pos, fill, f"{pos.meta.get('rule')}: {reason}", kind=kind)
-        return all_done
+            if settings.trading_mode != "PAPER":
+                self._skip("*", "live_mode_refused", stage="settle")
+                return done
+            und = legs[0].meta.get("underlying") or "NIFTY"
+            try:
+                closes = await asyncio.to_thread(expiry_fixing_closes, und, exp)
+            except Exception as exc:
+                self._error(f"settlement candles {und} {exp}", exc)
+                closes = []
+            if not closes or (len(closes) < FIX_N and exp >= today):
+                self._skip(gid, f"settlement_pending: {len(closes)}/{FIX_N} closes", stage="settle")
+                continue
+            if len(closes) < FIX_N:
+                self._deviation("partial_settle_window", gid, f"{len(closes)}/{FIX_N} closes")
+            S = float(np.mean(closes))
+            for pos in legs:
+                if not self._still_open(pos):
+                    continue
+                k = float(pos.meta["strike"])
+                iv = round(max(0.0, S - k) if pos.meta.get("opt") == "CE" else max(0.0, k - S), 2)
+                back = "SELL" if pos.side == "BUY" else "BUY"
+                _oid, fill = paper_fill_at(pos.symbol, "NFO", back, pos.qty, "NRML", iv, TAG, "SETTLEMENT")
+                pos.meta["exit_reason"] = "expiry"
+                self._close(pos, iv, f"{pos.meta.get('rule')}: expiry settle S={S:.2f}")
+            done.append(gid)
+        if done:
+            self._save_book()
+        return done
 
     async def catch_up(self, now: Optional[datetime] = None) -> dict:
         now = now or self._now()
         self.auto_start(now.date())
-        return {"exited": await self.exit_due(now)}
+        return {"exited": await self.exit_due(now), "settled": await self.settle_due(now)}
 
     # ── status ──
     def rule_stats(self) -> dict:

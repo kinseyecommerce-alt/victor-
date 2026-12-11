@@ -4932,9 +4932,16 @@ def t_bp_options_live_path():
                 plans[d3] = {"last_daily": 20261215, "options": {"bldT_opt": {"held": dict(held, held=2),
                                                                               "exit_today": "manage", "entry": None}}}
                 settings.validated_builder_promoted_enabled = False
+                short_sym = _vs_tsym("PE", 25000, exp)
+                gone.add(short_sym)                    # the short leg has no quote: the wing is NOT sold
                 out = asyncio.run(a.trade_options(clk[0]))
                 settings.validated_builder_promoted_enabled = True
-                assert out["exited"] == ["bldT_opt:BLD-bldT_opt-20261214:manage"] and out["reason"] == "kill_switch"
+                assert out["exited"] == [] and out["reason"] == "kill_switch" and len(a.positions()) == 2, out
+                assert a.state.skip_counts.get("wings_held:short_open") == 1
+                gone.clear()
+                clk[0] = _vs_at(d3, 15, 27, 30)        # the 15:27 retry: exits only (the entry run is done)
+                out = asyncio.run(a.trade_options(clk[0]))
+                assert out["exited"] == ["bldT_opt:BLD-bldT_opt-20261214:manage"], out
                 assert not a.positions()
                 orders = [o for o in _te_kite_client._paper_orders if o.get("tag") == _BP.TAG]
                 assert [o["transaction_type"] for o in orders[2:]] == ["BUY", "SELL"], "the short bought back first"
@@ -4946,18 +4953,26 @@ def t_bp_options_live_path():
                 assert _BP.option_exit_reason({"held": dict(held, entry_date=20261211)}, "2026-12-14",
                                               "2026-12-22", d2) == "not_in_engine"
                 assert _BP.option_exit_reason({"error": "x"}, "2026-12-14", "2026-12-22", d2) is None
-                # an expiry-day leg without a quote settles at intrinsic against the spot (25,500: both puts at 0)
+                # expiry: never closed at a 15:24 quote; settled after 15:31 at intrinsic against the expiry fixing
                 clk[0] = _vs_at(date(2026, 12, 17), 15, 24, 30)
                 plans[date(2026, 12, 17)] = {"last_daily": 20261216, "options": {"bldT_opt": {
                     "held": None, "exit_today": None, "entry": plans[d1]["options"]["bldT_opt"]["entry"]}}}
                 out = asyncio.run(a.trade_options(clk[0]))
                 assert len(out["entered"]) == 1 and len(a.positions()) == 2
-                gone.update(px)
-                clk[0] = _vs_at(exp, 15, 24, 30)
-                out = asyncio.run(a.trade_options(clk[0]))
-                assert len(out["exited"]) == 1 and out["exited"][0].endswith(":expiry") and not a.positions()
+                fix = {"closes": [24800.0] * 29}
+                with _patch.object(_BP, "expiry_fixing_closes", side_effect=lambda u, d: list(fix["closes"])):
+                    clk[0] = _vs_at(exp, 15, 24, 30)
+                    out = asyncio.run(a.trade_options(clk[0]))
+                    assert out["exited"] == [] and len(a.positions()) == 2, "expiry is left to settle_due"
+                    assert asyncio.run(a.settle_due(clk[0])) == [] and len(a.positions()) == 2, "before 15:31"
+                    clk[0] = _vs_at(exp, 15, 41)
+                    assert asyncio.run(a.settle_due(clk[0])) == [], "29 of 30 closes on the expiry day: wait"
+                    fix["closes"] = [24800.0] * 30
+                    assert asyncio.run(a.settle_due(clk[0])) == ["BLD-bldT_opt-20261217"] and not a.positions()
                 st = [o for o in _te_kite_client._paper_orders if o.get("tag") == _BP.TAG][-2:]
-                assert all(float(o.get("price") or o.get("average_price") or 0) == 0 for o in st), st
+                got = sorted((o["tradingsymbol"], round(float(o.get("average_price") or o.get("price") or 0), 2))
+                             for o in st)
+                assert got == sorted([(_vs_tsym("PE", 25000, exp), 200.0), (_vs_tsym("PE", 24500, exp), 0.0)]), got
         finally:
             _ALL["bld_promoted"] = prev_agent
             for k, v in prev.items():
