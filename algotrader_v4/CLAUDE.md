@@ -219,7 +219,7 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   gated), then entries (entry gates, operator pause; one structure per rule; no entry on a rule's exit day):
   `options_resolver.resolve_exact` per leg, two-sided quotes, lots = `builder_options.option_lots` on the quote fills
   and Kite's lot x the agent scale, SEBI per leg, buys first then sells (NRML, NFO, unwound on failure), one group
-  `BLD-<rule>-<day>`; a leg without a quote on its expiry settles at intrinsic against the spot LTP. Fills at the
+  `BLD-<rule>-<day>`. Fills at the
   15:24 touch vs the engine's EOD close (a known gap); a short leg that cannot be bought back keeps its wings on (never a
   naked short); expiry legs settle after 15:31 at intrinsic against the expiry fixing (mean 15:00-15:29 index closes,
   `settle_due`, in `OPTION_AGENTS`), never at a quote. `VALIDATED_BUILDER_PROMOTED_ENABLED`
