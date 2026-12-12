@@ -89,11 +89,12 @@ GRAMMAR_V22 = "bg22"
 GRAMMAR_V23 = "bg23"
 GRAMMAR_V24 = "bg24"
 GRAMMAR_V25 = "bg25"
+GRAMMAR_V26 = "bg26"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
             GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14, GRAMMAR_V15,
             GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18, GRAMMAR_V19, GRAMMAR_V20, GRAMMAR_V21, GRAMMAR_V22, GRAMMAR_V23,
-            GRAMMAR_V24, GRAMMAR_V25)
-GRAMMAR_VERSION = GRAMMAR_V25             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V24, GRAMMAR_V25, GRAMMAR_V26)
+GRAMMAR_VERSION = GRAMMAR_V26             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -787,6 +788,46 @@ BLOCKS_BG23_IDX = [   # NIFTY options sentiment: options (directional structures
        S_OPT, "NIFTY closes below the nearest expiry's largest-put-OI strike"),
 ]
 BG23_BLOCKS = frozenset(b.name for b in BLOCKS_BG23 + BLOCKS_BG23_IDX)
+# builder/v26 (bg26, 12 Dec 2026): more FUTURES and OPTIONS sentences.
+#   futures  the intraday minute blocks on NIFTY / BANKNIFTY futures (index rows of the minute grid, the stock functions
+#            unchanged on the index's own 1-minute bars: builder_engine.r_idx_min_*), thresholds scaled to index
+#            volatility; entry at each block's ready time, the index-minute exits (15:15 / 0.5 % and 0.25 % stops 1:3 /
+#            VWAP), 1 real lot
+#   options  ATM short straddle and iron fly (OPTION_STRUCTURES_BG26: a twin of every short_strangle / iron_condor
+#            sentence) and NEUTRAL premium-selling sentences on index blocks that describe a calm or range-bound
+#            market (NEUTRAL_BG26_BLOCKS: VIX falling, VIX calm, expiry week, near the option-OI support / resistance)
+S_IDX_MIN = ("The intraday minute rules (opening range, first-15-minute moves, open = high / low, the failed second "
+             "candle, intraday momentum into the close, the afternoon trend) on the index itself: index futures are the "
+             "cheapest instrument to trade intraday and intraday index momentum is documented for broad indices "
+             "(Gao-Han-Li-Zhou 2018).")
+BLOCKS_BG26_IDXMIN = [   # index minute: NIFTY / BANKNIFTY futures, intraday from each block's ready time
+    _b("idx_halfhour_mom", "idx_minute", "be:r_idx_min_halfhour", {"x": (0.003, 0.006), "src": ("open30", "day")},
+       "o1430", "with", S_IDX_MIN, "the index is >= {x:%} away from yesterday's close at {src} (open30 = 09:44, day = "
+       "14:29): with it from 14:30"),
+    _b("idx_orb15", "idx_minute", "be:r_idx_min_orb", {"rng": ("15",), "buf": (0.0, 0.001), "mode": ("cont", "fade")},
+       "o0945", "mode", S_IDX_MIN, "the index's 09:44 close is beyond its 09:15-09:29 range by >= {buf:%} ({mode} "
+       "from 09:45)"),
+    _b("idx_orb30", "idx_minute", "be:r_idx_min_orb", {"rng": ("30",), "buf": (0.0, 0.001), "mode": ("cont", "fade")},
+       "o1100", "mode", S_IDX_MIN, "the index's 10:59 close is beyond its 09:15-09:44 range by >= {buf:%} ({mode} "
+       "from 11:00)"),
+    _b("idx_open15", "idx_minute", "be:r_idx_min_open15", {"r": (0.004, 0.008), "mode": ("cont", "fade")}, "o0930",
+       "mode", S_IDX_MIN, "no real gap but the index's first 15 minutes move >= {r:%} ({mode} from 09:30)"),
+    _b("idx_ohl", "idx_minute", "be:r_idx_min_ohl", {"tol": (0.0005, 0.001), "mode": ("cont", "fade")}, "o0930",
+       "mode", S_IDX_MIN, "the index opens within {tol:%} of its 09:15-09:29 low (high) and the 09:29 close is above "
+       "(below) the open ({mode} from 09:30)"),
+    _b("idx_candle2", "idx_minute", "be:r_idx_min_candle2", {"buf": (0.0, 0.001), "mode": ("cont", "fade")}, "o0945",
+       "mode", S_IDX_MIN, "the index's 09:30-09:44 candle takes out the first candle's high (low) by >= {buf:%} and "
+       "closes back below (above) its close ({mode} the failed break from 09:45)"),
+    _b("idx_aft_trend", "idx_minute", "be:r_idx_min_aft_trend", {"x": (0.004, 0.008), "mode": ("cont", "fade")},
+       "o1430", "mode", S_IDX_MIN, "09:44 -> 14:29 the index moved >= {x:%} on the day's side ({mode} from 14:30)"),
+]
+IDX_MIN_EXITS = [("time", "o1515"), ("bracket", 0.005, 3.0), ("bracket", 0.0025, 3.0), ("signal", "vwap")]
+BG26_BLOCKS = frozenset(b.name for b in BLOCKS_BG26_IDXMIN)
+BLOCK.update({b.name: b for b in BLOCKS_BG26_IDXMIN})
+OPTION_STRUCTURES_BG26 = ("short_straddle", "iron_fly")
+BG26_TWIN = {"short_strangle": "short_straddle", "iron_condor": "iron_fly"}
+IRON_FLY_WING_PCT = 0.03
+NEUTRAL_BG26_BLOCKS = ("vix_drop", "idx_calm", "idx_expiry_week", "idx_oi_support", "idx_oi_resist")
 BLOCK.update({b.name: b for b in BLOCKS_BG23 + BLOCKS_BG23_IDX})
 # builder/v11 (bg11): the futures agent's BUY side. Until bg10 the futures agent took only the sell / against / day
 # side of the daily stock blocks; every long-only daily stock block (bg1 .. bg10; scheduled-event blocks excluded:
@@ -875,6 +916,10 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        st = self.structure.split(":")[0]
+        if self.block in BG26_BLOCKS or (self.agent == "options" and st in OPTION_STRUCTURES_BG26) or (
+                self.agent == "options" and self.block in NEUTRAL_BG26_BLOCKS and st in OPTION_STRUCTURES["neutral"]):
+            return GRAMMAR_V26                # a bg26 sentence exists only in bg26: always new
         if self.agent == "options" and self.structure.split(":")[0] in OPTION_STRUCTURES_BG25:
             return GRAMMAR_V25                # a directional option-selling sentence exists only in bg25: always new
         if self.agent == "options" and self.structure.split(":")[0] in OPTION_STRUCTURES_BG24:
@@ -942,7 +987,8 @@ class Candidate:
     def v1_key(self) -> str | None:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
-        if self.structure.split(":")[0] in OPTION_STRUCTURES_BG24 + OPTION_STRUCTURES_BG25:
+        if self.structure.split(":")[0] in OPTION_STRUCTURES_BG24 + OPTION_STRUCTURES_BG25 or \
+                self.version == GRAMMAR_V26:
             return None                      # bg24 OTM option buying is new: no twin in bg1 / bg2
         if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS | BG17_BLOCKS | BG18_BLOCKS | BG19_BLOCKS | BG20_BLOCKS | BG21_BLOCKS | BG22_BLOCKS | BG23_BLOCKS or (
                 self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
@@ -1126,6 +1172,8 @@ def grammar(agent: str, version: str | None = None) -> list:
         return _grammar_bg24(agent)
     if version == GRAMMAR_V25:
         return _grammar_bg25(agent)
+    if version == GRAMMAR_V26:
+        return _grammar_bg26(agent)
     if version not in (GRAMMAR_V2, GRAMMAR_V3):
         raise KeyError(version)
     out = []
@@ -1237,6 +1285,44 @@ def _grammar_bg9(agent: str) -> list:
                                 if ex[0] == "opt_signal":
                                     ex = ("opt_signal", "vix_pct50")
                                 rows.append((inst, "opt", b.name, p, "close", ex, f"{st}:{exp}"))
+    extra = []
+    for row in rows:
+        for u in universes_for(agent, row[2], row[0]):
+            extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+def _grammar_bg26(agent: str) -> list:
+    """bg25 byte for byte, then
+      futures  BLOCKS_BG26_IDXMIN on NIFTY / BANKNIFTY futures: every parameter, entry at the block's ready time,
+               IDX_MIN_EXITS
+      options  an ATM short_straddle / iron_fly twin of every short_strangle / iron_condor sentence (same instrument,
+               block, parameters, expiry, exit, universe, size), then NEUTRAL_BG26_BLOCKS with every neutral structure
+               (short strangle, iron condor, short straddle, iron fly) x weekly / monthly x every options exit (the
+               signal exit = VIX back under its median, as every neutral sentence)
+      others   nothing"""
+    base = grammar(agent, GRAMMAR_V25)
+    rows = []
+    if agent == "futures":
+        for b in BLOCKS_BG26_IDXMIN:
+            for inst in ("NIFTY", "BANKNIFTY"):
+                for p in b.combos():
+                    for ex in IDX_MIN_EXITS:
+                        rows.append((inst, "fut", b.name, p, b.ready, ex, ""))
+    if agent == "options":
+        twins = [row[:6] + (BG26_TWIN[row[6].split(":")[0]] + ":" + row[6].split(":", 1)[1],) + row[7:]
+                 for row in base if row[6].split(":")[0] in BG26_TWIN]
+        for name in NEUTRAL_BG26_BLOCKS:
+            b = BLOCK[name]
+            for inst in ("NIFTY", "BANKNIFTY"):
+                for p in b.combos():
+                    for st in OPTION_STRUCTURES["neutral"] + OPTION_STRUCTURES_BG26:
+                        for exp in OPTION_EXPIRY:
+                            for ex in _exits(agent):
+                                if ex[0] == "opt_signal":
+                                    ex = ("opt_signal", "vix_pct50")
+                                rows.append((inst, "opt", b.name, p, "close", ex, f"{st}:{exp}"))
+        base = base + twins
     extra = []
     for row in rows:
         for u in universes_for(agent, row[2], row[0]):
@@ -2060,6 +2146,8 @@ def describe(c: Candidate) -> str:
                                  f"signal is bearish)",
                 "short_otm": f"sell the put {OTM_PCT * 100:.0f} % out of the money, naked (the call if the signal "
                              f"is bearish)",
+                "short_straddle": "sell the at-the-money call and put (short straddle, naked)",
+                "iron_fly": f"sell the at-the-money straddle with {IRON_FLY_WING_PCT * 100:.0f} % wings (iron fly)",
                 "debit_spread": "buy a 2 %-wide debit spread in the signal's direction (bull call / bear put)",
                 "short_strangle": "sell a 4 %-out-of-the-money strangle",
                 "iron_condor": "sell a 4 % strangle with 3 % wings (iron condor)"}[st]

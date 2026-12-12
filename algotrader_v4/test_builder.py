@@ -4453,6 +4453,149 @@ def test_rule_v25_pinned_and_v24_unchanged():
             assert r.get(k) == r24[k], k
 
 
+def test_bg26_straddle_and_iron_fly_plans_and_lots():
+    from types import SimpleNamespace
+    k = np.arange(23500.0, 26550.0, 50.0)
+    c = SimpleNamespace(spot=25010.0, expiry=20210128, strike=k, ce_close=np.full(len(k), 10.0),
+                        pe_close=np.full(len(k), 10.0), ce_vol=np.full(len(k), 5.0), pe_vol=np.full(len(k), 5.0))
+    legs = lambda p: [(l.typ, l.strike, l.side) for l in p.legs]          # noqa: E731
+    assert legs(BO.make_plan(c, "short_straddle", +1, "expiry")) == [("CE", 25000.0, -1), ("PE", 25000.0, -1)]
+    assert legs(BO.make_plan(c, "short_straddle", -1, "expiry")) == [("CE", 25000.0, -1), ("PE", 25000.0, -1)]
+    assert legs(BO.make_plan(c, "iron_fly", +1, "expiry")) == [("CE", 25000.0, -1), ("PE", 25000.0, -1),
+                                                               ("CE", 25750.0, 1), ("PE", 24250.0, 1)]
+    c.ce_vol[k > 25000.0] = 0.0                      # no traded call wing -> no iron fly (the straddle still trades)
+    assert BO.make_plan(c, "iron_fly", +1, "expiry") is None
+    assert BO.make_plan(c, "short_straddle", +1, "expiry") is not None
+    cfg = BO.OPTION_SIZES["c10"]
+    n, b = BO.option_lots("iron_fly", [("CE", 25000.0, -1), ("PE", 25000.0, -1), ("CE", 25750.0, 1),
+                                       ("PE", 24250.0, 1)], [200.0, 200.0, 20.0, 20.0], 75, "NIFTY", 25010.0, cfg)
+    assert b["rule"] == "max_loss" and b["per_lot_rs"] == (750.0 - 360.0) * 75 and n == int(100000 // (390.0 * 75))
+    n, b = BO.option_lots("short_straddle", [("CE", 25000.0, -1), ("PE", 25000.0, -1)], [200.0, 200.0], 75, "NIFTY",
+                          25010.0, cfg)
+    assert b["rule"] == "naked_margin" and n == int(500000 // (0.12 * 25010.0 * 75))
+    opts = G.cell_grammar("options", "RISING", "bg26")
+    fly = next(x for x in opts if x.structure.startswith("iron_fly"))
+    sd = next(x for x in opts if x.structure.startswith("short_straddle"))
+    assert B.capital_per_position(fly.to_json()) == (100000.0, "max loss")
+    assert B.capital_per_position(sd.to_json()) == (500000.0, "naked margin")
+    assert "iron fly" in G.describe(fly) and "straddle" in G.describe(sd)
+
+
+def test_bg26_adds_index_minute_futures_and_option_straddles():
+    for a in G.AGENTS:
+        g25, g26 = G.grammar(a, "bg25"), G.grammar(a, "bg26")
+        assert g26[:len(g25)] == g25, a
+        if a not in ("futures", "options"):
+            assert g26 == g25, a
+    new_f = G.grammar("futures", "bg26")[len(G.grammar("futures", "bg25")):]
+    assert len(new_f) == 7 * 4 * 2 * len(G.IDX_MIN_EXITS) == 224
+    assert {r[2] for r in new_f} == G.BG26_BLOCKS and {r[0] for r in new_f} == {"NIFTY", "BANKNIFTY"}
+    assert all(r[1] == "fut" and r[4] == G.BLOCK[r[2]].ready and r[7] == "INDEX" and r[8] == "" for r in new_f)
+    g25o = G.grammar("options", "bg25")
+    new_o = G.grammar("options", "bg26")[len(g25o):]
+    twins = [r for r in g25o if r[6].split(":")[0] in ("short_strangle", "iron_condor")]
+    assert new_o[:len(twins)] == [r[:6] + ({"short_strangle": "short_straddle", "iron_condor": "iron_fly"}[
+        r[6].split(":")[0]] + ":" + r[6].split(":")[1],) + r[7:] for r in twins]
+    neu = new_o[len(twins):]
+    assert {r[2] for r in neu} == set(G.NEUTRAL_BG26_BLOCKS)
+    assert {r[6].split(":")[0] for r in neu} == {"short_strangle", "iron_condor", "short_straddle", "iron_fly"}
+    assert all(r[5][0] != "opt_signal" or r[5] == ("opt_signal", "vix_pct50") for r in neu)
+    assert sum(G.grammar_sizes("bg26").values()) - sum(G.grammar_sizes("bg25").values()) == 224 + len(new_o) == 1568
+    c26 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg26") if c.version == "bg26"]
+    assert len(c26) == 4 * 1568 == len({c.key for c in c26})
+    assert all(json.loads(c.key)[0] == "bg26" and c.v1_key is None for c in c26)
+    old = {c.key for a in G.AGENTS for c in G.cell_grammar(a, "RISING", "bg25")}
+    assert all(c.version != "bg26" for a in G.AGENTS for c in G.cell_grammar(a, "RISING", "bg25"))
+    assert not old & {c.key for c in c26}
+    for v in G.VERSIONS[:G.VERSIONS.index("bg26")]:
+        assert not any(r[6].split(":")[0] in G.OPTION_STRUCTURES_BG26 for r in G.grammar("options", v)), v
+        assert not any(r[2] in G.BG26_BLOCKS for r in G.grammar("futures", v)), v
+
+
+def test_bg26_index_minute_blocks_are_the_stock_functions_on_the_index_rows():
+    """r_idx_min_* = the unchanged stock block on the NIFTY 50 / NIFTY BANK rows of the minute grid: identical
+    triggers / sides there, nothing on any stock row; the engine's signals of a futures sentence sit on its own index."""
+    E = engine()
+    M = E.ctx.minute
+    idx = [M.six[n] for n in BE.F.INDEX_MIN]
+    pairs = {"r_idx_min_halfhour": "r_halfhour_mom", "r_idx_min_orb": "r_orb", "r_idx_min_open15": "r_open15",
+             "r_idx_min_ohl": "r_ohl", "r_idx_min_candle2": "r_candle2", "r_idx_min_aft_trend": "r_aft_trend"}
+    hits = 0
+    for b in G.BLOCKS_BG26_IDXMIN:
+        wrapped = BE.block_fn(b.fn)
+        stock = BE.EXTRA.get(pairs[b.fn[3:]]) or getattr(BE, pairs[b.fn[3:]])
+        for kw in b.combos():
+            kw = dict(kw)
+            t1, s1, _r1, _h1 = wrapped(E.ctx, **kw)
+            t1, s1 = np.asarray(t1), np.asarray(s1)
+            others = np.ones(M.shape[0], bool)
+            others[idx] = False
+            assert not t1[others].any(), (b.name, kw)
+            class _Ix:
+                def __init__(s_, ctx):
+                    s_._c = ctx
+                    s_.minute = BE._IndexRowsPanel(ctx.minute)
+                def __getattr__(s_, k):
+                    return getattr(s_._c, k)
+            t2, s2, _r2, _h2 = stock(_Ix(E.ctx), **kw)
+            t2, s2 = np.asarray(t2), np.asarray(s2)
+            assert (t1[idx] == t2[idx]).all() and (np.where(t1[idx], s1[idx] if s1.ndim else s1, 0) ==
+                                                  np.where(t2[idx], s2[idx] if s2.ndim else s2, 0)).all(), b.name
+            hits += int(t1[idx].sum())
+        for inst, row in (("NIFTY", "_NIFTY50_min"), ("BANKNIFTY", "_NIFTYBANK_min")):
+            c = next(x for x in G.cell_grammar("futures", "RISING", "bg26") if x.block == b.name and
+                     x.instrument == inst)
+            assert set(E.signals(c, mtype=None)["s"].tolist()) <= {M.six[row]}, (b.name, inst)
+    assert hits > 100, hits
+    assert BE.block_fn("be:r_orb") is not BE.block_fn("be:r_idx_min_orb")
+
+
+def test_live_index_minute_signal_equals_the_engine():
+    """Live support parity for the futures agent's bg26 index minute rules (bld_promoted's all-day path, index rows):
+    the engine's block on the live panel (history + today's column cut at the entry minute) triggers exactly the
+    engine's side for that day."""
+    from stratlab import builder_live as BL
+    E = engine()
+    M = E.ctx.minute
+    checked = days_with = 0
+    for b in G.BLOCKS_BG26_IDXMIN:
+        for inst in ("NIFTY", "BANKNIFTY"):
+            c = next(x for x in G.cell_grammar("futures", "RISING", "bg26") if x.block == b.name and
+                     x.instrument == inst)
+            assert c.entry in BL.LIVE_ENTRIES
+            sig = E.signals(c, mtype=None)
+            ts = sorted({int(t) for t in sig["t"].tolist() if int(t) > BL.HIST + 1})
+            quiet = sorted(set(range(BL.HIST + 2, len(E.mcal))) - set(ts))
+            for t in ts[:2] + ts[-1:] + quiet[:1]:
+                d = int(E.mcal[t])
+                want = [(inst, int(sd)) for tt, sd in zip(sig["t"].tolist(), sig["side"].tolist()) if int(tt) == t]
+                rows = BL.minute_rows(E, c, None)
+                hist = BL.minute_history(E, rows, upto=t)
+                today = {}
+                for i in rows:
+                    bars = _day_bars(E, M.syms[i], d)
+                    if bars is not None:
+                        today[M.syms[i]] = BL.today_fields(bars, M.f["pc"][i, t], d, G.ENTRY_ALL[c.entry])
+                got = BL.minute_signal(c, hist, today, d, None)
+                assert [(x[0], x[1]) for x in got] == want, (b.name, inst, d, got, want)
+                checked += 1
+                days_with += bool(want)
+    assert checked >= 40 and days_with >= 30, (checked, days_with)
+
+
+def test_rule_v26_pinned_and_v25_unchanged():
+    r = B.load_rule(B.RULE_FILE_V26)
+    assert r["_sha256"] == B.RULE_SHA256_V26 == hashlib.sha256((HERE / "builder_rule_v26.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v26" and r["supersedes"]["sha256"] == B.RULE_SHA256_V25
+    assert r["grammar"]["version"] == "bg26" and r["grammar"]["sha256"] == G.grammar_sha256("bg26")
+    r25 = B.load_rule(B.RULE_FILE_V25)
+    assert r25["grammar"]["sha256"] == G.grammar_sha256("bg25"), "bg25 unchanged"
+    for k in r25:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r25[k], k
+
+
 def test_options_live_step_equals_the_engine_one_session_later():
     """Live support parity (agents/builder_promoted options path): what live_step decides for session D+1 on data cut
     at D - the entry's legs, the exit (expiry / hold / manage) or holding on - is exactly what the options engine does
@@ -4468,11 +4611,11 @@ def test_options_live_step_equals_the_engine_one_session_later():
         return cache[d]
     lo = int(E.dcal[250])
     cands = {}
-    for c in G.cell_grammar("options", "RISING", "bg25"):
+    for c in G.cell_grammar("options", "RISING", CUR_G):
         if c.instrument == "NIFTY" and c.block in ("fii_flow", "vrp_rich") and c.structure.endswith(":weekly"):
             cands.setdefault((c.structure, c.exit[0]), c)
     assert {k[0].split(":")[0] for k in cands} == {"long_atm", "long_otm", "debit_spread", "credit_spread", "short_otm",
-                                                   "short_strangle", "iron_condor"}
+                                                   "short_strangle", "iron_condor", "short_straddle", "iron_fly"}
     seen = {"entry": 0, "legs": 0, "exit": 0, "hold": 0}
     for (_st, _ex), c in sorted(cands.items()):
         sig_days = sorted({int(t) for t in E.signals(c)["t"].tolist() if 260 < int(t) < len(E.dcal) - 4})
