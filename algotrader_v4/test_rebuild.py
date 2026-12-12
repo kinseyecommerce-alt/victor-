@@ -821,6 +821,89 @@ def test_builder_watchlist_tier_trades_small_and_separately():
         assert row.get("tier") == "watchlist", row
 
 
+def test_builder_promoted_trades_minute_next_morning_and_index_futures_rules():
+    """The all-day path (enter_minute): an 11:00 surge rule decided on today's bars (the engine's block on the live
+    panel) enters at the 11:00 bar open and exits by the engine's walk; a next-morning (prev_eod) rule enters from
+    the forward plan's pending list at the 09:20 bar open; a NIFTY index-futures rule (idx_daily) enters at the
+    index open at one lot with futures costs and exits at the engine's trade. Each entry minute runs once."""
+    import asyncio
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+    import numpy as np
+    import agents.builder_promoted as BP
+    from stratlab import builder_grammar as G, datagen_features as F, minute_extra as MX, sim
+    a = ALL_AGENTS["bld_promoted"]
+    surge = {"agent": "intraday", "mtype": "RISING", "block": "surge", "params": [["x", 0.03], ["mode", "cont"]],
+             "entry": "o1100", "exit": ["time", "o1430"], "instrument": "STOCKS", "product": "mis", "structure": "",
+             "universe": "NIFTY100", "size": "c10"}
+    nxt = dict(surge, block="high52", params=[["x", 0.01]], entry="o0920")
+    idx = {"agent": "futures", "mtype": "RISING", "block": "idx_ema_up", "params": [["pair", "10_30"], ["mode", "up"]],
+           "entry": "next_open", "exit": ["hold", 1], "instrument": "NIFTY", "product": "fut", "structure": "",
+           "universe": "INDEX"}
+    late = dict(surge, entry="o1521", exit=["overnight"])
+    for cj, kind in ((surge, BP.is_minute_rule), (nxt, BP.is_minute_rule), (idx, BP.is_idx_daily)):
+        c = G.Candidate.from_json(cj)
+        assert kind(c) and BP.supported(c) == (True, ""), cj
+    assert BP.supported(G.Candidate.from_json(late))[0] is False, "15:21 overnight rules stay forward-tested"
+    rules = [{"id": "bldM", "cand": surge, "universe_names": ["AAA", "BBB"], "universe": "NIFTY100", "ok": True,
+              "why": ""},
+             {"id": "bldN", "cand": nxt, "universe_names": ["AAA", "BBB"], "universe": "NIFTY100", "ok": True, "why": ""},
+             {"id": "bldI", "cand": idx, "universe_names": [], "universe": "INDEX", "ok": True, "why": ""}]
+    syms = ["AAA", "BBB", "_NIFTY50_min", "_NIFTYBANK_min"]
+    keys = list(F.MIN_FIELDS) + list(MX.EXTRA_MIN_FIELDS)
+    hist = {"syms": syms, "cal": [20261125], "special": [],
+            "fields": {k: [[375.0 if k == "nb" else float("nan")] for _ in syms] for k in keys}}
+
+    def bars(path):                                   # 09:15 .. 15:29, one price per minute
+        tt = np.arange(555, 930)
+        px = np.array([path(t) for t in tt], float)
+        return {"tt": tt, "o": px, "h": px + 0.1, "l": px - 0.1, "c": px, "v": np.full(len(tt), 1000.0)}
+    day = {"AAA": bars(lambda t: 100.0 if t < 600 else (104.0 if t < 870 else 106.0)),
+           "BBB": bars(lambda t: 200.0 if t < 560 else 198.0),
+           "_NIFTY50_min": bars(lambda t: 26000.0), "_NIFTYBANK_min": bars(lambda t: 59000.0)}
+    plan = {"last_daily": 20261125, "minute_hist": hist, "pending": {"bldN": [["BBB", -1, 0.4]],
+                                                                    "bldI": [["NIFTY", 1, 1.0]]}, "trades": {}}
+    ist = ZoneInfo("Asia/Kolkata")
+    with isolated_book(), kite_paper(), patch.object(settings, "validated_builder_promoted_enabled", True), \
+            patch.object(BP, "promoted_rules", lambda: [dict(r) for r in rules]), \
+            patch.object(BP, "forward_plan", lambda d: plan), \
+            patch.object(BP, "market_labels", lambda d: {20261125: "RISING"}), \
+            patch.object(BP, "prev_closes", lambda names, d: {"AAA": 100.0, "BBB": 200.0, "_NIFTY50_min": 26000.0,
+                                                                "_NIFTYBANK_min": 59000.0}), \
+            patch.object(BP, "day_minutes_many", lambda names, d: {n: day[n] for n in names if n in day}), \
+            patch.object(BP, "day_minutes", lambda s, d: day[BP.BL.INDEX_ROWS.get({"NIFTY 50": "NIFTY"}.get(s, s), s)]), \
+            patch.object(BP.VD, "quotes", lambda ins: {"NIFTY 50": {"open": 26010.0, "ltp": 26020.0}}), \
+            patch.object(BP.VD, "price_adjusting_actions", lambda s, d: []):
+        a.state.running = True
+        out = asyncio.run(a.enter(_dt(2026, 11, 26, 9, 15, 5, tzinfo=ist)))
+        assert out["swing"]["entered"] == ["bldI:NIFTY"], out
+        ni = [p for p in a.positions() if p.meta.get("rule") == "bldI"][0]
+        assert ni.symbol == "NIFTY 50" and ni.qty == sim.LOT_SIZES["NIFTY"] and ni.product == "NRML"
+        assert ni.meta["cost_kind"] == "future" and ni.meta["esym"] == "NIFTY" and ni.entry_px >= 26010.0
+        assert asyncio.run(a.enter_minute(_dt(2026, 11, 26, 9, 18, 8, tzinfo=ist)))["entered"] == []
+        o1 = asyncio.run(a.enter_minute(_dt(2026, 11, 26, 9, 21, 8, tzinfo=ist)))
+        assert o1["entered"] == ["bldN:BBB"] and o1["entries"] == ["o0920"], o1
+        bb = [p for p in a.positions() if p.symbol == "BBB"][0]
+        assert bb.side == "SELL" and bb.product == "MIS" and bb.meta["entry"] == "o0920" and bb.meta["kind"] == "minute"
+        assert asyncio.run(a.enter_minute(_dt(2026, 11, 26, 9, 22, 8, tzinfo=ist)))["entered"] == [], "once a day"
+        o2 = asyncio.run(a.enter_minute(_dt(2026, 11, 26, 11, 1, 8, tzinfo=ist)))
+        assert o2["entered"] == ["bldM:AAA"], o2                    # 104 / 100 - 1 = 4 % >= 3 % by 10:59; BBB -1 %
+        aa = [p for p in a.positions() if p.symbol == "AAA"][0]
+        assert aa.side == "BUY" and aa.qty == int(500_000 // 104.0) and aa.meta["deadline_min"] == 870
+        assert asyncio.run(a.exit_due(_dt(2026, 11, 26, 14, 0, 20, tzinfo=ist))) == [], "before the 14:30 exit"
+        gone = asyncio.run(a.exit_due(_dt(2026, 11, 26, 14, 31, 20, tzinfo=ist)))
+        assert sorted(gone) == ["AAA", "BBB"], gone
+        ra = [r for r in a.ledger_rows() if r["symbol"] == "AAA"][-1]
+        assert ra["exit"] == 106.0, ra                              # the 14:30 bar open (engine: o1430)
+        assert [p.symbol for p in a.positions()] == ["NIFTY 50"], "the index position waits for the engine"
+        tr = ["bldI", "NIFTY", 20261126, 1, "09:15", 26010.0, 20261127, "15:29", 26200.0, 65, "future", 0, 0, "time"]
+        with patch.object(BP, "forward_plan", lambda d: {"last_daily": 20261126, "pending": {}, "trades": {"bldI": [tr]}}):
+            sw = asyncio.run(a._swing(_dt(2026, 11, 27).date(), [rules[2]]))
+        assert sw["exited"] == ["NIFTY 50"] and a.positions() == [], sw
+        rn = [r for r in a.ledger_rows() if r.get("rule") == "bldI"][-1]
+        assert rn["exit"] == 26200.0 and rn.get("cost_kind") == "future", rn
+
+
 def test_approval_mode_gates_entries_by_day_ticket():
     import approvals as AP
     import trading_state as TS

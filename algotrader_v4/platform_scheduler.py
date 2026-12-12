@@ -84,8 +84,14 @@ class PlatformScheduler:
         # the builder's promoted strategies: entry 09:15:05 (in _validated_open), exits on their own clock
         self._sched.add_job(self._validated_bld_exit, "cron", hour="9", minute="16-59", second=20,
                             day_of_week=VALIDATED_DOW, id="validated_bld_exit", misfire_grace_time=50)
-        self._sched.add_job(self._validated_bld_exit, "cron", hour=15, minute="16,20,25", second=20,
+        self._sched.add_job(self._validated_bld_exit, "cron", hour="10-14", minute="*", second=20,
+                            day_of_week=VALIDATED_DOW, id="validated_bld_exit_day", misfire_grace_time=50)
+        self._sched.add_job(self._validated_bld_exit, "cron", hour=15, minute="0-25", second=20,
                             day_of_week=VALIDATED_DOW, id="validated_bld_exit_eod", misfire_grace_time=120)
+        # all-day minute rules (09:15 .. 14:30 entries on today's bars, prev_eod next-morning rules): every minute,
+        # the agent acts only right after an entry minute (enter_minute)
+        self._sched.add_job(self._validated_bld_minute, "cron", hour="9-14", minute="*", second=8,
+                            day_of_week=VALIDATED_DOW, id="validated_bld_minute", misfire_grace_time=50)
         # the builder's promoted OPTION rules: exits + entries at 15:24 (forward plan), a retry for unquoted legs 15:27
         self._sched.add_job(self._validated_bld_options, "cron", hour=15, minute="24,27", second=30,
                             day_of_week=VALIDATED_DOW, id="validated_bld_options", misfire_grace_time=60)
@@ -389,6 +395,10 @@ class PlatformScheduler:
         a = self._validated_agents().get("bld_promoted")
         if a is not None and a.positions():
             await self._validated_call("bld_promoted", "exit_due")
+
+    async def _validated_bld_minute(self) -> None:
+        if _trading_today():
+            await self._validated_call("bld_promoted", "enter_minute")
 
     async def _validated_bld_options(self) -> None:
         if _trading_today():
