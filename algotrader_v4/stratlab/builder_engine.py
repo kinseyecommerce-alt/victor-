@@ -2193,6 +2193,44 @@ def r_stk_oi_wall(ctx, mode: str, x: float = 0.0):
         return F._out((pw > x) & (pw1 <= 0), -1, _fin(pw))
 
 
+# ── builder/v26 (bg26): the minute blocks on the INDEX rows (NIFTY / BANKNIFTY futures, futures agent) ──────────────
+# The stock functions are reused unchanged on a read-only view of the minute panel whose `stocks` are the two index rows
+# (datagen_features.INDEX_MIN), so an index block decides exactly like its stock twin on the index's own 1-minute bars
+# (no volume field is read by any of them).
+class _IndexRowsPanel:
+    def __init__(self, M):
+        self._M = M
+        self.stocks = np.array([M.six[n] for n in F.INDEX_MIN if n in M.six], np.int64)
+
+    def __getattr__(self, k):
+        return getattr(self._M, k)
+
+
+class _IndexRowsCtx:
+    def __init__(self, ctx):
+        self._ctx = ctx
+        self.minute = _IndexRowsPanel(ctx.minute)
+
+    def __getattr__(self, k):
+        return getattr(self._ctx, k)
+
+
+def _on_index(fn):
+    def r(ctx, **kw):
+        return fn(_IndexRowsCtx(ctx), **kw)
+    r.__name__ = "r_idx_min_" + fn.__name__[2:]
+    r.__doc__ = f"bg26: {fn.__name__} on the index rows of the minute grid."
+    return r
+
+
+r_idx_min_halfhour = _on_index(r_halfhour_mom)
+r_idx_min_orb = _on_index(r_orb)
+r_idx_min_open15 = _on_index(r_open15)
+r_idx_min_ohl = _on_index(r_ohl)
+r_idx_min_candle2 = _on_index(r_candle2)
+r_idx_min_aft_trend = _on_index(r_aft_trend)
+
+
 EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
@@ -2224,7 +2262,10 @@ EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_
          "r_engulf": r_engulf, "r_hammer": r_hammer, "r_pocket_pivot": r_pocket_pivot, "r_rs_line": r_rs_line,
          "r_squeeze": r_squeeze, "r_mfi": r_mfi, "r_obv": r_obv, "r_idx_engulf": r_idx_engulf,
          "r_idx_squeeze": r_idx_squeeze, "r_idx_pcr": r_idx_pcr, "r_idx_oi_wall": r_idx_oi_wall,
-         "r_stk_pcr": r_stk_pcr, "r_stk_oi_wall": r_stk_oi_wall}
+         "r_stk_pcr": r_stk_pcr, "r_stk_oi_wall": r_stk_oi_wall,
+         "r_idx_min_halfhour": r_idx_min_halfhour, "r_idx_min_orb": r_idx_min_orb,
+         "r_idx_min_open15": r_idx_min_open15, "r_idx_min_ohl": r_idx_min_ohl,
+         "r_idx_min_candle2": r_idx_min_candle2, "r_idx_min_aft_trend": r_idx_min_aft_trend}
 
 
 def block_fn(name: str):

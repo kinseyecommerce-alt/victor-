@@ -25,6 +25,8 @@ D's close). Structures (the side of a directional block picks calls / puts):
   debit_spread    buy ATM, sell the strike nearest spot x (1 +- 2 %), same type
   short_strangle  sell the CE nearest spot x 1.04 and the PE nearest spot x 0.96
   iron_condor     the strangle + long wings 3 % further out
+  short_straddle  (bg26) sell the ATM call and put (the strike nearest spot with both types traded), naked
+  iron_fly        (bg26) the straddle + long wings IRON_FLY_WING_PCT (3 %) further out, strictly OTM of the short
 Expiry: weekly = the nearest expiry alive >= 2 calendar days after D (else the next); monthly = options_r4's
 _monthly_chain (the first monthly expiry >= 10 days away).
 Exits: opt_hold h (close at the h-th session after entry; settlement first), opt_expiry, opt_bracket (previous
@@ -37,7 +39,8 @@ costs.size_rs.options). A bg1 / bg2 candidate trades 1 lot, as ever. A re-sized 
 from the entry fills only (option_lots; no later price is read), the same for every leg:
   long_atm, long_otm, debit_spread   max(1, floor(Rs 1,00,000 / net premium paid per lot))        - Rs 1 lakh of premium at risk
   iron_condor, credit_spread   max(1, floor(Rs 1,00,000 / max loss per lot)), max loss = (widest wing - net credit) x lot
-  short_strangle, short_otm (naked)   max(1, floor(Rs 5,00,000 / margin per lot)), margin = 12 % of spot notional per lot (the
+  iron_fly                 as iron_condor (max loss = widest wing - net credit)
+  short_strangle, short_otm, short_straddle (naked)   max(1, floor(Rs 5,00,000 / margin per lot)), margin = 12 % of spot notional per lot (the
                            lab's own estimate, options_vrp.NAKED_MARGIN_PCT; spot = the index close of the entry
                            session, else the mean of the two short strikes)
   cap                      at most `max_units_per_leg` units per leg (NIFTY 1,800 / BANKNIFTY 600: one un-sliced order
@@ -314,6 +317,17 @@ def make_plan(c, structure: str, side: int, exit_):
         if k is None or k2 is None or k2 == k:
             return None
         return O4._plan(c, legs, exit_, f"spot {c.spot:.1f}")
+    if structure in ("short_straddle", "iron_fly"):
+        k = O4._atm(c)
+        if k is None:
+            return None
+        legs = [("CE", k, -1), ("PE", k, -1)]
+        if structure == "iron_fly":
+            wc, wp = O4._wing(c, "CE", k, G.IRON_FLY_WING_PCT), O4._wing(c, "PE", k, G.IRON_FLY_WING_PCT)
+            if wc is None or wp is None:
+                return None
+            legs += [("CE", wc, +1), ("PE", wp, +1)]
+        return O4._plan(c, legs, exit_, f"spot {c.spot:.1f}")
     if structure in ("short_strangle", "iron_condor"):
         return O4._strangle_pct(c, 0.04, exit_, wing=0.03 if structure == "iron_condor" else None)
     raise KeyError(structure)
@@ -352,13 +366,16 @@ class _Signals:
         return k >= 0 and np.isfinite(self.vix_pct[k]) and self.vix_pct[k] < 0.5
 
 
+NEUTRAL = ("short_strangle", "iron_condor", "short_straddle", "iron_fly")      # side-free structures (bg26 adds two)
+
+
 def option_spec(E, cand, sid: str, entries: dict) -> N.OptionSpec:
     """entries: {entry session D: side (+1 / -1; neutral structures ignore it)}."""
     structure, expiry = cand.structure.split(":")
     exit_ = _exit_of(cand)
     sig = _Signals(E, cand.instrument)
     kind = cand.exit[0]
-    neutral = structure in ("short_strangle", "iron_condor")
+    neutral = structure in NEUTRAL
 
     def decide(ctx, p):
         sd = entries.get(int(ctx.date))
@@ -403,11 +420,11 @@ def option_lots(structure: str, legs: list, fills: list, lot: int, symbol: str, 
     net = sum(sd * f for (_t, _k, sd), f in zip(legs, fills))           # per unit: > 0 debit, < 0 credit
     if structure in ("long_atm", "long_otm", "debit_spread"):
         rule, budget, per_lot = "premium", float(cfg["premium_rs"]), net * lot
-    elif structure in ("iron_condor", "credit_spread"):
+    elif structure in ("iron_condor", "credit_spread", "iron_fly"):
         widths = [abs(a[1] - b[1]) for a in legs for b in legs if a[0] == b[0] and a[2] < 0 < b[2]]
         rule, budget = "max_loss", float(cfg["max_loss_rs"])
         per_lot = max(0.0, (max(widths) if widths else 0.0) + net) * lot    # widest wing - net credit
-    elif structure in ("short_strangle", "short_otm"):
+    elif structure in ("short_strangle", "short_otm", "short_straddle"):
         shorts = [k for _t, k, sd in legs if sd < 0]
         s = float(spot) if spot is not None and spot == spot and spot > 0 else sum(shorts) / max(1, len(shorts))
         rule, budget, per_lot = "naked_margin", float(cfg["naked_margin_rs"]), float(cfg["naked_margin_pct"]) * s * lot
