@@ -81,7 +81,7 @@ def evaluate(root: str, bid: str, source: str = "lab", data_root: str | None = N
     if jobs > 1:
         import multiprocessing as mp
         todo = [a for a in G.AGENTS if not os.path.exists(batch.p(f"discovery_{a}.json"))]
-        if any(c.agent == "options" for _i, c in cands):
+        if any(G.is_opt(c) for _i, c in cands):
             from stratlab import builder_options as BO
             BO.ensure_loaded(E)                         # build the compact option tables once, before forking
         _W["batch"] = batch

@@ -76,7 +76,8 @@ def is_idx_daily(c: G.Candidate) -> bool:
     """A futures-agent NIFTY / BANKNIFTY index-futures rule on the daily grid (decided on the evening's close, entered
     at the next open, the engine's daily exits): traded like a swing rule from the forward plan, booked at the index
     level with futures costs and one lot (sim.LOT_SIZES), exactly as the engine books it."""
-    return c.agent == "futures" and c.grid == "idx_daily" and c.instrument in ("NIFTY", "BANKNIFTY")
+    return (c.agent == "futures" or (c.agent == G.AGENT_BN and c.product == "fut")) and c.grid == "idx_daily" and \
+        c.instrument in ("NIFTY", "BANKNIFTY")
 
 
 def is_daily_plan(c: G.Candidate) -> bool:
@@ -131,7 +132,7 @@ def expiry_fixing_closes(underlying: str, expiry: date) -> list[float]:
 
 def is_option(c: G.Candidate) -> bool:
     """An options-agent rule on NIFTY / BANKNIFTY options (the builder's end-of-day options simulator)."""
-    return c.agent == "options" and c.instrument in OPTION_UNDERLYINGS
+    return G.is_opt(c) and c.instrument in OPTION_UNDERLYINGS
 
 
 def option_exit_reason(step: Optional[dict], entry_date: str, expiry: str, today: date) -> Optional[str]:

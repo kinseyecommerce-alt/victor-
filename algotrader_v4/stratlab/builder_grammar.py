@@ -63,6 +63,7 @@ import dataclasses
 import hashlib
 import itertools
 import json
+import re
 
 GRAMMAR_V1 = "bg1"
 GRAMMAR_V2 = "bg2"
@@ -90,11 +91,12 @@ GRAMMAR_V23 = "bg23"
 GRAMMAR_V24 = "bg24"
 GRAMMAR_V25 = "bg25"
 GRAMMAR_V26 = "bg26"
+GRAMMAR_V27 = "bg27"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
             GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14, GRAMMAR_V15,
             GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18, GRAMMAR_V19, GRAMMAR_V20, GRAMMAR_V21, GRAMMAR_V22, GRAMMAR_V23,
-            GRAMMAR_V24, GRAMMAR_V25, GRAMMAR_V26)
-GRAMMAR_VERSION = GRAMMAR_V26             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V24, GRAMMAR_V25, GRAMMAR_V26, GRAMMAR_V27)
+GRAMMAR_VERSION = GRAMMAR_V27             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -121,7 +123,20 @@ DAILY_UNIVERSES = ("TOP500", "NIFTY100", "NIFTY200")
 UNIVERSE_TEXT = {"NIFTY100": "NIFTY 100 stocks (the lab's 97)",
                  "NIFTY200": "NIFTY 200 stocks (the 97 + the added NIFTY 200 names)",
                  "TOP500": "the point-in-time top-500 stocks", "INDEX": "index"}
-AGENTS = ("intraday", "scalping", "swing", "options", "futures")
+AGENT_BN = "banknifty"          # builder/v27: the BANKNIFTY agent (index futures + options on BANK NIFTY's own signals)
+AGENTS = ("intraday", "scalping", "swing", "options", "futures", AGENT_BN)
+AGENTS_V1 = AGENTS[:5]          # the agents of bg1 .. bg26 (their grammars, fingerprints and draws never change)
+
+
+def agents_of(version: str | None = None) -> tuple:
+    """The agents a grammar version has: bg1 .. bg26 the first five, bg27 on adds the BANKNIFTY agent."""
+    version = version or GRAMMAR_VERSION
+    return AGENTS if VERSIONS.index(version) >= VERSIONS.index(GRAMMAR_V27) else AGENTS_V1
+
+
+def is_opt(c) -> bool:
+    """An options sentence (the options agent's, and the BANKNIFTY agent's option sentences): product "opt"."""
+    return c.product == "opt"
 MARKET_TYPES = ("RISING", "FALLING", "SIDEWAYS", "HIGH_VOL")
 PER_CELL = 20
 BATCH_SIZE = len(AGENTS) * len(MARKET_TYPES) * PER_CELL          # 400
@@ -828,6 +843,48 @@ OPTION_STRUCTURES_BG26 = ("short_straddle", "iron_fly")
 BG26_TWIN = {"short_strangle": "short_straddle", "iron_condor": "iron_fly"}
 IRON_FLY_WING_PCT = 0.03
 NEUTRAL_BG26_BLOCKS = ("vix_drop", "idx_calm", "idx_expiry_week", "idx_oi_support", "idx_oi_resist")
+
+# builder/v27 (bg27, 12 Dec 2026): the BANKNIFTY AGENT (the owner's request) - every sentence trades BANK NIFTY only
+# (BANKNIFTY futures 1 real lot, BANKNIFTY options c10) on BANK NIFTY's OWN signals; until bg26 every index block read
+# NIFTY 50's close for both indices:
+#   daily  BLOCKS_BN_DAILY: each NIFTY-close index block (RSI(2), streaks, 200-day cross, breakouts, gaps that hold,
+#          EMA / MACD / time-series momentum, RSI(14), Bollinger, Donchian, RSI vs its mean, consolidation breaks,
+#          3-session momentum, MA bounce, weekend reversal, calm, engulfing, squeeze) recomputed on BANK NIFTY's daily
+#          bars (builder_engine.r_bn_*), and bn_rel (BANK NIFTY vs NIFTY 50 relative return) - as futures (every
+#          futures exit; time-series momentum its TSMOM_EXITS) and options (directional structures long ATM / debit
+#          spread / long OTM / credit spread / naked short OTM; bn_idx_calm also the neutral strangle / condor /
+#          straddle / iron fly), weekly / monthly, every options exit
+#   minute BLOCKS_BN_MIN: BANK NIFTY's first 5 / 15 / 30 minutes vs NIFTY 50's (relative opening strength, cont / fade,
+#          index-minute + scalping exits) and bg26's index minute blocks on BANK NIFTY with SCALPING exits (time 5-25
+#          minutes, 0.3 / 0.5 % stops 1:2 / 1:3 within 30 minutes, VWAP within 30 minutes)
+S_BN = ("BANK NIFTY is the most traded Indian derivative underlying and moves on its own drivers (rates, credit, a "
+        "dozen heavyweight banks): its own trend, reversal and range signals can differ from NIFTY 50's, which every "
+        "earlier index block read for both indices.")
+S_BN_REL = ("Leadership between banks and the broad market persists (sector momentum) or mean-reverts (pairs-style "
+            "spread reversion) - the relative move of BANK NIFTY against NIFTY 50 decides the trade.")
+BN_DAILY_FNS = ("be:r_idx_rsi2", "be:r_idx_streak", "be:r_idx_ma200", "be:r_idx_breakout", "be:r_idx_gap_hold",
+                "be:r_idx_ema_cross", "be:r_idx_macd", "be:r_idx_tsmom", "be:r_idx_rsi14", "be:r_idx_boll",
+                "be:r_idx_donchian", "be:r_idx_rsi_sma", "be:r_idx_consol", "be:r_idx_mom3", "be:r_idx_ma_bounce",
+                "be:r_idx_weekend_rev", "be:r_idx_calm", "be:r_idx_engulf", "be:r_idx_squeeze")
+BLOCKS_BN_DAILY = [dataclasses.replace(b, name="bn_" + b.name, fn="be:r_bn_" + b.fn[5:], story=S_BN,
+                                       text=re.sub(r"(?<!BANK )NIFTY(?: 50)?", "BANK NIFTY", b.text))
+                   for b in list(BLOCK.values()) if b.grid == "idx_daily" and b.fn in BN_DAILY_FNS]
+BLOCKS_BN_DAILY.append(_b("bn_rel", "idx_daily", "be:r_bn_rel", {"n": (1, 5), "x": (0.01, 0.02), "mode": ("cont", "fade")},
+                          "", "mode", S_BN_REL, "BANK NIFTY's {n}-session return minus NIFTY 50's is >= {x:%} in size "
+                          "({mode}, from the next open)"))
+BLOCKS_BN_MIN = [
+    _b("bn_rel_open5", "idx_minute", "be:r_idx_min_rel_open", {"win": ("5",), "x": (0.002, 0.004),
+                                                               "mode": ("cont", "fade")}, "o0920", "mode", S_BN_REL,
+       "BANK NIFTY's 09:15 -> 09:19 return minus NIFTY 50's is >= {x:%} in size ({mode} from 09:20)"),
+    _b("bn_rel_open15", "idx_minute", "be:r_idx_min_rel_open", {"win": ("15",), "x": (0.003, 0.006),
+                                                                "mode": ("cont", "fade")}, "o0930", "mode", S_BN_REL,
+       "BANK NIFTY's 09:15 -> 09:29 return minus NIFTY 50's is >= {x:%} in size ({mode} from 09:30)"),
+    _b("bn_rel_open30", "idx_minute", "be:r_idx_min_rel_open30", {"x": (0.004, 0.008), "mode": ("cont", "fade")},
+       "o0945", "mode", S_BN_REL, "BANK NIFTY's 09:15 -> 09:44 return minus NIFTY 50's is >= {x:%} in size ({mode} "
+       "from 09:45)"),
+]
+BN_BLOCKS = frozenset(b.name for b in BLOCKS_BN_DAILY + BLOCKS_BN_MIN)
+BLOCK.update({b.name: b for b in BLOCKS_BN_DAILY + BLOCKS_BN_MIN})
 BLOCK.update({b.name: b for b in BLOCKS_BG23 + BLOCKS_BG23_IDX})
 # builder/v11 (bg11): the futures agent's BUY side. Until bg10 the futures agent took only the sell / against / day
 # side of the daily stock blocks; every long-only daily stock block (bg1 .. bg10; scheduled-event blocks excluded:
@@ -916,6 +973,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.agent == AGENT_BN:
+            return GRAMMAR_V27                # the BANKNIFTY agent exists only from bg27: always new
         st = self.structure.split(":")[0]
         if self.block in BG26_BLOCKS or (self.agent == "options" and st in OPTION_STRUCTURES_BG26) or (
                 self.agent == "options" and self.block in NEUTRAL_BG26_BLOCKS and st in OPTION_STRUCTURES["neutral"]):
@@ -988,7 +1047,7 @@ class Candidate:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
         if self.structure.split(":")[0] in OPTION_STRUCTURES_BG24 + OPTION_STRUCTURES_BG25 or \
-                self.version == GRAMMAR_V26:
+                self.version in (GRAMMAR_V26, GRAMMAR_V27):
             return None                      # bg24 OTM option buying is new: no twin in bg1 / bg2
         if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS | BG17_BLOCKS | BG18_BLOCKS | BG19_BLOCKS | BG20_BLOCKS | BG21_BLOCKS | BG22_BLOCKS | BG23_BLOCKS or (
                 self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
@@ -1020,7 +1079,7 @@ class Candidate:
     @property
     def horizon(self) -> str:
         return "intraday" if self.agent in ("intraday", "scalping") or self.exit[0] in ("time", "bracket", "signal") \
-            else "positional"
+            or (self.agent == AGENT_BN and self.grid == "idx_minute") else "positional"
 
     @property
     def single(self) -> bool:
@@ -1126,6 +1185,10 @@ def grammar(agent: str, version: str | None = None) -> list:
     (universes_for) with the universe appended (8-tuples); bg3: bg2's rows with the size regime appended (9-tuples,
     size_regime(): "c10" or "")."""
     version = version or GRAMMAR_VERSION
+    if agent == AGENT_BN:
+        return _grammar_bn(version)
+    if version == GRAMMAR_V27:
+        return grammar(agent, GRAMMAR_V26)        # bg27 adds only the BANKNIFTY agent: the five others are bg26's
     if version == GRAMMAR_V1:
         return _grammar_bg1(agent)
     if version == GRAMMAR_V4:
@@ -1290,6 +1353,41 @@ def _grammar_bg9(agent: str) -> list:
         for u in universes_for(agent, row[2], row[0]):
             extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
     return base + extra
+
+
+def _grammar_bn(version: str) -> list:
+    """The BANKNIFTY agent's sentences (9-tuples, universe INDEX): none before bg27; bg27:
+      futures  BLOCKS_BN_DAILY x every combo x the futures exits (time-series momentum: TSMOM_EXITS), next open
+      options  BLOCKS_BN_DAILY x every combo x the directional structures (bn_idx_calm also the neutral ones) x
+               weekly / monthly x every options exit (a neutral sentence's signal exit = VIX under its median)
+      minute   BLOCKS_BN_MIN x every combo x (IDX_MIN_EXITS + the scalping exits), from the block's ready time, and
+               bg26's BLOCKS_BG26_IDXMIN x the scalping exits (bg26's own index-minute exits stay the futures agent's)"""
+    if VERSIONS.index(version) < VERSIONS.index(GRAMMAR_V27):
+        return []
+    fut, opt, mins = [], [], []
+    direc = OPTION_STRUCTURES["directional"] + OPTION_STRUCTURES_BG24 + OPTION_STRUCTURES_BG25
+    neutral = OPTION_STRUCTURES["neutral"] + OPTION_STRUCTURES_BG26
+    for b in BLOCKS_BN_DAILY:
+        fx = TSMOM_EXITS if b.fn == "be:r_bn_idx_tsmom" else _exits("futures")
+        for p in b.combos():
+            for ex in fx:
+                fut.append(("BANKNIFTY", "fut", b.name, p, "next_open", ex, "", "INDEX", SIZE_LEGACY))
+            for st in direc + (neutral if b.name == "bn_idx_calm" else ()):
+                for exp in OPTION_EXPIRY:
+                    for ex in _exits("options"):
+                        if ex[0] == "opt_signal" and st in neutral:
+                            ex = ("opt_signal", "vix_pct50")
+                        opt.append(("BANKNIFTY", "opt", b.name, p, "close", ex, f"{st}:{exp}", "INDEX", SIZE_C10))
+    scalp = _exits("scalping")
+    for b in BLOCKS_BN_MIN:
+        for p in b.combos():
+            for ex in IDX_MIN_EXITS + scalp:
+                mins.append(("BANKNIFTY", "fut", b.name, p, b.ready, ex, "", "INDEX", SIZE_LEGACY))
+    for b in BLOCKS_BG26_IDXMIN:
+        for p in b.combos():
+            for ex in scalp:
+                mins.append(("BANKNIFTY", "fut", b.name, p, b.ready, ex, "", "INDEX", SIZE_LEGACY))
+    return fut + opt + mins
 
 
 def _grammar_bg26(agent: str) -> list:
@@ -1989,7 +2087,7 @@ def cell_grammar(agent: str, mtype: str, version: str | None = None) -> list:
 
 
 def grammar_sizes(version: str | None = None) -> dict:
-    return {a: len(grammar(a, version)) for a in AGENTS}
+    return {a: len(grammar(a, version)) for a in agents_of(version)}
 
 
 def near_duplicate(a: Candidate, b: Candidate) -> bool:
@@ -2022,7 +2120,7 @@ def draw_batch(batch_id: str, drawn_keys, per_cell: int = PER_CELL, version: str
     version = version or GRAMMAR_VERSION
     drawn = set(drawn_keys)
     out = []
-    for agent in AGENTS:
+    for agent in agents_of(version):
         for mt in MARKET_TYPES:
             pool = cell_grammar(agent, mt, version)
             pool.sort(key=lambda c: _order_key(batch_id, c.cell, c.key, version))
@@ -2137,7 +2235,7 @@ def describe(c: Candidate) -> str:
     p = c.kw
     cond = _fmt_params(b, p)
     side = _side_word(b, p)
-    if c.agent == "options":
+    if is_opt(c):
         st, exp = c.structure.split(":")
         what = {"long_atm": "buy the at-the-money call (put if the signal is bearish)",
                 "long_otm": f"buy the call {OTM_PCT * 100:.0f} % out of the money (the put if the signal is bearish)",
@@ -2183,7 +2281,7 @@ def grammar_sha256(version: str | None = None) -> str:
     """Fingerprint of the whole grammar (every agent's list in order) of a version (default: the current one)."""
     version = version or GRAMMAR_VERSION
     h = hashlib.sha256(version.encode())
-    for a in AGENTS:
+    for a in agents_of(version):
         for row in grammar(a, version):
             h.update(repr(row).encode())
     return h.hexdigest()

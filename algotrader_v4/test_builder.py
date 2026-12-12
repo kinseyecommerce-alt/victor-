@@ -4596,6 +4596,176 @@ def test_rule_v26_pinned_and_v25_unchanged():
             assert r.get(k) == r25[k], k
 
 
+def test_bg27_adds_the_banknifty_agent():
+    assert G.AGENTS[-1] == G.AGENT_BN and G.agents_of("bg26") == G.AGENTS_V1 and G.agents_of("bg27") == G.AGENTS
+    for a in G.AGENTS_V1:
+        assert G.grammar(a, "bg27") == G.grammar(a, "bg26"), a
+    for v in G.VERSIONS[:G.VERSIONS.index("bg27")]:
+        assert G.grammar(G.AGENT_BN, v) == [], v
+    g = G.grammar(G.AGENT_BN, "bg27")
+    assert len(g) == G.grammar_sizes("bg27")[G.AGENT_BN] == 6452
+    assert {r[0] for r in g} == {"BANKNIFTY"} and {r[7] for r in g} == {"INDEX"}
+    assert all((r[8] == "c10") == (r[1] == "opt") for r in g)
+    assert {r[2] for r in g} == G.BN_BLOCKS | G.BG26_BLOCKS and len(G.BLOCKS_BN_DAILY) == 38
+    assert all(G.BLOCK[b.name].fn.startswith("be:r_bn_") for b in G.BLOCKS_BN_DAILY)
+    for r in g:
+        if r[1] == "opt":
+            st = r[6].split(":")[0]
+            neutral = st in G.OPTION_STRUCTURES["neutral"] + G.OPTION_STRUCTURES_BG26
+            assert not neutral or r[2] == "bn_idx_calm", r
+            assert r[5][0] != "opt_signal" or r[5] == (("opt_signal", "vix_pct50") if neutral else ("opt_signal", "sma10"))
+    cs = [c for m in G.MARKET_TYPES for c in G.cell_grammar(G.AGENT_BN, m, "bg27")]
+    assert len(cs) == 4 * 6452 == len({c.key for c in cs})
+    assert all(json.loads(c.key)[:2] == ["bg27", "banknifty"] and c.v1_key is None for c in cs)
+    assert all(c.horizon == "intraday" for c in cs if c.grid == "idx_minute")
+    assert all(G.is_opt(c) == (c.product == "opt") for c in cs)
+    old = {c.key for a in G.AGENTS_V1 for c in G.cell_grammar(a, "RISING", "bg26")}
+    assert not old & {c.key for c in cs}
+    assert G.grammar_sha256("bg26") == B.load_rule(B.RULE_FILE_V26)["grammar"]["sha256"]
+    d27 = G.draw_batch("9999", [], version="bg27")
+    d26 = G.draw_batch("9999", [], version="bg26")
+    assert len(d27) == 480 and sum(c.agent == G.AGENT_BN for c in d27) == 80
+    assert len(d26) == 400 and not any(c.agent == G.AGENT_BN for c in d26)
+    assert "BANK NIFTY" in G.describe(next(c for c in cs if c.block == "bn_rel")) and \
+        "BANK BANK" not in " ".join(G.describe(c) for c in cs[:200])
+
+
+def test_bg27_bank_blocks_are_the_nifty_functions_on_bank_niftys_own_bars():
+    """r_bn_* = the unchanged NIFTY index function on a context whose index series IS BANK NIFTY's daily bars (from
+    the _NIFTYBANK_min minute bars), with its own feature cache: computing the BANK NIFTY version never changes the
+    NIFTY one, and the two differ."""
+    import copy
+    E = engine()
+    b = E.idx["BANKNIFTY"]
+    assert np.isfinite(b["c"]).sum() > 1000 and E.ctx.bank_daily is b
+    differ = 0
+    for blk in G.BLOCKS_BN_DAILY:
+        if blk.name == "bn_rel":
+            continue
+        base = BE.block_fn("be:r_" + blk.fn[8:])
+        kw = dict(next(iter(blk.combos())))
+        before = [np.asarray(x) for x in base(E.ctx, **kw)[:2]]
+        t1, s1 = [np.asarray(x) for x in BE.block_fn(blk.fn)(E.ctx, **kw)[:2]]
+        after = [np.asarray(x) for x in base(E.ctx, **kw)[:2]]
+        assert all((x == y).all() for x, y in zip(before, after)), blk.name
+        manual = copy.copy(E.ctx)
+        manual.daily = BE._BankDailyPanel(E.ctx.daily, b)
+        manual._c = {}
+        t2, s2 = [np.asarray(x) for x in base(manual, **kw)[:2]]
+        assert (t1 == t2).all() and (s1 == s2).all(), blk.name
+        differ += int((t1 != before[0]).any())
+    assert differ >= 20, differ
+    t, s, r, _h = BE.r_bn_rel(E.ctx, n=5, x=0.01, mode="cont")
+    bc, nc = b["c"], E.ctx.daily.nifty["c"]
+    k = int(np.nonzero(np.asarray(t)[0])[0][10])
+    rel = (bc[k] / bc[k - 5] - 1) - (nc[k] / nc[k - 5] - 1)
+    assert abs(rel) >= 0.01 and np.asarray(s)[0, k] == np.sign(rel) and abs(np.asarray(r)[0, k] - abs(rel)) < 1e-12
+    assert np.asarray(BE.r_bn_rel(E.ctx, n=5, x=0.01, mode="fade")[1])[0, k] == -np.sign(rel)
+    # minute: BANK NIFTY's relative opening move; NIFTY's own row never triggers
+    M = E.ctx.minute
+    t, s, _r, _h = BE.r_idx_min_rel_open(E.ctx, win="15", x=0.003, mode="cont")
+    t = np.asarray(t)
+    assert t[M.six["_NIFTYBANK_min"]].sum() > 50 and not t[M.six["_NIFTY50_min"]].any()
+    assert not np.delete(t, [M.six["_NIFTYBANK_min"]], axis=0).any()
+
+
+def test_bg27_banknifty_live_parity():
+    """The BANKNIFTY agent's live paths decide as the engine: index futures from the evening's signal (pending on data
+    cut at D = the engine's D+1 entries) and the intraday minute rules on today's bars cut at the entry minute."""
+    from stratlab import builder_live as BL
+    from agents import builder_promoted as BP
+    E = engine()
+    M = E.ctx.minute
+    cs = G.cell_grammar(G.AGENT_BN, "RISING", "bg27")
+    assert all(BP.supported(c)[0] for c in cs)
+    assert all(BP.is_idx_daily(c) for c in cs if c.grid == "idx_daily" and c.product == "fut")
+    assert all(BP.is_option(c) for c in cs if c.product == "opt")
+    assert all(BP.is_minute_rule(c) for c in cs if c.grid == "idx_minute")
+    daily = {}
+    for c in cs:
+        if c.grid == "idx_daily" and c.product == "fut" and c.exit == ("hold", 2):
+            daily.setdefault(c.block, c)
+    n_d = 0
+    for blk in ("bn_idx_breakout", "bn_idx_gap_up_hold", "bn_rel", "bn_idx_macd_up", "bn_idx_up_streak"):
+        c = daily[blk]
+        days = [t for t in sorted({int(t) for t in E.signals(c, mtype=None)["t"].tolist()}) if 250 < t < len(E.dcal) - 2]
+        for t in days[:1] + days[-1:]:
+            D, D1 = int(E.dcal[t]), int(E.dcal[t + 1])
+            ED = BE.Engine(SP.ServerSource(syn_root(), upto=D))
+            held = {x[1] for x in BE.run_jobs(ED, [BE.Job("k", c, None, 0, D, False)])["k"]["trades"]
+                    if x[-1] == "window_end"}
+            pend = BL.pending_next_open(ED, c, held, None, next_day=D1)
+            EN = BE.Engine(SP.ServerSource(syn_root(), upto=D1))
+            got = [(x[1], int(x[3])) for x in BE.run_jobs(EN, [BE.Job("k", c, None, 0, D1, False)])["k"]["trades"]
+                   if int(x[2]) == D1]
+            assert sorted(got) == sorted((p[0], p[1]) for p in pend), (blk, D, pend, got)
+            n_d += bool(got)
+    assert n_d >= 5, n_d
+    n_m = 0
+    for blk in ("bn_rel_open5", "bn_rel_open15", "bn_rel_open30", "idx_orb15"):
+        c = next(x for x in cs if x.block == blk)
+        sig = E.signals(c, mtype=None)
+        ts = sorted({int(t) for t in sig["t"].tolist() if int(t) > BL.HIST + 1})
+        for t in ts[:2] + ts[-1:]:
+            d = int(E.mcal[t])
+            want = [("BANKNIFTY", int(sd)) for tt, sd in zip(sig["t"].tolist(), sig["side"].tolist()) if int(tt) == t]
+            rows = BL.minute_rows(E, c, None)
+            hist = BL.minute_history(E, rows, upto=t)
+            today = {}
+            for i in rows:
+                bars = _day_bars(E, M.syms[i], d)
+                if bars is not None:
+                    today[M.syms[i]] = BL.today_fields(bars, M.f["pc"][i, t], d, G.ENTRY_ALL[c.entry])
+            got = BL.minute_signal(c, hist, today, d, None)
+            assert [(x[0], x[1]) for x in got] == want, (blk, d, got, want)
+            n_m += bool(want)
+    assert n_m >= 10, n_m
+
+
+def test_bg27_banknifty_options_live_step_equals_the_engine():
+    """The BANKNIFTY agent's option sentences: live_step on data cut at D decides D+1 as the engine does at D+1."""
+    E = engine()
+    lo = int(E.dcal[250])
+    cs = [c for c in G.cell_grammar(G.AGENT_BN, "RISING", "bg27") if c.product == "opt" and
+          c.block in ("bn_idx_breakout", "bn_idx_breakdown") and c.exit[0] in ("opt_hold", "opt_expiry")]
+    picks = {}
+    for c in cs:
+        picks.setdefault((c.structure.split(":")[0], c.exit[0]), c)
+    seen = 0
+    for (_st, _ex), c in sorted(picks.items())[:6]:
+        days = sorted({int(t) for t in E.signals(c)["t"].tolist() if 260 < int(t) < len(E.dcal) - 4})
+        for t in days[:1]:
+            D, D1, D2 = (int(E.dcal[t + i]) for i in range(3))
+            ls = BO.live_step(BE.Engine(SP.ServerSource(syn_root(), upto=D)), c, "k", lo, D1)
+            full = BE.run_jobs(BE.Engine(SP.ServerSource(syn_root(), upto=D2)),
+                               [BE.Job("k", c, None, lo, D2, False)])["k"]["trades"]
+            ent = [x for x in full if int(x[2]) == D1]
+            if ls["entry"]:
+                if ent:
+                    seen += 1
+            else:
+                assert not ent, (c.structure, D1, ent)
+    assert seen >= 2, seen
+
+
+def test_rule_v27_pinned_and_v26_unchanged():
+    r = B.load_rule(B.RULE_FILE_V27)
+    assert r["_sha256"] == B.RULE_SHA256_V27 == hashlib.sha256((HERE / "builder_rule_v27.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v27" and r["supersedes"]["sha256"] == B.RULE_SHA256_V26
+    assert r["grammar"]["version"] == "bg27" and r["grammar"]["sha256"] == G.grammar_sha256("bg27")
+    assert r["batch"]["size"] == 480 == len(G.agents_of("bg27")) * 4 * r["batch"]["per_cell"]
+    car = EV.planted_candidates(r)
+    assert set(car) == set(G.AGENTS) and car[G.AGENT_BN].instrument == "BANKNIFTY"
+    r26 = B.load_rule(B.RULE_FILE_V26)
+    assert r26["grammar"]["sha256"] == G.grammar_sha256("bg26"), "bg26 unchanged"
+    assert r["controls"]["planted"]["carriers"] == {**r26["controls"]["planted"]["carriers"],
+                                                    G.AGENT_BN: r["controls"]["planted"]["carriers"][G.AGENT_BN]}
+    for k in r26:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256", "batch", "controls") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r26[k], k
+
+
 def test_options_live_step_equals_the_engine_one_session_later():
     """Live support parity (agents/builder_promoted options path): what live_step decides for session D+1 on data cut
     at D - the entry's legs, the exit (expiry / hold / manage) or holding on - is exactly what the options engine does

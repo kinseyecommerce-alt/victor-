@@ -2231,7 +2231,79 @@ r_idx_min_candle2 = _on_index(r_candle2)
 r_idx_min_aft_trend = _on_index(r_aft_trend)
 
 
-EXTRA = {"r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
+# ── builder/v27 (bg27): the BANKNIFTY agent ─────────────────────────────────────────────────────────────────────────
+#   daily  every NIFTY-50-close index block recomputed on BANK NIFTY's own daily bars (Engine.idx["BANKNIFTY"], built
+#          from the _NIFTYBANK_min 1-minute bars; attached to the context as ctx.bank_daily): the block function is the
+#          unchanged NIFTY one, run on a copy of the context whose daily panel's `nifty` series IS BANK NIFTY's (its own
+#          feature cache, so a NIFTY value can never be served for BANK NIFTY or back); VIX / stock fields unchanged
+#   rel    BANK NIFTY vs NIFTY 50 relative strength: daily (r_bn_rel) and the first minutes of the session
+#          (r_idx_min_rel_open / r_idx_min_rel_open30 = the stock relative-open blocks on the index rows; NIFTY's own
+#          row is 0 by construction, so only BANK NIFTY can trigger)
+class _BankDailyPanel:
+    def __init__(self, P, bank: dict):
+        self._P = P
+        self.nifty = {"o": np.asarray(bank["o"], float), "c": np.asarray(bank["c"], float)}
+
+    def __getattr__(self, k):
+        return getattr(self._P, k)
+
+
+def _bank_series(ctx) -> dict:
+    b = getattr(ctx, "bank_daily", None)
+    if b is None:
+        T = len(ctx.daily.cal)
+        return {"o": np.full(T, np.nan), "c": np.full(T, np.nan)}
+    return b
+
+
+def bank_ctx(ctx):
+    """A copy of the context whose daily `nifty` series is BANK NIFTY's (cached on the context; own feature cache)."""
+    bc = getattr(ctx, "_bank_ctx", None)
+    if bc is None:
+        import copy
+        bc = copy.copy(ctx)
+        bc.daily = _BankDailyPanel(ctx.daily, _bank_series(ctx))
+        bc._c = {}
+        try:
+            ctx._bank_ctx = bc
+        except AttributeError:
+            pass
+    return bc
+
+
+def _on_bank(fn):
+    def r(ctx, **kw):
+        return fn(bank_ctx(ctx), **kw)
+    r.__name__ = "r_bn_" + fn.__name__[2:]
+    r.__doc__ = f"bg27: {fn.__name__} on BANK NIFTY's own daily bars."
+    return r
+
+
+BANK_DAILY_FNS = ("r_idx_rsi2", "r_idx_streak", "r_idx_ma200", "r_idx_breakout", "r_idx_gap_hold", "r_idx_ema_cross",
+                  "r_idx_macd", "r_idx_tsmom", "r_idx_rsi14", "r_idx_boll", "r_idx_donchian", "r_idx_rsi_sma",
+                  "r_idx_consol", "r_idx_mom3", "r_idx_ma_bounce", "r_idx_weekend_rev", "r_idx_calm", "r_idx_engulf",
+                  "r_idx_squeeze")
+BANK_EXTRA = {"r_bn_" + n[2:]: _on_bank(globals()[n]) for n in BANK_DAILY_FNS}
+
+
+def r_bn_rel(ctx, n: int, x: float, mode: str):
+    """BANK NIFTY's n-session return minus NIFTY 50's is >= x in size: with it (cont: the leader keeps leading) /
+    against it (fade: the spread mean-reverts); trades BANK NIFTY from the next open."""
+    b = _bank_series(ctx)
+    bc, nc = np.asarray(b["c"], float), np.asarray(ctx.daily.nifty["c"], float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rel = (bc / F.lag(bc[None, :], int(n))[0] - 1.0) - (nc / F.lag(nc[None, :], int(n))[0] - 1.0)
+    ok = np.isfinite(rel) & (np.abs(rel) >= x - 1e-12)
+    sd = np.sign(rel) if mode == "cont" else -np.sign(rel)
+    return F._out(_row(ok) > 0, _row(np.where(ok, sd, 0)).astype(np.int8), _row(np.abs(rel)))
+
+
+r_idx_min_rel_open = _on_index(r_rel_open)
+r_idx_min_rel_open30 = _on_index(r_rel_open30)
+
+
+EXTRA = {**BANK_EXTRA, "r_bn_rel": r_bn_rel, "r_idx_min_rel_open": r_idx_min_rel_open,
+         "r_idx_min_rel_open30": r_idx_min_rel_open30, "r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
          "r_ma200": r_ma200, "r_breakout20": r_breakout20, "r_rsi2_dip": r_rsi2_dip, "r_ibs_low": r_ibs_low,
          "r_down_streak": r_down_streak, "r_nr7_up": r_nr7_up, "r_gap_up_hold": r_gap_up_hold,
@@ -2287,6 +2359,10 @@ class Engine:
         self.prev_d = np.searchsorted(self.dcal, self.mcal, side="left") - 1          # last daily session < day
         self.regime_m = np.where(self.prev_d >= 0, self.regime_d[np.maximum(self.prev_d, 0)], -1).astype(np.int8)
         self.idx = self._index_daily()
+        try:
+            self.ctx.bank_daily = self.idx["BANKNIFTY"]          # bg27: the BANKNIFTY agent's own daily series
+        except AttributeError:
+            pass
         self._sig: dict = {}
         self._walk_cache: dict = {}
         self.stats = {"walk_requests": 0, "walk_symbols": 0}
@@ -3000,7 +3076,7 @@ def run_jobs(E: Engine, jobs: list) -> dict:
     from . import builder_options as BO
     plans, reqs, out = {}, [], {}
     for j in jobs:
-        if j.cand.agent == "options":
+        if G.is_opt(j.cand):
             out[j.key] = BO.run_option_job(E, j)
             continue
         sig = j.sig if j.sig is not None else E.signals(j.cand, names=j.names)

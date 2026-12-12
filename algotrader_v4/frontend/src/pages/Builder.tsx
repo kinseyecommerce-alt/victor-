@@ -7,7 +7,7 @@ import { href } from '../lib/router'
 import { Badge, Card, LoadState, Notice, PageHeader, Stat } from '../components/ui'
 
 const AGENT_LABEL: Record<string, string> = {
-  intraday: 'Intraday', scalping: 'Scalping', swing: 'Swing', options: 'Options', futures: 'Futures',
+  intraday: 'Intraday', scalping: 'Scalping', swing: 'Swing', options: 'Options', futures: 'Futures', banknifty: 'BankNifty',
 }
 const MT_LABEL: Record<string, string> = {
   RISING: 'Rising', FALLING: 'Falling', SIDEWAYS: 'Sideways', HIGH_VOL: 'High volatility',
