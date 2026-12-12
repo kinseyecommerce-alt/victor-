@@ -379,7 +379,7 @@ def test_n_never_shrinks_and_counts_final_looks():
     r1 = b.freeze(snap, per_cell=1)
     b.open_final(r1["batch"], ["a", "b"])
     b.open_final(r1["batch"], ["a"])                           # the same look is not counted twice
-    summ = {"candidates": 20, "discovery_passers": 0, "shuffle_passers": 0, "validation_tested": 2,
+    summ = {"candidates": CELLS, "discovery_passers": 0, "shuffle_passers": 0, "validation_tested": 2,
             "validation_passers": 2, "final_looks": 2, "final_confirmed": 0, "proven": [], "n_disc": 5000,
             "n_proof": SEED_N + 23, "v": 0.001, "best_discovery_dsr": {}, "planted": {}, "rows": [], "windows": {}}
     b.ingest(r1["batch"], summ)
@@ -634,7 +634,7 @@ def test_api_shape():
     g = next(g for g in st["grid"] if (g["agent"], g["mtype"]) == (fc["agent"], fc["mtype"]))
     assert sum(x["proven"] for x in cell) == 2 and g["in_forward_lab"] >= 1        # this batch's + the seeded one
     d = B.api_batch(rec["batch"], b.root)
-    assert len(d["candidates"]) == 20 and d["candidates"][0]["text"] and d["candidates"][0]["stage"] == "proven"
+    assert len(d["candidates"]) == CELLS and d["candidates"][0]["text"] and d["candidates"][0]["stage"] == "proven"
     assert B.api_batch("9999", b.root) is None
     # the HTTP routes
     from fastapi import FastAPI
@@ -647,7 +647,7 @@ def test_api_shape():
         r = c.get("/api/v2/builder")
         assert r.status_code == 200 and r.json()["batches"][0]["id"] == rec["batch"]
         r = c.get(f"/api/v2/builder/batches/{rec['batch']}")
-        assert r.status_code == 200 and len(r.json()["candidates"]) == 20
+        assert r.status_code == 200 and len(r.json()["candidates"]) == CELLS
         assert c.get("/api/v2/builder/batches/9999").status_code == 404
 
 
@@ -2086,16 +2086,16 @@ def test_nightly_job_runs_batches_up_to_the_budget():
         assert st["evaluated"] == SEED_EVAL + 3 * BATCH and sorted(st["results"])[-3:] == [FIRST, SECOND, THIRD]
         keys = [c["key"] for b_ in (FIRST, SECOND, THIRD)
                 for c in json.loads(B.Builder(root).candidates_path(b_).read_text())["candidates"]]
-        assert len(keys) == len(set(keys)) == 1200
+        assert len(keys) == len(set(keys)) == 3 * BATCH
         # progress to "all tested" is visible: undrawn sentences, total and per agent, in the night record and the API
-        assert night["undrawn"]["undrawn"] == before["undrawn"] - 1200
+        assert night["undrawn"]["undrawn"] == before["undrawn"] - 3 * BATCH
         api = B.api_status(root)
         assert api["undrawn"] == night["undrawn"] and api["night_batches"] == 3
         assert sum(v["undrawn"] for v in api["undrawn"]["per_agent"].values()) == api["undrawn"]["undrawn"]
         assert api["last_run"]["night"]["batches_run"] == 3 and api["last_run"]["night"]["batches"] == night["batches"]
         # the next night continues where this one stopped
         out = B.nightly_job(now=t, root=root, runner=_fake_runner(calls), snapshot_fn=snap, max_batches=1)
-        assert out["night"]["batches"] == ["0010"] and out["night"]["undrawn"]["undrawn"] == before["undrawn"] - 1600
+        assert out["night"]["batches"] == ["0010"] and out["night"]["undrawn"]["undrawn"] == before["undrawn"] - 4 * BATCH
 
 
 def test_nightly_job_stops_at_0515_market_hours_and_on_a_batch_that_did_not_complete():
@@ -3575,7 +3575,7 @@ def test_bg17_gives_every_agent_new_sentences():
     assert 4 * sum(G.grammar_sizes("bg17").values()) == 106380 == 95052 + 4 * sum(want.values())
     c17 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg17") if c.version == "bg17"]
     assert len(c17) == 11328 and all(json.loads(c.key)[0] == "bg17" and c.v1_key is None for c in c17)
-    assert {c.agent for c in c17} == set(G.AGENTS), "every agent gets new sentences"
+    assert {c.agent for c in c17} == set(G.AGENTS_V1), "every agent gets new sentences"
     opt = [c for c in c17 if c.agent == "options"]
     assert {c.block for c in opt} == {b.name for b in G.BLOCKS_BG14 + G.BLOCKS_BG17_IDX}
     assert all(c.version == "bg14" for m in G.MARKET_TYPES for c in G.cell_grammar("futures", m, "bg17")
@@ -3706,7 +3706,7 @@ def test_bg18_gives_every_agent_github_rules():
     assert 4 * sum(G.grammar_sizes("bg18").values()) == 126460 == 106380 + 4 * sum(want.values())
     c18 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg18") if c.version == "bg18"]
     assert len(c18) == 20080 and all(json.loads(c.key)[0] == "bg18" and c.v1_key is None for c in c18)
-    assert {c.agent for c in c18} == set(G.AGENTS), "every agent gets new sentences"
+    assert {c.agent for c in c18} == set(G.AGENTS_V1), "every agent gets new sentences"
     assert {c.block for c in c18 if c.agent == "options"} == {b.name for b in G.BLOCKS_BG18_IDX}
     assert {c.instrument for c in c18 if c.agent == "futures"} == {"STOCKS", "NIFTY", "BANKNIFTY"}
     assert all(not (c.exit[0] == "time" and G.ENTRY_ALL[c.exit[1]] <= G.ENTRY_ALL[c.entry] + 30) for c in c18
@@ -3867,7 +3867,7 @@ def test_bg19_gives_every_agent_the_rest_of_the_survey():
     assert 4 * sum(G.grammar_sizes("bg19").values()) == 141452 == 126460 + 4 * sum(want.values())
     c19 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg19") if c.version == "bg19"]
     assert len(c19) == 14992 and all(json.loads(c.key)[0] == "bg19" and c.v1_key is None for c in c19)
-    assert {c.agent for c in c19} == set(G.AGENTS), "every agent gets new sentences"
+    assert {c.agent for c in c19} == set(G.AGENTS_V1), "every agent gets new sentences"
     assert {c.block for c in c19 if c.agent == "options"} == {b.name for b in G.BLOCKS_BG19_IDX}
     assert {c.block for c in c19 if c.agent == "scalping"} == {b.name for b in G.BLOCKS_BG19_MIN}
     assert {c.instrument for c in c19 if c.agent == "futures"} == {"STOCKS", "NIFTY", "BANKNIFTY"}
@@ -3978,7 +3978,7 @@ def test_bg20_gives_every_agent_regular_rules():
     assert 4 * sum(G.grammar_sizes("bg20").values()) == 149244 == 141452 + 4 * sum(want.values())
     c20 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg20") if c.version == "bg20"]
     assert len(c20) == 7792 and all(json.loads(c.key)[0] == "bg20" and c.v1_key is None for c in c20)
-    assert {c.agent for c in c20} == set(G.AGENTS), "every agent gets new sentences"
+    assert {c.agent for c in c20} == set(G.AGENTS_V1), "every agent gets new sentences"
     assert {c.block for c in c20 if c.agent == "options"} == {b.name for b in G.BLOCKS_BG20_IDX}
     assert {c.block for c in c20 if c.agent == "scalping"} == {b.name for b in G.BLOCKS_BG20_MIN}
     assert {c.instrument for c in c20 if c.agent == "futures"} == {"STOCKS", "NIFTY", "BANKNIFTY"}
