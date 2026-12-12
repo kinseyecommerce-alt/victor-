@@ -274,7 +274,7 @@ def forward_trades(root: str, data_root: Optional[str], day: int, source: str = 
     for j in jobs:
         g = j.cand.grid
         try:
-            if g in ("daily", "idx_daily", "prev_eod") and j.cand.agent != "options":
+            if g in ("daily", "idx_daily", "prev_eod") and not G.is_opt(j.cand):
                 held = {t[1] for t in res.get(j.key, {}).get("trades", []) if t[-1] == "window_end"}
                 nd = int(day) if len(E.dcal) and int(E.dcal[-1]) < int(day) else None
                 pending[j.key] = [list(x) for x in BL.pending_next_open(E, j.cand, held, j.names, next_day=nd)]
@@ -294,7 +294,7 @@ def forward_trades(root: str, data_root: Optional[str], day: int, source: str = 
     if len(E.dcal) and int(E.dcal[-1]) < int(day):
         from stratlab import builder_options as BO
         for j in jobs:
-            if j.cand.agent != "options":
+            if not G.is_opt(j.cand):
                 continue
             try:
                 options[j.key] = BO.live_step(E, j.cand, j.key, j.lo, int(day))

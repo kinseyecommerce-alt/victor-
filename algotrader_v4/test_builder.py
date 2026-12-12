@@ -45,6 +45,8 @@ CHAIN = [v for v, _f, _s in B.RULES]                       # the pinned rule ver
 CUR_V = CHAIN[-1]                                          # the current rule version
 CUR_G = G.GRAMMAR_VERSION                                  # its grammar
 CUR_TOTAL = 4 * sum(G.grammar_sizes(CUR_G).values())       # every sentence of the current grammar (4 market types)
+CELLS = len(G.agents_of(CUR_G)) * len(G.MARKET_TYPES)   # cells of a current batch (24 from bg27: 6 agents)
+BATCH = CELLS * G.PER_CELL                                # a current batch (480 from bg27)
 _SYN: dict = {}
 SEED1_N = 2552 + 16 + 400 + 2         # N after the sandbox batch 0001 (builder_seed_0001.json)
 SEED_EVAL, SEED_FINALS = 6 * 400, 2 + 2 + 3 + 0 + 2 + 2   # the six sandbox batches 0001-0006 and their FINAL looks
@@ -90,12 +92,12 @@ def test_grammar_size_and_batch_shape():
     sizes = G.grammar_sizes()
     assert set(sizes) == set(G.AGENTS) and all(v >= 300 for v in sizes.values()), sizes
     b = G.draw_batch("0001", set())
-    assert len(b) == G.BATCH_SIZE == 400
+    assert len(b) == G.BATCH_SIZE == BATCH == 480
     cells = {}
     for c in b:
         cells[c.cell] = cells.get(c.cell, 0) + 1
-    assert len(cells) == 20 and set(cells.values()) == {20}
-    assert len({c.key for c in b}) == 400
+    assert len(cells) == CELLS and set(cells.values()) == {20}
+    assert len({c.key for c in b}) == BATCH
 
 
 def test_grammar_determinism():
@@ -122,7 +124,7 @@ def test_no_retest_across_batches():
         assert not (keys & drawn), "a key of an earlier batch was drawn again"
         drawn |= keys
         seen.append(len(b))
-    assert seen == [400, 400, 400]
+    assert seen == [BATCH] * 3
 
 
 def test_near_duplicate_rule():
@@ -300,7 +302,7 @@ def test_freeze_before_evaluate():
         pass
     snap = {"source": "test", "end": 20261109, "inputs": {"x": 1}}
     rec = b.freeze(snap, per_cell=1)
-    assert rec["batch"] == FIRST and rec["n_candidates"] == 20
+    assert rec["batch"] == FIRST and rec["n_candidates"] == CELLS
     kinds = [r["kind"] for r in b.registry.records()]
     assert kinds == SEED_KINDS + ["batch_frozen"]
     b.verify_frozen(FIRST, snap)
@@ -351,17 +353,17 @@ def test_batch_end_to_end_and_n_accounting():
         assert k in s, k
     lab = V3_N
     assert rec["n_before"] == lab
-    assert s["n_disc"] == lab + 20 and s["n_proof"] == s["n_disc"] + s["final_looks"]
+    assert s["n_disc"] == lab + CELLS and s["n_proof"] == s["n_disc"] + s["final_looks"]
     for a in G.AGENTS:
         assert f"gate_{a}" in s["planted"]
     # a builder/v3 batch: every row carries its universe; the batch records what each universe resolved to
     assert s["rule_version"] == CUR_V and all(r["universe"] in G.UNIVERSES for r in s["rows"])
     assert s["universes"]["NIFTY100"]["n"] == 4 and s["universes"]["NIFTY200"]["added_complete"] == []
-    assert sum(s["universes"]["counts"].values()) == 20
+    assert sum(s["universes"]["counts"].values()) == CELLS
     out = b.ingest(rec["batch"], s)
     st = b.state()
-    assert st["evaluated"] == SEED_EVAL + 20 and st["n_used"] == s["n_proof"]
-    assert b.n_base(st) == 2552 + RETEST + 16 + SEED_EVAL + 20 + st["final_looks"]
+    assert st["evaluated"] == SEED_EVAL + CELLS and st["n_used"] == s["n_proof"]
+    assert b.n_base(st) == 2552 + RETEST + 16 + SEED_EVAL + CELLS + st["final_looks"]
     # resumable: a re-run returns the stored units (no recompute)
     work = b.batch_dir(rec["batch"]) / "work"
     m0 = {p.name: p.stat().st_mtime for p in work.glob("*.json")}
@@ -377,14 +379,14 @@ def test_n_never_shrinks_and_counts_final_looks():
     r1 = b.freeze(snap, per_cell=1)
     b.open_final(r1["batch"], ["a", "b"])
     b.open_final(r1["batch"], ["a"])                           # the same look is not counted twice
-    summ = {"candidates": 20, "discovery_passers": 0, "shuffle_passers": 0, "validation_tested": 2,
+    summ = {"candidates": CELLS, "discovery_passers": 0, "shuffle_passers": 0, "validation_tested": 2,
             "validation_passers": 2, "final_looks": 2, "final_confirmed": 0, "proven": [], "n_disc": 5000,
             "n_proof": SEED_N + 23, "v": 0.001, "best_discovery_dsr": {}, "planted": {}, "rows": [], "windows": {}}
     b.ingest(r1["batch"], summ)
     st = b.state()
     assert st["final_looks"] == SEED_FINALS + 2 and st["n_used"] == SEED_N + 23   # the seeds' looks + this batch's 2
     r2 = b.freeze(snap, per_cell=1)
-    assert r2["n_before"] == V3_N + 20 + 2
+    assert r2["n_before"] == V3_N + CELLS + 2
     b.ingest(r2["batch"], {**summ, "n_proof": 10})               # a smaller N can never lower N_used
     assert b.state()["n_used"] == SEED_N + 23
     assert B.api_status(b.root)["n_used"] >= SEED_N + 23
@@ -557,7 +559,7 @@ def test_weekly_job_end_to_end_with_runner():
         s = B.weekly_job(now=sat, root=root, runner=runner, snapshot_fn=lambda: {"source": "test", "end": 1})
         assert s["batch"] == SECOND and s["forward_reconciled"] == []
         st = B.Builder(root).state()
-        assert st["evaluated"] == SEED_EVAL + 800 and calls == [FIRST, SECOND]
+        assert st["evaluated"] == SEED_EVAL + 2 * BATCH and calls == [FIRST, SECOND]
 
 
 def test_disk_cap():
@@ -615,7 +617,7 @@ def test_api_shape():
     for k in ("enabled", "rule_version", "rule_sha256", "agents", "market_types", "grid", "batches", "n_used",
               "lab_trials_count", "grammar_sizes"):
         assert k in empty, k
-    assert len(empty["grid"]) == 20 and empty["batches"] == [] and empty["n_used"] == V3_N
+    assert len(empty["grid"]) == CELLS and empty["batches"] == [] and empty["n_used"] == V3_N
     b = new_builder("api")
     rec = b.freeze({"source": "test", "end": 20261109}, per_cell=1)
     s = _fake_proven_summary(b, rec["batch"])
@@ -632,7 +634,7 @@ def test_api_shape():
     g = next(g for g in st["grid"] if (g["agent"], g["mtype"]) == (fc["agent"], fc["mtype"]))
     assert sum(x["proven"] for x in cell) == 2 and g["in_forward_lab"] >= 1        # this batch's + the seeded one
     d = B.api_batch(rec["batch"], b.root)
-    assert len(d["candidates"]) == 20 and d["candidates"][0]["text"] and d["candidates"][0]["stage"] == "proven"
+    assert len(d["candidates"]) == CELLS and d["candidates"][0]["text"] and d["candidates"][0]["stage"] == "proven"
     assert B.api_batch("9999", b.root) is None
     # the HTTP routes
     from fastapi import FastAPI
@@ -645,7 +647,7 @@ def test_api_shape():
         r = c.get("/api/v2/builder")
         assert r.status_code == 200 and r.json()["batches"][0]["id"] == rec["batch"]
         r = c.get(f"/api/v2/builder/batches/{rec['batch']}")
-        assert r.status_code == 200 and len(r.json()["candidates"]) == 20
+        assert r.status_code == 200 and len(r.json()["candidates"]) == CELLS
         assert c.get("/api/v2/builder/batches/9999").status_code == 404
 
 
@@ -823,7 +825,7 @@ def test_seed_counts_in_n_and_keys_never_redrawn():
     assert len(seeded) == SEED_EVAL and seeded <= b.drawn_keys()
     doc = json.loads(b.candidates_path(FIRST).read_text())
     assert not ({c["key"] for c in doc["candidates"]} & seeded)
-    assert len(doc["candidates"]) == 400
+    assert len(doc["candidates"]) == BATCH
     assert B.Builder(b.root).next_batch_id() == SECOND
 
 
@@ -967,7 +969,7 @@ def test_regression_resume_uses_frozen_inputs_after_data_refresh():
         s2 = B.weekly_job(now=_sat(), root=root, source="server")
     assert s2["status"] == "complete" and s2["batch"] == FIRST, s2
     st = B.Builder(root).state()
-    assert FIRST in st["results"] and st["evaluated"] == SEED_EVAL + 400
+    assert FIRST in st["results"] and st["evaluated"] == SEED_EVAL + BATCH
 
 
 def test_regression_terminal_failure_unblocks_queue():
@@ -991,7 +993,7 @@ def test_regression_terminal_failure_unblocks_queue():
     assert keys2 <= b.drawn_keys(st)
     keys3 = {c["key"] for c in json.loads(b.candidates_path(SECOND).read_text())["candidates"]}
     assert not (keys2 & keys3)
-    assert st["evaluated"] >= SEED_EVAL + 400 and b.n_base(st) >= SEED_N + 400
+    assert st["evaluated"] >= SEED_EVAL + BATCH and b.n_base(st) >= SEED_N + BATCH
 
 
 def test_regression_lost_inputs_and_changed_data_fail_terminally():
@@ -1011,7 +1013,7 @@ def test_regression_lost_inputs_and_changed_data_fail_terminally():
         s = B.weekly_job(now=_sat(), root=root, source="server", runner=crash)
     assert s.get("status") == "failed" and s.get("batch") == FIRST, s
     st = B.Builder(root).state()
-    assert st["results"][FIRST]["failed"] and st["evaluated"] == SEED_EVAL + 400
+    assert st["results"][FIRST]["failed"] and st["evaluated"] == SEED_EVAL + BATCH
 
 
 def test_regression_builder_forward_scheduled_without_forward_lab():
@@ -1467,14 +1469,14 @@ def test_api_shows_universes():
     assert [r["version"] for r in st["rules"]] == CHAIN
     assert set(st["universes"]["choices"]) == {"NIFTY100", "NIFTY200", "TOP500", "INDEX"}
     row = [r for r in st["batches"] if r["id"] == rec["batch"]][0]
-    assert row["rule_version"] == CUR_V and sum(row["universes"].values()) == 20
+    assert row["rule_version"] == CUR_V and sum(row["universes"].values()) == CELLS
     seed_row = [r for r in st["batches"] if r["id"] == "0001"][0]
     assert seed_row["rule_version"] == "builder/v1" and sum(seed_row["universes"].values()) == 400
     assert all("universes" in g for g in st["grid"])
-    assert sum(u["candidates"] for g in st["grid"] for u in g["universes"].values()) == SEED_EVAL + 20
+    assert sum(u["candidates"] for g in st["grid"] for u in g["universes"].values()) == SEED_EVAL + CELLS
     d = B.api_batch(rec["batch"], b.root)
     assert all(c["universe"] in G.UNIVERSES and c["universe_explicit"] for c in d["candidates"])
-    assert d["rule_version"] == CUR_V and sum(sum(v.values()) for v in d["cell_universes"].values()) == 20
+    assert d["rule_version"] == CUR_V and sum(sum(v.values()) for v in d["cell_universes"].values()) == CELLS
 
 
 def test_new_batches_wait_for_the_minute_universe():
@@ -1701,7 +1703,7 @@ def test_bg3_twin_rule_and_new_keys():
     cells = {}
     for c in b:
         cells[c.cell] = cells.get(c.cell, 0) + 1
-    assert all(cells.get(f"{a}|{m}") == 20 for a in G.AGENTS for m in G.MARKET_TYPES), cells   # options too
+    assert all(cells.get(f"{a}|{m}") == 20 for a in G.AGENTS_V1 for m in G.MARKET_TYPES), cells   # options too
     b2 = G.draw_batch("0008", drawn | {c.key for c in b}, version="bg3")
     assert not ({c.key for c in b2} & {c.key for c in b})
     # the seeds (bg1 keys) block only their unchanged twins: a re-sized seed sentence comes back as a new candidate
@@ -1905,15 +1907,15 @@ def test_fresh_registry_under_v3_first_batch_0007_and_n_5434():
     assert all(c.size == "" for c in cands if c.single and c.agent == "futures")
     # evaluated at the v3 sizes (the batch rule's): MIS Rs 5 lakh, nothing re-sized trades Rs 1 lakh MIS
     s, seen = _evaluate_recording(b.root, "0007")
-    assert s["rule_version"] == CUR_V and s["n_disc"] == V3_N + 20
+    assert s["rule_version"] == CUR_V and s["n_disc"] == V3_N + CELLS
     assert ("c10", "equity_mis", 500000.0) in seen and not any(k == "equity_mis" and v != 500000.0 for _r, k, v in seen)
     assert all(v == BE.SIZE_TABLES[r][k] for r, k, v in seen)
     b.ingest("0007", s)
     st = b.state()
-    assert st["evaluated"] == SEED_EVAL + 20 and b.n_base(st) == V3_N + 20 + st["final_looks"] - SEED_FINALS
+    assert st["evaluated"] == SEED_EVAL + CELLS and b.n_base(st) == V3_N + CELLS + st["final_looks"] - SEED_FINALS
     # the next batch counts every v3 candidate and FINAL look (one N; it never shrinks)
     r2 = b.freeze({"source": "test", "end": 20261109}, per_cell=1)
-    assert r2["batch"] == "0008" and r2["n_before"] == b.n_base(st) >= V3_N + 20
+    assert r2["batch"] == "0008" and r2["n_before"] == b.n_base(st) >= V3_N + CELLS
     k1 = {r["key"] for r in doc["candidates"]}
     c2 = [G.Candidate.from_json(r["cand"]) for r in json.loads(b.candidates_path("0008").read_text())["candidates"]]
     assert all(G.never_drawn(c, seed | k1) for c in c2)
@@ -2080,20 +2082,20 @@ def test_nightly_job_runs_batches_up_to_the_budget():
         assert night["n_used"] >= V3_N and all("discovery_passers" in r for r in night["results"].values())
         st = B.Builder(root).state()
         # each batch was frozen after the one before was ingested: N grows batch by batch, no key twice
-        assert [st["batches"][b_]["n_before"] for b_ in (FIRST, SECOND, THIRD)] == [V3_N, V3_N + 400, V3_N + 800]
-        assert st["evaluated"] == SEED_EVAL + 1200 and sorted(st["results"])[-3:] == [FIRST, SECOND, THIRD]
+        assert [st["batches"][b_]["n_before"] for b_ in (FIRST, SECOND, THIRD)] == [V3_N, V3_N + BATCH, V3_N + 2 * BATCH]
+        assert st["evaluated"] == SEED_EVAL + 3 * BATCH and sorted(st["results"])[-3:] == [FIRST, SECOND, THIRD]
         keys = [c["key"] for b_ in (FIRST, SECOND, THIRD)
                 for c in json.loads(B.Builder(root).candidates_path(b_).read_text())["candidates"]]
-        assert len(keys) == len(set(keys)) == 1200
+        assert len(keys) == len(set(keys)) == 3 * BATCH
         # progress to "all tested" is visible: undrawn sentences, total and per agent, in the night record and the API
-        assert night["undrawn"]["undrawn"] == before["undrawn"] - 1200
+        assert night["undrawn"]["undrawn"] == before["undrawn"] - 3 * BATCH
         api = B.api_status(root)
         assert api["undrawn"] == night["undrawn"] and api["night_batches"] == 3
         assert sum(v["undrawn"] for v in api["undrawn"]["per_agent"].values()) == api["undrawn"]["undrawn"]
         assert api["last_run"]["night"]["batches_run"] == 3 and api["last_run"]["night"]["batches"] == night["batches"]
         # the next night continues where this one stopped
         out = B.nightly_job(now=t, root=root, runner=_fake_runner(calls), snapshot_fn=snap, max_batches=1)
-        assert out["night"]["batches"] == ["0010"] and out["night"]["undrawn"]["undrawn"] == before["undrawn"] - 1600
+        assert out["night"]["batches"] == ["0010"] and out["night"]["undrawn"]["undrawn"] == before["undrawn"] - 4 * BATCH
 
 
 def test_nightly_job_stops_at_0515_market_hours_and_on_a_batch_that_did_not_complete():
@@ -2859,7 +2861,7 @@ def test_bg7_mean_reversion_signals():
 
 def test_bg7_is_bg6_plus_buy_and_sell_daily_blocks_traded_live():
     from agents import builder_promoted as BP
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g6, g7 = G.grammar(a, "bg6"), G.grammar(a, "bg7")
         assert g7[:len(g6)] == g6, a
         extra = g7[len(g6):]
@@ -2946,7 +2948,7 @@ def test_bg8_event_signals_point_in_time():
 
 def test_bg8_is_bg7_plus_event_swing_blocks_traded_live():
     from agents import builder_promoted as BP
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g7, g8 = G.grammar(a, "bg7"), G.grammar(a, "bg8")
         assert g8[:len(g7)] == g7, a
         assert len(g8) - len(g7) == (36 if a == "swing" else 0), a
@@ -3041,7 +3043,7 @@ def test_bg9_vrp_rich_signal():
 def test_bg9_is_bg8_plus_pairs_and_vrp():
     from agents import builder_promoted as BP
     want = {"swing": 240, "futures": 60, "intraday": 192, "options": 192, "scalping": 0}
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g8, g9 = G.grammar(a, "bg8"), G.grammar(a, "bg9")
         assert g9[:len(g8)] == g8, a
         assert len(g9) - len(g8) == want[a], (a, len(g9) - len(g8))
@@ -3132,7 +3134,7 @@ def test_bg10_rel_open30_signal():
 
 def test_bg10_is_bg9_plus_return_anatomy():
     want = {"swing": 360, "futures": 60, "intraday": 384, "scalping": 72, "options": 0}
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g9, g10 = G.grammar(a, "bg9"), G.grammar(a, "bg10")
         assert g10[:len(g9)] == g9, a
         assert len(g10) - len(g9) == want[a], (a, len(g10) - len(g9))
@@ -3161,7 +3163,7 @@ def test_rule_v10_pinned_and_v9_unchanged():
 
 def test_bg11_is_bg10_plus_futures_buy_side():
     from agents import builder_promoted as BP
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g10, g11 = G.grammar(a, "bg10"), G.grammar(a, "bg11")
         assert g11[:len(g10)] == g10, a
         assert len(g11) - len(g10) == (1290 if a == "futures" else 0), (a, len(g11) - len(g10))
@@ -3221,7 +3223,7 @@ def test_bg12_indicator_signals():
 def test_bg12_is_bg11_plus_classic_indicators():
     from agents import builder_promoted as BP
     want = {"swing": 960, "futures": 480, "intraday": 768, "scalping": 0, "options": 0}
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g11, g12 = G.grammar(a, "bg11"), G.grammar(a, "bg12")
         assert g12[:len(g11)] == g11, a
         assert len(g12) - len(g11) == want[a], (a, len(g12) - len(g11))
@@ -3248,7 +3250,7 @@ def test_rule_v12_pinned_and_v11_unchanged():
 
 
 def test_bg13_is_bg12_plus_intraday_events():
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g12, g13 = G.grammar(a, "bg12"), G.grammar(a, "bg13")
         assert g13[:len(g12)] == g12, a
         assert len(g13) - len(g12) == (192 if a == "intraday" else 0), (a, len(g13) - len(g12))
@@ -3297,7 +3299,7 @@ def test_bg14_index_trend_signals():
 
 
 def test_bg14_is_bg13_plus_index_futures_trend():
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g13, g14 = G.grammar(a, "bg13"), G.grammar(a, "bg14")
         assert g14[:len(g13)] == g13, a
         assert len(g14) - len(g13) == (256 if a == "futures" else 0), (a, len(g14) - len(g13))
@@ -3403,7 +3405,7 @@ def test_bg15_bundle_carries_the_minute_fields_and_old_bundles_still_load():
 
 def test_bg15_is_bg14_plus_opening_range_vwap():
     want = {"intraday": 288, "scalping": 216, "swing": 0, "options": 0, "futures": 0}
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g14, g15 = G.grammar(a, "bg14"), G.grammar(a, "bg15")
         assert g15[:len(g14)] == g14, a
         assert len(g15) - len(g14) == want[a], (a, len(g15) - len(g14))
@@ -3472,7 +3474,7 @@ def test_bg16_indicator_signals():
 def test_bg16_is_bg15_plus_more_classic_indicators():
     from agents import builder_promoted as BP
     want = {"swing": 1680, "futures": 840, "intraday": 1344, "scalping": 0, "options": 0}
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g15, g16 = G.grammar(a, "bg15"), G.grammar(a, "bg16")
         assert g16[:len(g15)] == g15, a
         assert len(g16) - len(g15) == want[a], (a, len(g16) - len(g15))
@@ -3566,14 +3568,14 @@ def test_bg17_signals():
 
 def test_bg17_gives_every_agent_new_sentences():
     want = {"swing": 240, "futures": 360, "intraday": 480, "scalping": 216, "options": 1536}
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g16, g17 = G.grammar(a, "bg16"), G.grammar(a, "bg17")
         assert g17[:len(g16)] == g16, a
         assert len(g17) - len(g16) == want[a], (a, len(g17) - len(g16))
     assert 4 * sum(G.grammar_sizes("bg17").values()) == 106380 == 95052 + 4 * sum(want.values())
     c17 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg17") if c.version == "bg17"]
     assert len(c17) == 11328 and all(json.loads(c.key)[0] == "bg17" and c.v1_key is None for c in c17)
-    assert {c.agent for c in c17} == set(G.AGENTS), "every agent gets new sentences"
+    assert {c.agent for c in c17} == set(G.AGENTS_V1), "every agent gets new sentences"
     opt = [c for c in c17 if c.agent == "options"]
     assert {c.block for c in opt} == {b.name for b in G.BLOCKS_BG14 + G.BLOCKS_BG17_IDX}
     assert all(c.version == "bg14" for m in G.MARKET_TYPES for c in G.cell_grammar("futures", m, "bg17")
@@ -3697,14 +3699,14 @@ def test_bg18_signals():
 
 def test_bg18_gives_every_agent_github_rules():
     want = {"swing": 1800, "futures": 1060, "intraday": 1632, "scalping": 144, "options": 384}
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g17, g18 = G.grammar(a, "bg17"), G.grammar(a, "bg18")
         assert g18[:len(g17)] == g17, a
         assert len(g18) - len(g17) == want[a], (a, len(g18) - len(g17))
     assert 4 * sum(G.grammar_sizes("bg18").values()) == 126460 == 106380 + 4 * sum(want.values())
     c18 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg18") if c.version == "bg18"]
     assert len(c18) == 20080 and all(json.loads(c.key)[0] == "bg18" and c.v1_key is None for c in c18)
-    assert {c.agent for c in c18} == set(G.AGENTS), "every agent gets new sentences"
+    assert {c.agent for c in c18} == set(G.AGENTS_V1), "every agent gets new sentences"
     assert {c.block for c in c18 if c.agent == "options"} == {b.name for b in G.BLOCKS_BG18_IDX}
     assert {c.instrument for c in c18 if c.agent == "futures"} == {"STOCKS", "NIFTY", "BANKNIFTY"}
     assert all(not (c.exit[0] == "time" and G.ENTRY_ALL[c.exit[1]] <= G.ENTRY_ALL[c.entry] + 30) for c in c18
@@ -3858,14 +3860,14 @@ def test_bg19_signals():
 
 def test_bg19_gives_every_agent_the_rest_of_the_survey():
     want = {"swing": 1320, "futures": 820, "intraday": 1152, "scalping": 72, "options": 384}
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g18, g19 = G.grammar(a, "bg18"), G.grammar(a, "bg19")
         assert g19[:len(g18)] == g18, a
         assert len(g19) - len(g18) == want[a], (a, len(g19) - len(g18))
     assert 4 * sum(G.grammar_sizes("bg19").values()) == 141452 == 126460 + 4 * sum(want.values())
     c19 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg19") if c.version == "bg19"]
     assert len(c19) == 14992 and all(json.loads(c.key)[0] == "bg19" and c.v1_key is None for c in c19)
-    assert {c.agent for c in c19} == set(G.AGENTS), "every agent gets new sentences"
+    assert {c.agent for c in c19} == set(G.AGENTS_V1), "every agent gets new sentences"
     assert {c.block for c in c19 if c.agent == "options"} == {b.name for b in G.BLOCKS_BG19_IDX}
     assert {c.block for c in c19 if c.agent == "scalping"} == {b.name for b in G.BLOCKS_BG19_MIN}
     assert {c.instrument for c in c19 if c.agent == "futures"} == {"STOCKS", "NIFTY", "BANKNIFTY"}
@@ -3969,14 +3971,14 @@ def test_bg20_signals():
 
 def test_bg20_gives_every_agent_regular_rules():
     want = {"swing": 600, "futures": 420, "intraday": 568, "scalping": 72, "options": 288}
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g19, g20 = G.grammar(a, "bg19"), G.grammar(a, "bg20")
         assert g20[:len(g19)] == g19, a
         assert len(g20) - len(g19) == want[a], (a, len(g20) - len(g19))
     assert 4 * sum(G.grammar_sizes("bg20").values()) == 149244 == 141452 + 4 * sum(want.values())
     c20 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg20") if c.version == "bg20"]
     assert len(c20) == 7792 and all(json.loads(c.key)[0] == "bg20" and c.v1_key is None for c in c20)
-    assert {c.agent for c in c20} == set(G.AGENTS), "every agent gets new sentences"
+    assert {c.agent for c in c20} == set(G.AGENTS_V1), "every agent gets new sentences"
     assert {c.block for c in c20 if c.agent == "options"} == {b.name for b in G.BLOCKS_BG20_IDX}
     assert {c.block for c in c20 if c.agent == "scalping"} == {b.name for b in G.BLOCKS_BG20_MIN}
     assert {c.instrument for c in c20 if c.agent == "futures"} == {"STOCKS", "NIFTY", "BANKNIFTY"}
@@ -4086,7 +4088,7 @@ def test_bg21_signals():
 
 def test_bg21_adds_the_internet_survey_rules():
     want = {"swing": 552, "futures": 288, "intraday": 192, "scalping": 0, "options": 96}
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g20, g21 = G.grammar(a, "bg20"), G.grammar(a, "bg21")
         assert g21[:len(g20)] == g20, a
         assert len(g21) - len(g20) == want[a], (a, len(g21) - len(g20))
@@ -4204,7 +4206,7 @@ def test_bg22_signals():
 
 def test_bg22_adds_chart_rules():
     want = {"swing": 1680, "futures": 1000, "intraday": 1344, "scalping": 0, "options": 384}
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g21, g22 = G.grammar(a, "bg21"), G.grammar(a, "bg22")
         assert g22[:len(g21)] == g21, a
         assert len(g22) - len(g21) == want[a], (a, len(g22) - len(g21))
@@ -4302,7 +4304,7 @@ def test_bg23_option_chain_inputs_and_signals():
 
 def test_bg23_adds_option_chain_rules():
     want = {"swing": 480, "futures": 440, "intraday": 384, "scalping": 0, "options": 480}
-    for a in G.AGENTS:
+    for a in G.AGENTS_V1:
         g22, g23 = G.grammar(a, "bg22"), G.grammar(a, "bg23")
         assert g23[:len(g22)] == g22, a
         assert len(g23) - len(g22) == want[a], (a, len(g23) - len(g22))
@@ -4594,6 +4596,176 @@ def test_rule_v26_pinned_and_v25_unchanged():
         if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256") and \
                 not k.startswith("candidate_note"):
             assert r.get(k) == r25[k], k
+
+
+def test_bg27_adds_the_banknifty_agent():
+    assert G.AGENTS[-1] == G.AGENT_BN and G.agents_of("bg26") == G.AGENTS_V1 and G.agents_of("bg27") == G.AGENTS
+    for a in G.AGENTS_V1:
+        assert G.grammar(a, "bg27") == G.grammar(a, "bg26"), a
+    for v in G.VERSIONS[:G.VERSIONS.index("bg27")]:
+        assert G.grammar(G.AGENT_BN, v) == [], v
+    g = G.grammar(G.AGENT_BN, "bg27")
+    assert len(g) == G.grammar_sizes("bg27")[G.AGENT_BN] == 6452
+    assert {r[0] for r in g} == {"BANKNIFTY"} and {r[7] for r in g} == {"INDEX"}
+    assert all((r[8] == "c10") == (r[1] == "opt") for r in g)
+    assert {r[2] for r in g} == G.BN_BLOCKS | G.BG26_BLOCKS and len(G.BLOCKS_BN_DAILY) == 38
+    assert all(G.BLOCK[b.name].fn.startswith("be:r_bn_") for b in G.BLOCKS_BN_DAILY)
+    for r in g:
+        if r[1] == "opt":
+            st = r[6].split(":")[0]
+            neutral = st in G.OPTION_STRUCTURES["neutral"] + G.OPTION_STRUCTURES_BG26
+            assert not neutral or r[2] == "bn_idx_calm", r
+            assert r[5][0] != "opt_signal" or r[5] == (("opt_signal", "vix_pct50") if neutral else ("opt_signal", "sma10"))
+    cs = [c for m in G.MARKET_TYPES for c in G.cell_grammar(G.AGENT_BN, m, "bg27")]
+    assert len(cs) == 4 * 6452 == len({c.key for c in cs})
+    assert all(json.loads(c.key)[:2] == ["bg27", "banknifty"] and c.v1_key is None for c in cs)
+    assert all(c.horizon == "intraday" for c in cs if c.grid == "idx_minute")
+    assert all(G.is_opt(c) == (c.product == "opt") for c in cs)
+    old = {c.key for a in G.AGENTS_V1 for c in G.cell_grammar(a, "RISING", "bg26")}
+    assert not old & {c.key for c in cs}
+    assert G.grammar_sha256("bg26") == B.load_rule(B.RULE_FILE_V26)["grammar"]["sha256"]
+    d27 = G.draw_batch("9999", [], version="bg27")
+    d26 = G.draw_batch("9999", [], version="bg26")
+    assert len(d27) == 480 and sum(c.agent == G.AGENT_BN for c in d27) == 80
+    assert len(d26) == 400 and not any(c.agent == G.AGENT_BN for c in d26)
+    assert "BANK NIFTY" in G.describe(next(c for c in cs if c.block == "bn_rel")) and \
+        "BANK BANK" not in " ".join(G.describe(c) for c in cs[:200])
+
+
+def test_bg27_bank_blocks_are_the_nifty_functions_on_bank_niftys_own_bars():
+    """r_bn_* = the unchanged NIFTY index function on a context whose index series IS BANK NIFTY's daily bars (from
+    the _NIFTYBANK_min minute bars), with its own feature cache: computing the BANK NIFTY version never changes the
+    NIFTY one, and the two differ."""
+    import copy
+    E = engine()
+    b = E.idx["BANKNIFTY"]
+    assert np.isfinite(b["c"]).sum() > 1000 and E.ctx.bank_daily is b
+    differ = 0
+    for blk in G.BLOCKS_BN_DAILY:
+        if blk.name == "bn_rel":
+            continue
+        base = BE.block_fn("be:r_" + blk.fn[8:])
+        kw = dict(next(iter(blk.combos())))
+        before = [np.asarray(x) for x in base(E.ctx, **kw)[:2]]
+        t1, s1 = [np.asarray(x) for x in BE.block_fn(blk.fn)(E.ctx, **kw)[:2]]
+        after = [np.asarray(x) for x in base(E.ctx, **kw)[:2]]
+        assert all((x == y).all() for x, y in zip(before, after)), blk.name
+        manual = copy.copy(E.ctx)
+        manual.daily = BE._BankDailyPanel(E.ctx.daily, b)
+        manual._c = {}
+        t2, s2 = [np.asarray(x) for x in base(manual, **kw)[:2]]
+        assert (t1 == t2).all() and (s1 == s2).all(), blk.name
+        differ += int((t1 != before[0]).any())
+    assert differ >= 20, differ
+    t, s, r, _h = BE.r_bn_rel(E.ctx, n=5, x=0.01, mode="cont")
+    bc, nc = b["c"], E.ctx.daily.nifty["c"]
+    k = int(np.nonzero(np.asarray(t)[0])[0][10])
+    rel = (bc[k] / bc[k - 5] - 1) - (nc[k] / nc[k - 5] - 1)
+    assert abs(rel) >= 0.01 and np.asarray(s)[0, k] == np.sign(rel) and abs(np.asarray(r)[0, k] - abs(rel)) < 1e-12
+    assert np.asarray(BE.r_bn_rel(E.ctx, n=5, x=0.01, mode="fade")[1])[0, k] == -np.sign(rel)
+    # minute: BANK NIFTY's relative opening move; NIFTY's own row never triggers
+    M = E.ctx.minute
+    t, s, _r, _h = BE.r_idx_min_rel_open(E.ctx, win="15", x=0.003, mode="cont")
+    t = np.asarray(t)
+    assert t[M.six["_NIFTYBANK_min"]].sum() > 50 and not t[M.six["_NIFTY50_min"]].any()
+    assert not np.delete(t, [M.six["_NIFTYBANK_min"]], axis=0).any()
+
+
+def test_bg27_banknifty_live_parity():
+    """The BANKNIFTY agent's live paths decide as the engine: index futures from the evening's signal (pending on data
+    cut at D = the engine's D+1 entries) and the intraday minute rules on today's bars cut at the entry minute."""
+    from stratlab import builder_live as BL
+    from agents import builder_promoted as BP
+    E = engine()
+    M = E.ctx.minute
+    cs = G.cell_grammar(G.AGENT_BN, "RISING", "bg27")
+    assert all(BP.supported(c)[0] for c in cs)
+    assert all(BP.is_idx_daily(c) for c in cs if c.grid == "idx_daily" and c.product == "fut")
+    assert all(BP.is_option(c) for c in cs if c.product == "opt")
+    assert all(BP.is_minute_rule(c) for c in cs if c.grid == "idx_minute")
+    daily = {}
+    for c in cs:
+        if c.grid == "idx_daily" and c.product == "fut" and c.exit == ("hold", 2):
+            daily.setdefault(c.block, c)
+    n_d = 0
+    for blk in ("bn_idx_breakout", "bn_idx_gap_up_hold", "bn_rel", "bn_idx_macd_up", "bn_idx_up_streak"):
+        c = daily[blk]
+        days = [t for t in sorted({int(t) for t in E.signals(c, mtype=None)["t"].tolist()}) if 250 < t < len(E.dcal) - 2]
+        for t in days[:2] + days[-1:]:
+            D, D1 = int(E.dcal[t]), int(E.dcal[t + 1])
+            ED = BE.Engine(SP.ServerSource(syn_root(), upto=D))
+            held = {x[1] for x in BE.run_jobs(ED, [BE.Job("k", c, None, 0, D, False)])["k"]["trades"]
+                    if x[-1] == "window_end"}
+            pend = BL.pending_next_open(ED, c, held, None, next_day=D1)
+            EN = BE.Engine(SP.ServerSource(syn_root(), upto=D1))
+            got = [(x[1], int(x[3])) for x in BE.run_jobs(EN, [BE.Job("k", c, None, 0, D1, False)])["k"]["trades"]
+                   if int(x[2]) == D1]
+            assert sorted(got) == sorted((p[0], p[1]) for p in pend), (blk, D, pend, got)
+            n_d += bool(got)
+    assert n_d >= 5, n_d
+    n_m = 0
+    for blk in ("bn_rel_open5", "bn_rel_open15", "bn_rel_open30", "idx_orb15"):
+        c = next(x for x in cs if x.block == blk)
+        sig = E.signals(c, mtype=None)
+        ts = sorted({int(t) for t in sig["t"].tolist() if int(t) > BL.HIST + 1})
+        for t in ts[:2] + ts[-1:]:
+            d = int(E.mcal[t])
+            want = [("BANKNIFTY", int(sd)) for tt, sd in zip(sig["t"].tolist(), sig["side"].tolist()) if int(tt) == t]
+            rows = BL.minute_rows(E, c, None)
+            hist = BL.minute_history(E, rows, upto=t)
+            today = {}
+            for i in rows:
+                bars = _day_bars(E, M.syms[i], d)
+                if bars is not None:
+                    today[M.syms[i]] = BL.today_fields(bars, M.f["pc"][i, t], d, G.ENTRY_ALL[c.entry])
+            got = BL.minute_signal(c, hist, today, d, None)
+            assert [(x[0], x[1]) for x in got] == want, (blk, d, got, want)
+            n_m += bool(want)
+    assert n_m >= 10, n_m
+
+
+def test_bg27_banknifty_options_live_step_equals_the_engine():
+    """The BANKNIFTY agent's option sentences: live_step on data cut at D decides D+1 as the engine does at D+1."""
+    E = engine()
+    lo = int(E.dcal[250])
+    cs = [c for c in G.cell_grammar(G.AGENT_BN, "RISING", "bg27") if c.product == "opt" and
+          c.block in ("bn_idx_breakout", "bn_idx_breakdown") and c.exit[0] in ("opt_hold", "opt_expiry")]
+    picks = {}
+    for c in cs:
+        picks.setdefault((c.structure.split(":")[0], c.exit[0]), c)
+    seen = 0
+    for (_st, _ex), c in sorted(picks.items())[:6]:
+        days = sorted({int(t) for t in E.signals(c)["t"].tolist() if 260 < int(t) < len(E.dcal) - 4})
+        for t in days[:1]:
+            D, D1, D2 = (int(E.dcal[t + i]) for i in range(3))
+            ls = BO.live_step(BE.Engine(SP.ServerSource(syn_root(), upto=D)), c, "k", lo, D1)
+            full = BE.run_jobs(BE.Engine(SP.ServerSource(syn_root(), upto=D2)),
+                               [BE.Job("k", c, None, lo, D2, False)])["k"]["trades"]
+            ent = [x for x in full if int(x[2]) == D1]
+            if ls["entry"]:
+                if ent:
+                    seen += 1
+            else:
+                assert not ent, (c.structure, D1, ent)
+    assert seen >= 2, seen
+
+
+def test_rule_v27_pinned_and_v26_unchanged():
+    r = B.load_rule(B.RULE_FILE_V27)
+    assert r["_sha256"] == B.RULE_SHA256_V27 == hashlib.sha256((HERE / "builder_rule_v27.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v27" and r["supersedes"]["sha256"] == B.RULE_SHA256_V26
+    assert r["grammar"]["version"] == "bg27" and r["grammar"]["sha256"] == G.grammar_sha256("bg27")
+    assert r["batch"]["size"] == 480 == len(G.agents_of("bg27")) * 4 * r["batch"]["per_cell"]
+    car = EV.planted_candidates(r)
+    assert set(car) == set(G.AGENTS) and car[G.AGENT_BN].instrument == "BANKNIFTY"
+    r26 = B.load_rule(B.RULE_FILE_V26)
+    assert r26["grammar"]["sha256"] == G.grammar_sha256("bg26"), "bg26 unchanged"
+    assert r["controls"]["planted"]["carriers"] == {**r26["controls"]["planted"]["carriers"],
+                                                    G.AGENT_BN: r["controls"]["planted"]["carriers"][G.AGENT_BN]}
+    for k in r26:
+        if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256", "batch", "controls") and \
+                not k.startswith("candidate_note"):
+            assert r.get(k) == r26[k], k
 
 
 def test_options_live_step_equals_the_engine_one_session_later():

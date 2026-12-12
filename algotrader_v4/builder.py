@@ -145,7 +145,7 @@ def capital_per_position(cand: dict) -> tuple:
     from stratlab import builder_grammar as G
     from stratlab import builder_options as BO
     c = G.Candidate.from_json(cand)
-    if c.agent == "options":
+    if G.is_opt(c):
         st = (c.structure or "").split(":")[0]
         cfg = BO.OPTION_SIZES.get(c.size)
         if not cfg:
@@ -280,6 +280,8 @@ RULE_FILE_V25 = HERE / "builder_rule_v25.json"
 RULE_SHA256_V25 = "9513a3b2a4856b47bbe835e8e9b75a786e00d8d7ed3b9933c78d07d93560f2fc"
 RULE_FILE_V26 = HERE / "builder_rule_v26.json"
 RULE_SHA256_V26 = "5e6ddf7e972e9b248b60cf400b59b64d6998bbc5b41d2f5fe9db9329d245e8a3"
+RULE_FILE_V27 = HERE / "builder_rule_v27.json"
+RULE_SHA256_V27 = "2395a136c4e388152c9493f3e7f4a55bc0cd2ec8ba175a44a3da4bcd5d70ffc6"
 # the pinned versions in order: a registry may only move forward along this chain (record "rule_upgrade")
 RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RULE_SHA256_V2),
          ("builder/v3", RULE_FILE_V3, RULE_SHA256_V3), ("builder/v4", RULE_FILE_V4, RULE_SHA256_V4),
@@ -302,7 +304,8 @@ RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RU
          ("builder/v23", RULE_FILE_V23, RULE_SHA256_V23),
          ("builder/v24", RULE_FILE_V24, RULE_SHA256_V24),
          ("builder/v25", RULE_FILE_V25, RULE_SHA256_V25),
-         ("builder/v26", RULE_FILE_V26, RULE_SHA256_V26))
+         ("builder/v26", RULE_FILE_V26, RULE_SHA256_V26),
+         ("builder/v27", RULE_FILE_V27, RULE_SHA256_V27))
 CURRENT_RULE_FILE, CURRENT_RULE_SHA256 = RULES[-1][1], RULES[-1][2]
 DEFAULT_MAX_MB = 400.0
 MAX_ATTEMPTS = 3            # failed evaluation runs of one batch before it is recorded `failed` (bookkeeping, not a gate)
