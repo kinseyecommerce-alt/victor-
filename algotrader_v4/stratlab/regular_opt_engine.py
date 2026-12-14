@@ -75,6 +75,7 @@ class Day:
     chain: dict                   # (strike, "CE"/"PE") -> dict "o","h","l","c" -> np.ndarray(375)
     prev_close: float = float("nan")
     hist: list = field(default_factory=list)   # earlier sessions' (day, o, h, l, c) daily bars, oldest first
+    prev_spot: dict | None = None              # the previous session's minute arrays (like `spot`)
 
     def leg(self, strike: int, typ: str):
         return self.chain.get((int(strike), typ))
@@ -140,7 +141,9 @@ def iter_days(data_dir: str, sym: str, width: int = 16):
             i = didx.get(d)
             prev = daily[i - 1][4] if i else float("nan")
             hist = daily[max(0, i - 260):i] if i is not None else []
-            yield Day(sym, d, e, (date.fromisoformat(e) - date.fromisoformat(d)).days, spot[d], chain, prev, hist)
+            j = sessions.index(d)
+            yield Day(sym, d, e, (date.fromisoformat(e) - date.fromisoformat(d)).days, spot[d], chain, prev, hist,
+                      spot[sessions[j - 1]] if j else None)
         del o
 
 
@@ -181,6 +184,7 @@ class Leg:
     side: int                     # -1 short, +1 long
     ratio: int = 1
     stop: float | None = None     # per-leg stop as a fraction of entry (short: +x, long: -x); None = none
+    trail_1to1: bool = False      # short leg: the stop level moves down point for point with the lowest close
 
 
 @dataclass
@@ -197,6 +201,12 @@ class Plan:
                                        # their entry price
     spot_stop: float | None = None     # long directional: exit when the index moves against by x (fraction)
     spot_dir: int = 0                  # +1 bullish / -1 bearish (for spot_stop)
+    prem_trail: float | None = None    # short premium: close when the legs' summed price >= (1 + x) x its lowest
+                                       # close since entry (checked on closes, filled at the next open)
+    spot_band: tuple | None = None     # (ref, x): close when |index close / ref - 1| >= x (a rolling straddle's
+                                       # roll trigger)
+    spot_levels: tuple | None = None   # (stop, target) index levels for a directional buy (spot_dir decides the
+                                       # side): close when an index CLOSE is at / beyond either
 
 
 def units(day: Day, plan: Plan, entry_px: list) -> int:
@@ -247,8 +257,10 @@ def simulate(day: Day, plan: Plan):
     prem = abs(sum(-lg.side * p * lg.ratio for p, lg in zip(ent, plan.legs)))   # credit (sell) or debit (buy)
     best = 0.0
     pending_close = False
+    low_prem = None
     s_in = spot_at(day, m0)
     reason = "time"
+    exit_m = m1
     for m in range(m0, m1 + 1):
         if not any(open_):
             break
@@ -258,6 +270,7 @@ def simulate(day: Day, plan: Plan):
                     p = a["o"][m] if a["o"][m] == a["o"][m] else last[i]
                     out_px[i] = p + haircut(p) if plan.legs[i].side < 0 else p - haircut(p)
                     open_[i] = False
+            exit_m = m
             break
         # per-leg stops, intrabar
         hit_short = False
@@ -270,11 +283,13 @@ def simulate(day: Day, plan: Plan):
             if lg.side < 0 and h >= stops[i]:
                 px = max(stops[i], o if o == o else stops[i])
                 out_px[i], open_[i] = px + haircut(px), False
+                exit_m = m
                 hit_short = True
                 reason = "leg_stop"
             elif lg.side > 0 and l <= stops[i]:
                 px = min(stops[i], o if o == o else stops[i])
                 out_px[i], open_[i] = px - haircut(px), False
+                exit_m = m
                 reason = "leg_stop"
         if hit_short and plan.sl_to_cost:
             for i, lg in enumerate(plan.legs):
@@ -284,6 +299,24 @@ def simulate(day: Day, plan: Plan):
             c = a["c"][m]
             if c == c:
                 last[i] = float(c)
+                lg = plan.legs[i]
+                if open_[i] and lg.trail_1to1 and lg.side < 0 and stops[i] is not None:
+                    stops[i] = min(stops[i], ent[i] * (1 + lg.stop) - (ent[i] - float(c)))
+        if plan.prem_trail is not None:
+            tot = sum(last[i] * plan.legs[i].ratio for i in range(n) if open_[i] and plan.legs[i].side < 0)
+            if any(open_[i] and plan.legs[i].side < 0 for i in range(n)):
+                low_prem = tot if low_prem is None else min(low_prem, tot)
+                if tot >= (1 + plan.prem_trail) * low_prem and m > m0:
+                    pending_close, reason = True, "prem_trail"
+        sc = day.spot["c"][m]
+        if plan.spot_band is not None and sc == sc and abs(sc / plan.spot_band[0] - 1) >= plan.spot_band[1]:
+            pending_close, reason = True, "roll"
+        if plan.spot_levels is not None and sc == sc and plan.spot_dir:
+            st, tg = plan.spot_levels
+            if plan.spot_dir * (sc - st) <= 0:
+                pending_close, reason = True, "spot_stop"
+            elif plan.spot_dir * (sc - tg) >= 0:
+                pending_close, reason = True, "spot_target"
         # combined checks on the close -> fill at the next bar's open
         if plan.comb_stop is not None or plan.comb_target is not None or plan.trail is not None or \
                 plan.spot_stop is not None:
@@ -319,7 +352,7 @@ def simulate(day: Day, plan: Plan):
         cost += costs.round_trip_cost(buy * u, sell * u, "option")
     return {"symbol": day.sym, "entry_date": day.day, "exit_date": day.day, "net": round(gross - cost, 2),
             "gross": round(gross, 2), "cost": round(cost, 2), "qty": q, "dte": day.dte, "reason": reason,
-            "legs": [(lg.strike, lg.typ, lg.side) for lg in plan.legs]}
+            "legs": [(lg.strike, lg.typ, lg.side) for lg in plan.legs], "exit_m": exit_m}
 
 
 def pf(ts):
