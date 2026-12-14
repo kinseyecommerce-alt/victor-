@@ -41,3 +41,34 @@ N = 110,318.
 Conclusion: on this data, adapting the option rules to the market adds nothing over the fixed expiry-day straddle.
 The only consistent effect is the expiry day itself (theta on the last session), already traded in PAPER by the
 candidate agent `opt_straddle_exp` (STRADDLE920-sl50-expiry).
+
+## 3. Survey regime gates and the noise-band breakout (`stratlab/regular_adaptive2.py`, pre-registered in d8df981)
+
+Gates from a GitHub survey of adaptive methods (14 Dec 2026) on all 52 fixed variants per index, plus the
+Zarattini-Aziz-Barbon intraday noise-band breakout on the index as a futures trade. N = 110,846.
+
+| gate (52 variants each) | NIFTY: beats the fixed variant | BANKNIFTY |
+|---|---|---|
+| VHF VIX high (top third) and falling | 29 / 52 | 31 / 52 |
+| VLO VIX low (bottom third) | 23 / 52 | 32 / 52 |
+| CPRN narrow previous CPR | 27 / 52 | 32 / 52 |
+| CPRW wide previous CPR | 26 / 52 | 23 / 52 |
+| VT12 walk-forward VIX regime skip | 28 / 52 | 32 / 52 |
+
+A gate beats its fixed variant about half the time: no better than chance. Screen + FINAL passers: NIFTY
+CPRW_STRANGLE_PREM-all (+Rs 48 k, PF 1.31, FINAL +Rs 6.9 k PF 1.12; the fixed variant made +Rs 1.10 L) and BANKNIFTY
+VLO_STR_1100_SL25-all (+Rs 46 k, PF 1.24, FINAL +Rs 10 k PF 1.33), both DSR 0: with 528 gated variants, two passers
+is what chance alone gives.
+
+Noise-band breakout (NIFTY / BANKNIFTY index as futures, futures costs): every variant loses in every way:
+
+| | NIFTY | BANKNIFTY |
+|---|---|---|
+| NB30_1L (30-minute checks, 1 lot) | -Rs 5.9 L, PF 0.70 | -Rs 7.0 L, PF 0.68 |
+| NB60_1L (hourly checks, 1 lot) | -Rs 4.4 L, PF 0.75 | -Rs 5.9 L, PF 0.71 |
+| NB30_VT / NB60_VT (volatility-target size) | -Rs 26 L / -Rs 20 L | -Rs 31 L / -Rs 26 L |
+
+The breakout that works on the S&P 500 ETF does not work on the Indian indices 2021-26 (most breakouts reverse).
+
+Conclusion (sections 2 and 3): none of the 12 adaptive mechanisms tested improves the regular option strategies
+out of sample; nothing is proven; nothing is added to the agents.
