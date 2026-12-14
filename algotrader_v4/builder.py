@@ -5,9 +5,10 @@ return is computed, evaluates them in a separate process under the frozen rule b
 and promotes only what is proven to the forward lab's separate builder/v1 family (builder_forward.py). PAPER research
 only: no order entry point, agent, risk or trading state is imported, read or changed.
 
-The job (weekly_job = ONE batch; since builder/v3 platform_scheduler runs nightly_job at 02:30 IST - Saturday 06:00
-under v1 / v2 - which runs batch after batch until the grammar is exhausted, BUILDER_NIGHT_BATCHES ran, 05:15 IST
-passed or a batch did not complete; only with BUILDER_ENABLED=true and PAPER; the job re-checks both and skips inside
+The job (weekly_job = ONE batch; since builder/v3 platform_scheduler runs nightly_job - 02:30 IST under v3-v27,
+17:30 and 02:30 IST since builder/v28; Saturday 06:00 under v1 / v2 - which runs batch after batch until the grammar
+is exhausted, BUILDER_NIGHT_BATCHES ran, the night window closed (05:15 IST under v3-v27, 06:45 IST since v28) or a
+batch did not complete; only with BUILDER_ENABLED=true and PAPER; the job re-checks both and skips inside
 market hours). One batch:
   1. freeze    draw the batch (deterministic in the batch id, never re-drawing a key of an earlier batch), write
                <root>/batches/<id>/candidates.json, append "batch_frozen" (candidate sha256, generator version, grammar
@@ -44,7 +45,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -282,6 +283,8 @@ RULE_FILE_V26 = HERE / "builder_rule_v26.json"
 RULE_SHA256_V26 = "5e6ddf7e972e9b248b60cf400b59b64d6998bbc5b41d2f5fe9db9329d245e8a3"
 RULE_FILE_V27 = HERE / "builder_rule_v27.json"
 RULE_SHA256_V27 = "2395a136c4e388152c9493f3e7f4a55bc0cd2ec8ba175a44a3da4bcd5d70ffc6"
+RULE_FILE_V28 = HERE / "builder_rule_v28.json"
+RULE_SHA256_V28 = "8d6f2b860af87442ecc04367a7b72c994515d04debd18b0e369948f78d504dc3"
 # the pinned versions in order: a registry may only move forward along this chain (record "rule_upgrade")
 RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RULE_SHA256_V2),
          ("builder/v3", RULE_FILE_V3, RULE_SHA256_V3), ("builder/v4", RULE_FILE_V4, RULE_SHA256_V4),
@@ -305,11 +308,17 @@ RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RU
          ("builder/v24", RULE_FILE_V24, RULE_SHA256_V24),
          ("builder/v25", RULE_FILE_V25, RULE_SHA256_V25),
          ("builder/v26", RULE_FILE_V26, RULE_SHA256_V26),
-         ("builder/v27", RULE_FILE_V27, RULE_SHA256_V27))
+         ("builder/v27", RULE_FILE_V27, RULE_SHA256_V27),
+         ("builder/v28", RULE_FILE_V28, RULE_SHA256_V28))
 CURRENT_RULE_FILE, CURRENT_RULE_SHA256 = RULES[-1][1], RULES[-1][2]
 DEFAULT_MAX_MB = 400.0
 MAX_ATTEMPTS = 3            # failed evaluation runs of one batch before it is recorded `failed` (bookkeeping, not a gate)
-NIGHT_STOP_MIN = 5 * 60 + 15   # builder/v3 nightly run: no batch is STARTED at / after 05:15 IST (nor in market hours)
+NIGHT_STOP_MIN = 5 * 60 + 15   # builder/v3-v27 nightly run: no batch was STARTED at / after 05:15 IST (nor in market hours)
+# builder/v28 (14 Dec 2026, schedule only): batches start from 17:30 IST until 06:45 IST; evaluations end by 08:30 IST
+NIGHT_START_MIN_V28 = 17 * 60 + 30
+NIGHT_STOP_MIN_V28 = 6 * 60 + 45
+EVAL_END_MIN = 8 * 60 + 30
+BETWEEN_BATCHES_S = 5.0        # locked runs: pause outside the data layer's lock so a waiting data-layer job goes first
 NSE_GATE_LAG_DAYS = 10         # the NSE archive gate ignores the newest days (the data layer re-reads them every run)
 _LOCK = threading.RLock()
 
@@ -1496,18 +1505,26 @@ def nse_archive_status(now: Optional[datetime] = None, root=None) -> dict:
 
 
 def night_window_open(now: datetime) -> bool:
-    """May a batch START now? Not between NIGHT_STOP (05:15 IST) and the end of the market-hours guard (15:45), and
-    never inside market hours: the 02:30 job's last batch starts before 05:15."""
+    """May a batch START now? builder/v28: from 17:30 IST until 06:45 IST, so never inside market hours (v3-v27:
+    02:30 until 05:15)."""
     m = now.hour * 60 + now.minute
-    return not (NIGHT_STOP_MIN <= m <= 15 * 60 + 45)
+    return m >= NIGHT_START_MIN_V28 or m < NIGHT_STOP_MIN_V28
+
+
+def eval_end(t: datetime) -> datetime:
+    """The next 08:30 IST at or after `t`: an evaluation started at t must be over by then (the 09:00 market-hours
+    guard follows)."""
+    end = t.replace(hour=EVAL_END_MIN // 60, minute=EVAL_END_MIN % 60, second=0, microsecond=0)
+    return end if t < end else end + timedelta(days=1)
 
 
 def nightly_job(now: Optional[datetime] = None, root=None, source: str = "server", runner=None, snapshot_fn=None,
-                clock=None, max_batches: Optional[int] = None, locked: bool = False) -> dict:
+                clock=None, max_batches: Optional[int] = None, locked: bool = False,
+                pause_s: float = BETWEEN_BATCHES_S) -> dict:
     """builder/v3 schedule: batch after batch in one night. Each batch is ONE weekly_job call (frozen, evaluated and
     ingested in full before the next is frozen; 400 candidates each; N grows batch by batch exactly as with one batch a
     night). Stops when (a) the grammar has no undrawn sentence left, (b) BUILDER_NIGHT_BATCHES batches ran or the night
-    window closed (no batch is started after 05:15 IST or inside market hours), or (c) a batch did not complete
+    window closed (builder/v28: no batch is started from 06:45 IST until 17:30 IST, never inside market hours), or (c) a batch did not complete
     (failed / error / disk cap / waiting for data). `clock` (tests): the time before each batch."""
     if not enabled():
         return {"skipped": "BUILDER_ENABLED is off or not PAPER"}
@@ -1523,13 +1540,21 @@ def nightly_job(now: Optional[datetime] = None, root=None, source: str = "server
             night["stopped"] = f"night budget ({budget} batches)"
             break
         if not night_window_open(t):
-            night["stopped"] = "night window closed (no batch is started after 05:15 IST or inside market hours)"
+            night["stopped"] = ("night window closed (no batch is started from 06:45 IST until 17:30 IST, never "
+                                "inside market hours)")
             break
-        # an evaluation must be over before the 09:00 market-hours guard: its wall-clock limit ends at 08:30
-        end = t.replace(hour=8, minute=30, second=0, microsecond=0)
-        limit = int((end - t).total_seconds()) if t < end else None
+        # an evaluation must be over before the 09:00 market-hours guard: its wall-clock limit ends at the next 08:30
+        limit = int((eval_end(t) - t).total_seconds())
+        if night["batches"] and locked and pause_s > 0:
+            time.sleep(pause_s)          # outside the lock: a waiting data-layer / forward job takes it first
+            t = clock()
+            if not night_window_open(t):
+                night["stopped"] = ("night window closed (no batch is started from 06:45 IST until 17:30 IST, never "
+                                    "inside market hours)")
+                break
+            limit = int((eval_end(t) - t).total_seconds())
         kw = dict(now=t, root=root, source=source, runner=runner, snapshot_fn=snapshot_fn,
-                  time_limit_s=max(600, limit) if limit is not None else None)
+                  time_limit_s=max(600, limit))
         last = weekly_job_locked(**kw) if locked else weekly_job(**kw)
         if last.get("status") != "complete":
             night["stopped"] = last.get("status") or last.get("skipped") or "not complete"
