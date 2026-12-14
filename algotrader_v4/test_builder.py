@@ -2098,31 +2098,46 @@ def test_nightly_job_runs_batches_up_to_the_budget():
         assert out["night"]["batches"] == ["0010"] and out["night"]["undrawn"]["undrawn"] == before["undrawn"] - 4 * BATCH
 
 
-def test_nightly_job_stops_at_0515_market_hours_and_on_a_batch_that_did_not_complete():
+def test_nightly_job_stops_at_0645_market_hours_and_on_a_batch_that_did_not_complete():
     from datetime import datetime
-    assert B.night_window_open(datetime(2026, 11, 17, 2, 30)) and B.night_window_open(datetime(2026, 11, 17, 5, 14))
-    assert not B.night_window_open(datetime(2026, 11, 17, 5, 15)) and not B.night_window_open(datetime(2026, 11, 17, 10, 0))
-    assert not B.night_window_open(datetime(2026, 11, 17, 15, 45)) and B.night_window_open(datetime(2026, 11, 17, 15, 46))
+    # builder/v28: batches start from 17:30 IST until 06:45 IST (v3-v27: 02:30 until 05:15)
+    assert B.night_window_open(datetime(2026, 11, 17, 2, 30)) and B.night_window_open(datetime(2026, 11, 17, 6, 44))
+    assert not B.night_window_open(datetime(2026, 11, 17, 6, 45)) and not B.night_window_open(datetime(2026, 11, 17, 10, 0))
+    assert not B.night_window_open(datetime(2026, 11, 17, 15, 46)) and not B.night_window_open(datetime(2026, 11, 17, 17, 29))
+    assert B.night_window_open(datetime(2026, 11, 17, 17, 30)) and B.night_window_open(datetime(2026, 11, 17, 23, 59))
+    assert B.night_window_open(datetime(2026, 11, 17, 0, 0))
+    assert B.eval_end(datetime(2026, 11, 17, 20, 0)) == datetime(2026, 11, 18, 8, 30)
+    assert B.eval_end(datetime(2026, 11, 17, 2, 30)) == datetime(2026, 11, 17, 8, 30)
     seen = []
 
     def one_batch(**kw):
         seen.append(kw)
         return {"status": "complete", "batch": f"b{len(seen)}"}
-    times = iter([datetime(2026, 11, 17, 2, 30), datetime(2026, 11, 17, 4, 0), datetime(2026, 11, 17, 5, 14),
-                  datetime(2026, 11, 17, 5, 15), datetime(2026, 11, 17, 6, 0)])
+    times = iter([datetime(2026, 11, 17, 2, 30), datetime(2026, 11, 17, 4, 0), datetime(2026, 11, 17, 6, 44),
+                  datetime(2026, 11, 17, 6, 45), datetime(2026, 11, 17, 7, 0)])
     root = os.path.join(_TMP, "night_clock")
     with patch.object(settings, "builder_enabled", True), patch.object(B, "weekly_job", one_batch):
         out = B.nightly_job(root=root, clock=lambda: next(times), max_batches=12)
-        assert out["night"]["batches"] == ["b1", "b2", "b3"] and "05:15" in out["night"]["stopped"], out
-        # an evaluation's wall-clock limit ends at 08:30 IST (never into the 09:00 market-hours guard)
-        assert [k["time_limit_s"] for k in seen] == [6 * 3600, 4 * 3600 + 1800, 3 * 3600 + 16 * 60]
-        assert [k["now"].hour for k in seen] == [2, 4, 5]
+        assert out["night"]["batches"] == ["b1", "b2", "b3"] and "06:45" in out["night"]["stopped"], out
+        # an evaluation's wall-clock limit ends at the next 08:30 IST (never into the 09:00 market-hours guard)
+        assert [k["time_limit_s"] for k in seen] == [6 * 3600, 4 * 3600 + 1800, 3600 + 46 * 60]
+        assert [k["now"].hour for k in seen] == [2, 4, 6]
         seen.clear()
         out = B.nightly_job(now=datetime(2026, 11, 17, 10, 0), root=root, max_batches=12)      # a trading morning
         assert out["night"]["batches"] == [] and seen == [] and "window closed" in out["night"]["stopped"]
+        out = B.nightly_job(now=datetime(2026, 11, 17, 16, 0), root=root, max_batches=12)      # after the close
+        assert out["night"]["batches"] == [] and seen == [] and "17:30" in out["night"]["stopped"]
         out = B.nightly_job(now=datetime(2026, 11, 17, 20, 0), root=root, max_batches=2)       # an evening run
-        assert out["night"]["batches_run"] == 2 and [k["time_limit_s"] for k in seen] == [None, None]
+        assert out["night"]["batches_run"] == 2 and [k["time_limit_s"] for k in seen] == [12 * 3600 + 1800] * 2
         assert B.nightly_job(root=root, now=datetime(2026, 11, 17, 2, 30), max_batches=0)["night"]["batches"] == []
+        # a locked run pauses outside the lock between two batches (a waiting data-layer job goes first), never
+        # before the first one, and re-checks the window after the pause
+        seen.clear()
+        sleeps = []
+        times = iter([datetime(2026, 11, 17, 6, 40), datetime(2026, 11, 17, 6, 44), datetime(2026, 11, 17, 6, 45)])
+        with patch.object(B, "weekly_job_locked", one_batch), patch.object(B.time, "sleep", sleeps.append):
+            out = B.nightly_job(root=root, clock=lambda: next(times), max_batches=12, locked=True)
+        assert out["night"]["batches"] == ["b1"] and sleeps == [B.BETWEEN_BATCHES_S] and "06:45" in out["night"]["stopped"]
     # (c) a batch that does not complete ends the night; the pending batch is resumed first the next night
     root = os.path.join(_TMP, "night_fail")
     shutil.rmtree(root, ignore_errors=True)
@@ -4766,6 +4781,39 @@ def test_rule_v27_pinned_and_v26_unchanged():
         if k not in ("version", "written", "supersedes", "grammar", "statement", "_sha256", "batch", "controls") and \
                 not k.startswith("candidate_note"):
             assert r.get(k) == r26[k], k
+
+
+def test_rule_v28_pinned_schedule_only():
+    """builder/v28 changes ONLY the schedule (17:30 -> 06:45 night window): grammar bg27, gates, costs, DSR ... are
+    builder/v27's word for word."""
+    r = B.load_rule(B.RULE_FILE_V28)
+    assert r["_sha256"] == B.RULE_SHA256_V28 == hashlib.sha256((HERE / "builder_rule_v28.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v28" and r["supersedes"]["sha256"] == B.RULE_SHA256_V27
+    assert B.RULES[-1][0] == "builder/v28" and B.CURRENT_RULE_SHA256 == B.RULE_SHA256_V28
+    r27 = B.load_rule(B.RULE_FILE_V27)
+    assert r["grammar"] == r27["grammar"] and r["grammar"]["version"] == "bg27" == G.GRAMMAR_VERSION
+    for k in set(r) | set(r27):
+        if k not in ("version", "written", "supersedes", "schedule", "schedule_note_v28", "_sha256"):
+            assert r.get(k) == r27.get(k), k
+    night = r["schedule"]["night"]
+    assert night["no_new_batch_from"] == "06:45 IST" and night["no_new_batch_before"] == "17:30 IST"
+    assert B.NIGHT_STOP_MIN_V28 == 6 * 60 + 45 and B.NIGHT_START_MIN_V28 == 17 * 60 + 30
+    assert night["max_batches_default"] == 12 == settings.builder_night_batches
+    assert "17:30" in r["schedule"]["when"] and "grammar_exhausted" in r["schedule"]["when"]
+    assert r["schedule"]["data_gates"] == r27["schedule"]["data_gates"]
+    # the scheduler starts the run at 17:30 and at 02:30; a start while a run is going is skipped
+    import asyncio
+    import platform_scheduler as PS
+    ps = PS.PlatformScheduler()
+    ps._builder_busy = True
+    with patch.object(B, "nightly_job_locked", return_value={"night": {}}) as m:
+        asyncio.run(ps._builder_nightly())
+        assert m.call_count == 0
+        ps._builder_busy = False
+        asyncio.run(ps._builder_nightly())
+        assert m.call_count == 1 and ps._builder_busy is False
+    src = (HERE / "platform_scheduler.py").read_text()
+    assert 'hour=17, minute=30, id="builder_evening"' in src and 'hour=2, minute=30, id="builder_nightly"' in src
 
 
 def test_options_live_step_equals_the_engine_one_session_later():

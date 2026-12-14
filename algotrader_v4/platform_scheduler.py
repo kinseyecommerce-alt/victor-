@@ -22,8 +22,9 @@ Jobs (IST):
   19:35-22:35, 08:20      PEAD evening / morning input refresh (VALIDATED_PEAD_ENABLED)
   23:05, 05:30 (+10:05, 15:05 Sat-Sun)  builder NSE archives; 18:40, 23:45 (+11:40, 14:40 Sat-Sun)  builder Kite
                           minute backfill (BUILDER_DATA_ENABLED)
-  02:30                   automatic strategy builder: frozen batches of 400 candidates, one after the other until
-                          05:15 / BUILDER_NIGHT_BATCHES / the grammar is exhausted (BUILDER_ENABLED)
+  17:30, 02:30            automatic strategy builder (builder/v28): frozen batches of 480 candidates, one after the
+                          other until 06:45 / BUILDER_NIGHT_BATCHES / the grammar is exhausted (BUILDER_ENABLED); the
+                          02:30 start is skipped while the 17:30 run is still going
   07:05                   builder/v1 forward family: pending sessions of promoted builder strategies (BUILDER_ENABLED)
   every minute            portfolio drawdown brake (risk_budget.py)
 
@@ -151,11 +152,16 @@ class PlatformScheduler:
         if self._builder_on():
             # automatic strategy builder (builder/v3 schedule): every night at 02:30 IST, after the data layer's 23:45
             # Kite run and outside market hours, batch after batch (builder.nightly_job: each one frozen, evaluated and
-            # ingested before the next; stops at BUILDER_NIGHT_BATCHES, at 05:15 IST, when the grammar is exhausted or
-            # when a batch does not complete; every batch re-checks the flag, PAPER and market hours and holds the
+            # ingested before the next; stops at BUILDER_NIGHT_BATCHES, at 06:45 IST (builder/v28; 05:15 under v3-v27),
+            # when the grammar is exhausted or when a batch does not complete; every batch re-checks the flag, PAPER and market hours and holds the
             # builder data layer's lock while it freezes / evaluates). A start later than 04:30 is skipped
             self._sched.add_job(self._builder_nightly, "cron", hour=2, minute=30, id="builder_nightly",
                                 misfire_grace_time=2 * 3600, max_instances=1, coalesce=True)
+            # builder/v28 (schedule only): a second start every evening at 17:30 IST, after the evening observers
+            # (16:10 archive, 16:45 forward lab, 17:05 shadow registry, 17:15 drift); batches start until 06:45 IST.
+            # The two starts never overlap (_builder_busy): 02:30 is skipped while the 17:30 run is still going
+            self._sched.add_job(self._builder_nightly, "cron", hour=17, minute=30, id="builder_evening",
+                                misfire_grace_time=3600, max_instances=1, coalesce=True)
             # the builder/v1 forward family on its own flag (independent of FORWARD_LAB_ENABLED): every morning at
             # 07:05 IST, after the data layer's overnight NSE (05:30) and Kite (23:45) runs, so the previous session
             # is complete in both; holds the data layer's lock; also registers promotions whose registration failed
@@ -557,6 +563,10 @@ class PlatformScheduler:
         """Strategy builder nightly batches (builder.nightly_job; every batch = builder.weekly_job, which re-checks
         the flag, PAPER and market hours; the evaluation runs in its own process). Never touches orders, agents or
         risk."""
+        if getattr(self, "_builder_busy", False):
+            logger.info("[builder] night start skipped: the earlier run is still going")
+            return
+        self._builder_busy = True
         try:
             import builder
             res = await asyncio.to_thread(builder.nightly_job_locked)
@@ -576,6 +586,8 @@ class PlatformScheduler:
                             night.get("proven") or [], night.get("n_used"))
         except Exception as exc:
             logger.error("[platform] builder nightly job failed: {}", exc)
+        finally:
+            self._builder_busy = False
 
     async def _builder_forward(self) -> None:
         """builder/v1 forward family (builder_forward.run_pending_locked re-checks BUILDER_ENABLED and PAPER; the
