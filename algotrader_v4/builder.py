@@ -89,6 +89,16 @@ BENCH_DIR = "forward_bench"
 BENCH_PER_AGENT = 10
 
 
+def bench_per_agent() -> int:
+    """How many bench records per agent are registered with the bench forward family: BUILDER_BENCH_PER_AGENT when
+    set (> 0, owner's request 15 Dec 2026: more paper trades), else BENCH_PER_AGENT. Display / paper tier only."""
+    try:
+        n = int(getattr(_settings(), "builder_bench_per_agent", 0) or 0)
+    except Exception:
+        n = 0
+    return n if n > 0 else BENCH_PER_AGENT
+
+
 def bench_qualifies(row: dict) -> bool:
     """A batch-summary row that passed VALIDATION and was not proven."""
     if not isinstance(row, dict) or row.get("stage") not in ("final_rejected", "final_confirmed"):
@@ -110,7 +120,7 @@ def bench_score(row: dict, summary: dict) -> Optional[float]:
 def bench_top(bench: list, exclude=(), per_agent: Optional[int] = None) -> list:
     """The best `per_agent` bench records per agent by score (then daily Sharpe, then id), excluding `exclude` ids."""
     ex = set(exclude)
-    per_agent = BENCH_PER_AGENT if per_agent is None else int(per_agent)
+    per_agent = bench_per_agent() if per_agent is None else int(per_agent)
     by: dict = {}
     for r in bench:
         if r["id"] in ex:
@@ -942,7 +952,7 @@ class Builder:
 
     def reconcile_bench(self) -> list:
         """The paper-only BENCH: scans each evaluated batch's stored result once (record `bench_scanned`), records every
-        VALIDATION passer that was not proven (`bench`), then registers the current top BENCH_PER_AGENT per agent (not
+        VALIDATION passer that was not proven (`bench`), then registers the current top bench_per_agent() per agent (not
         promoted, not on the watchlist) not yet held by the bench forward family. Idempotent; never changes a gate, N,
         a promotion or the catalogue. Returns the ids registered now."""
         st = self.state()
@@ -1767,7 +1777,7 @@ def api_status(root=None) -> dict:
            "leaderboard": {"sort": "ref_daily_pct", "rows": []},
            "watchlist": {"dsr_min": WATCH_DSR_MIN, "trades": False, "count": 0, "unregistered": 0, "strategies": [],
                          "note": "paper forward test only, never traded; DSR >= 0.95 stays the only promotion"},
-           "bench": {"per_agent": BENCH_PER_AGENT, "recorded": 0, "top": []},
+           "bench": {"per_agent": bench_per_agent(), "recorded": 0, "top": []},
            "rules": [{"version": v, "sha256": s, "file": Path(f).name} for v, f, s in RULES],
            "size": {"text": (rule.get("costs") or {}).get("size"), "capital": (rule.get("costs") or {}).get("capital"),
                     **rule_sizes(rule)},
@@ -1901,7 +1911,7 @@ def api_status(root=None) -> dict:
             bfw = {}
     held = {p["id"] for p in st["promoted"]} | {w["id"] for w in st["watchlist"]}
     out["bench"] = {
-        "per_agent": BENCH_PER_AGENT, "note": "VALIDATION passers, not proven: a paper tier, never a promotion",
+        "per_agent": bench_per_agent(), "note": "VALIDATION passers, not proven: a paper tier, never a promotion",
         "recorded": len(st["bench"]),
         "top": [{"id": w["id"], "batch": w["batch"], "agent": w.get("agent"), "mtype": w.get("mtype"),
                  "text": w["text"], "score": w.get("score"), "stage": w.get("stage"), "validation": w.get("validation"),
