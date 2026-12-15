@@ -1199,6 +1199,17 @@ def test_bench_records_validation_passers_and_forward_tests_the_top_per_agent():
         assert "bench" in res and res["bench"].get("status") != "error"
         api = B.api_status(b.root)["bench"]
         assert api["recorded"] == 8 and api["per_agent"] == 10 and all(t["forward_registered"] for t in api["top"])
+        # BUILDER_BENCH_PER_AGENT (owner's request 15 Dec 2026): the registered top follows the setting, 0 = the constant
+        assert B.bench_per_agent() == B.BENCH_PER_AGENT == 10
+        with patch.object(settings, "builder_bench_per_agent", 3):
+            assert B.bench_per_agent() == 3 and B.api_status(b.root)["bench"]["per_agent"] == 3
+            by3 = {}
+            for w in B.bench_top(st["bench"]):
+                by3.setdefault(w["agent"], []).append(w["id"])
+            assert by3 and all(len(v) <= 3 for v in by3.values())
+            assert sorted(sum(by3.values(), [])) == sorted(w["id"] for w in B.bench_top(st["bench"], per_agent=3))
+        with patch.object(settings, "builder_bench_per_agent", 0):
+            assert B.bench_per_agent() == 10
         # the live agent: off by default; on, it trades the registered top ones it supports, tier "bench"
         with patch.object(B, "default_root", return_value=b.root):
             assert all(r["tier"] != "bench" for r in BP.all_rules())

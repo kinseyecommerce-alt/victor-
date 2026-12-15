@@ -234,8 +234,8 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
 `VALIDATED_BUILDER_BENCH_ENABLED` default false, not a rule change): every candidate that passed VALIDATION but was
 not proven (`final_rejected` / `final_confirmed`) becomes a `bench` record at ingest (`Builder._bench_batch`;
 `bench_scanned` per batch, earlier batches back-filled by `reconcile_bench`), scored by its VALIDATION DSR at the
-batch's own validation N (`builder.bench_score`); the best `builder.BENCH_PER_AGENT` (10) per agent, never promoted /
-watchlist ones (`builder.bench_top`), are registered with their own forward family `<root>/forward_bench`
+batch's own validation N (`builder.bench_score`); the best `builder.bench_per_agent()` per agent (`BUILDER_BENCH_PER_AGENT`, 0 = `builder.BENCH_PER_AGENT` 10; production 30
+from 15 Dec 2026, owner's request), never promoted / watchlist ones (`builder.bench_top`), are registered with their own forward family `<root>/forward_bench`
 (`builder.BENCH_DIR`, run by the 07:05 job after the watchlist family, `out["bench"]`); a better candidate later
 pushes a weaker one out of the top (the forward family only grows). `bench_rules()` = those registered top ones that
 `supported()` accepts, after promoted + watchlist (one tier per strategy), tier "bench", plan `bench_plan` =

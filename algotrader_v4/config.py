@@ -136,6 +136,7 @@ class Settings(BaseSettings):
     validated_builder_watchlist_per_cell: int = 1               # best N per (agent, market type) by proof DSR
     validated_builder_bench_enabled: bool = False              # BENCH tier: top VALIDATION passers per agent
     validated_builder_bench_trade_rs: float = 100_000.0         # stock trades: Rs per trade (options: 1 lot)
+    builder_bench_per_agent: int = 0                            # bench records registered per agent (0 = builder.BENCH_PER_AGENT, 10)
     validated_builder_bench_per_agent: int = 10                 # best N per agent by validation DSR
     # EV-PEAD-LONG-H60 candidate (agents/validated_pead.py): PAPER only, OFF by default (no job is scheduled)
     validated_pead_enabled: bool = False
