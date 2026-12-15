@@ -996,6 +996,33 @@ def test_regression_terminal_failure_unblocks_queue():
     assert st["evaluated"] >= SEED_EVAL + BATCH and b.n_base(st) >= SEED_N + BATCH
 
 
+def test_regression_unusable_inputs_of_a_just_frozen_batch_never_raise_keyerror():
+    """P1 (production 15 Dec 2026, batch 0356): the FIRST evaluation of a batch frozen by the same weekly_job call
+    fails with BundleCorrupt / NotFrozen -> the unrecoverable check compares the live data with the batch's freeze.
+    Before the fix it read the registry state taken before the freeze: KeyError '<batch>', the night stopped with
+    status error and the attempt was still counted. Now: data unchanged -> an ordinary failed attempt (retried);
+    data changed -> the batch is failed at once and the queue moves on."""
+    for changed in (False, True):
+        root = os.path.join(_TMP, f"justfrozen_{changed}")
+        shutil.rmtree(root, ignore_errors=True)
+        ends = iter(range(20261109, 20261200))
+        snap = (lambda: {"source": "test", "end": next(ends)}) if changed else \
+            (lambda: {"source": "test", "end": 20261109})
+
+        def corrupt(r, bid):
+            raise B.RunFailed("builder_run exit 1: BundleCorrupt: frozen inputs changed")
+        with patch.object(settings, "builder_enabled", True):
+            s = B.weekly_job(now=_sat(), root=root, runner=corrupt, snapshot_fn=snap)
+        assert "KeyError" not in str(s.get("error")), s
+        st = B.Builder(root).state()
+        assert s["batch"] == FIRST and st["attempts"].get(FIRST) == 1, (s, st["attempts"])
+        if changed:
+            assert s["status"] == "failed" and st["results"][FIRST].get("failed") is True, s
+        else:
+            assert s["status"] == "error" and "BundleCorrupt" in s["error"], s
+            assert FIRST not in st["results"]
+
+
 def test_regression_lost_inputs_and_changed_data_fail_terminally():
     """P1: frozen inputs lost (ephemeral disk wiped) AND the live data changed -> the batch is failed at once (it can
     never be evaluated on its frozen inputs again), counted, and the queue moves on."""

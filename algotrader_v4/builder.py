@@ -1342,8 +1342,13 @@ def weekly_job(now: Optional[datetime] = None, root=None, source: str = "server"
         from stratlab.builder_source import snapshot_sha
 
         def live_differs(bid_):
+            # the registry as it is NOW: a batch frozen by this call is not in `st` (read before the freeze); before
+            # the fix (15 Dec 2026) a NotFrozen / BundleCorrupt run of a just-frozen batch raised KeyError here
+            frozen = b.state()["batches"].get(bid_)
+            if frozen is None:
+                return False
             live = snapshot_fn() if snapshot_fn else snapshot_process(root, source, bundle=False)[0]
-            return snapshot_sha(live) != st["batches"][bid_]["snapshot_sha256"]
+            return snapshot_sha(live) != frozen["snapshot_sha256"]
         if pending:
             bid = sorted(pending)[0]                      # resume an unfinished batch before a new one
             problem = b.inputs_problem(bid, st)
