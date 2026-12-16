@@ -153,7 +153,7 @@ class PlatformScheduler:
             # automatic strategy builder (builder/v3 schedule): every night at 02:30 IST, after the data layer's 23:45
             # Kite run and outside market hours, batch after batch (builder.nightly_job: each one frozen, evaluated and
             # ingested before the next; stops at BUILDER_NIGHT_BATCHES, at 06:45 IST (builder/v28; 05:15 under v3-v27),
-            # when the grammar is exhausted or when a batch does not complete; every batch re-checks the flag, PAPER and market hours and holds the
+            # when the grammar is exhausted or when a batch does not complete (builder/v29: a batch recorded failed is skipped, 3 in a row stop); every batch re-checks the flag, PAPER and market hours and holds the
             # builder data layer's lock while it freezes / evaluates). A start later than 04:30 is skipped
             self._sched.add_job(self._builder_nightly, "cron", hour=2, minute=30, id="builder_nightly",
                                 misfire_grace_time=2 * 3600, max_instances=1, coalesce=True)
@@ -571,8 +571,10 @@ class PlatformScheduler:
             import builder
             res = await asyncio.to_thread(builder.nightly_job_locked)
             night = (res or {}).get("night") or {}
-            logger.info("[builder] night: {} batches {} — stopped: {}{} — undrawn {} of {}",
-                        night.get("batches_run"), night.get("batches"), night.get("stopped") or res.get("skipped"),
+            logger.info("[builder] night: {} batches {}{} — stopped: {}{} — undrawn {} of {}",
+                        night.get("batches_run"), night.get("batches"),
+                        f" (failed, skipped: {night['failed']})" if night.get("failed") else "",
+                        night.get("stopped") or res.get("skipped"),
                         f" ({res.get('reason') or res.get('error')})" if res.get("reason") or res.get("error") else "",
                         (night.get("undrawn") or {}).get("undrawn"), (night.get("undrawn") or {}).get("total"))
             if night.get("results"):

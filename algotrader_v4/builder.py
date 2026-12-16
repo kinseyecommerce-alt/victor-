@@ -8,7 +8,7 @@ only: no order entry point, agent, risk or trading state is imported, read or ch
 The job (weekly_job = ONE batch; since builder/v3 platform_scheduler runs nightly_job - 02:30 IST under v3-v27,
 17:30 and 02:30 IST since builder/v28; Saturday 06:00 under v1 / v2 - which runs batch after batch until the grammar
 is exhausted, BUILDER_NIGHT_BATCHES ran, the night window closed (05:15 IST under v3-v27, 06:45 IST since v28) or a
-batch did not complete; only with BUILDER_ENABLED=true and PAPER; the job re-checks both and skips inside
+batch did not complete (since builder/v29 a batch recorded `failed` is skipped, MAX_NIGHT_FAILS in a row stop it); only with BUILDER_ENABLED=true and PAPER; the job re-checks both and skips inside
 market hours). One batch:
   1. freeze    draw the batch (deterministic in the batch id, never re-drawing a key of an earlier batch), write
                <root>/batches/<id>/candidates.json, append "batch_frozen" (candidate sha256, generator version, grammar
@@ -295,6 +295,8 @@ RULE_FILE_V27 = HERE / "builder_rule_v27.json"
 RULE_SHA256_V27 = "2395a136c4e388152c9493f3e7f4a55bc0cd2ec8ba175a44a3da4bcd5d70ffc6"
 RULE_FILE_V28 = HERE / "builder_rule_v28.json"
 RULE_SHA256_V28 = "8d6f2b860af87442ecc04367a7b72c994515d04debd18b0e369948f78d504dc3"
+RULE_FILE_V29 = HERE / "builder_rule_v29.json"
+RULE_SHA256_V29 = "2d1b8da89df2da48d42c5be9fe18326c2f98d4828ed31f632d51cc30d03c2f8c"
 # the pinned versions in order: a registry may only move forward along this chain (record "rule_upgrade")
 RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RULE_SHA256_V2),
          ("builder/v3", RULE_FILE_V3, RULE_SHA256_V3), ("builder/v4", RULE_FILE_V4, RULE_SHA256_V4),
@@ -319,7 +321,8 @@ RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RU
          ("builder/v25", RULE_FILE_V25, RULE_SHA256_V25),
          ("builder/v26", RULE_FILE_V26, RULE_SHA256_V26),
          ("builder/v27", RULE_FILE_V27, RULE_SHA256_V27),
-         ("builder/v28", RULE_FILE_V28, RULE_SHA256_V28))
+         ("builder/v28", RULE_FILE_V28, RULE_SHA256_V28),
+         ("builder/v29", RULE_FILE_V29, RULE_SHA256_V29))
 CURRENT_RULE_FILE, CURRENT_RULE_SHA256 = RULES[-1][1], RULES[-1][2]
 DEFAULT_MAX_MB = 400.0
 MAX_ATTEMPTS = 3            # failed evaluation runs of one batch before it is recorded `failed` (bookkeeping, not a gate)
@@ -328,6 +331,8 @@ NIGHT_STOP_MIN = 5 * 60 + 15   # builder/v3-v27 nightly run: no batch was STARTE
 NIGHT_START_MIN_V28 = 17 * 60 + 30
 NIGHT_STOP_MIN_V28 = 6 * 60 + 45
 EVAL_END_MIN = 8 * 60 + 30
+# builder/v29 (16 Dec 2026, schedule only): a batch recorded `failed` no longer stops the run; this many in a row do
+MAX_NIGHT_FAILS = 3
 BETWEEN_BATCHES_S = 5.0        # locked runs: pause outside the data layer's lock so a waiting data-layer job goes first
 NSE_GATE_LAG_DAYS = 10         # the NSE archive gate ignores the newest days (the data layer re-reads them every run)
 _LOCK = threading.RLock()
@@ -1540,7 +1545,9 @@ def nightly_job(now: Optional[datetime] = None, root=None, source: str = "server
     ingested in full before the next is frozen; 400 candidates each; N grows batch by batch exactly as with one batch a
     night). Stops when (a) the grammar has no undrawn sentence left, (b) BUILDER_NIGHT_BATCHES batches ran or the night
     window closed (builder/v28: no batch is started from 06:45 IST until 17:30 IST, never inside market hours), or (c) a batch did not complete
-    (failed / error / disk cap / waiting for data). `clock` (tests): the time before each batch."""
+    (error / disk cap / waiting for data ...). builder/v29: a batch recorded `failed` (closed for good, its candidates
+    stay in N and are never re-drawn) does NOT stop the run: it counts toward the budget (night["failed"]) and the next
+    batch is frozen; MAX_NIGHT_FAILS failed batches in a row stop it. `clock` (tests): the time before each batch."""
     if not enabled():
         return {"skipped": "BUILDER_ENABLED is off or not PAPER"}
     import ist_clock
@@ -1548,10 +1555,12 @@ def nightly_job(now: Optional[datetime] = None, root=None, source: str = "server
     budget = int(max_batches if max_batches is not None else getattr(_settings(), "builder_night_batches", 12) or 0)
     root = Path(root) if root is not None else default_root()
     t = clock()
-    night = {"started": t.isoformat(timespec="seconds"), "budget": budget, "batches": [], "stopped": None}
+    night = {"started": t.isoformat(timespec="seconds"), "budget": budget, "batches": [], "failed": [],
+             "stopped": None}
     last: dict = {}
+    fails_in_a_row = 0
     while True:
-        if len(night["batches"]) >= budget:
+        if len(night["batches"]) + len(night["failed"]) >= budget:
             night["stopped"] = f"night budget ({budget} batches)"
             break
         if not night_window_open(t):
@@ -1560,7 +1569,7 @@ def nightly_job(now: Optional[datetime] = None, root=None, source: str = "server
             break
         # an evaluation must be over before the 09:00 market-hours guard: its wall-clock limit ends at the next 08:30
         limit = int((eval_end(t) - t).total_seconds())
-        if night["batches"] and locked and pause_s > 0:
+        if (night["batches"] or night["failed"]) and locked and pause_s > 0:
             time.sleep(pause_s)          # outside the lock: a waiting data-layer / forward job takes it first
             t = clock()
             if not night_window_open(t):
@@ -1571,9 +1580,19 @@ def nightly_job(now: Optional[datetime] = None, root=None, source: str = "server
         kw = dict(now=t, root=root, source=source, runner=runner, snapshot_fn=snapshot_fn,
                   time_limit_s=max(600, limit))
         last = weekly_job_locked(**kw) if locked else weekly_job(**kw)
+        if last.get("status") == "failed" and last.get("batch"):
+            # builder/v29: the batch is closed for good (counted in N, never re-drawn): skip it, test the next one
+            night["failed"].append(last.get("batch"))
+            fails_in_a_row += 1
+            if fails_in_a_row >= MAX_NIGHT_FAILS:
+                night["stopped"] = f"failed ({MAX_NIGHT_FAILS} failed batches in a row: {night['failed'][-MAX_NIGHT_FAILS:]})"
+                break
+            t = clock()
+            continue
         if last.get("status") != "complete":
             night["stopped"] = last.get("status") or last.get("skipped") or "not complete"
             break
+        fails_in_a_row = 0
         night["batches"].append(last.get("batch"))
         t = clock()
     night["batches_run"] = len(night["batches"])

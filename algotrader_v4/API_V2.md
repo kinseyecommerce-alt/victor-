@@ -348,7 +348,7 @@ key (or its bg1 / bg2 twin) is in any batch, the seeds included; `night_batches`
 disk_cap | …), `undrawn`}; `last_run.status` can also be `grammar_exhausted` (nothing left to freeze) and
 `waiting_data` with a `reason` that names the gate (NIFTY 200 minute universe, or the NSE archive backfill 2012 ->:
 days not final yet / feed windows not fetched). Every evening from 17:30 IST and again at 02:30 IST (builder/v28; v3-v27: 02:30 only, until 05:15) batch after batch until the
-grammar is exhausted, `BUILDER_NIGHT_BATCHES` ran or 06:45 IST passed; one batch on Saturday 06:00 under v1 / v2) it
+grammar is exhausted, `BUILDER_NIGHT_BATCHES` ran or 06:45 IST passed; since builder/v29 a batch recorded `failed` is skipped (listed in `night.failed`, counted toward the budget) and 3 in a row stop the run; one batch on Saturday 06:00 under v1 / v2) it
 builds one batch of 400 candidates from our own data (5 agents × 4 market types ×
 20, `stratlab/builder_grammar.py`), freezes the list in a hash-chained registry before any return is computed,
 evaluates it in its own process (DISCOVERY → ≤ 3 per cell to VALIDATION → one FINAL look → proof) and promotes only
