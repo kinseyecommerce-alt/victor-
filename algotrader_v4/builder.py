@@ -117,10 +117,23 @@ def bench_score(row: dict, summary: dict) -> Optional[float]:
         return None
 
 
-def bench_top(bench: list, exclude=(), per_agent: Optional[int] = None) -> list:
-    """The best `per_agent` bench records per agent by score (then daily Sharpe, then id), excluding `exclude` ids."""
+def bench_per_cell() -> int:
+    """The per-(agent, market type) floor of the bench top: BUILDER_BENCH_PER_CELL (default 0 = off; owner's request
+    16 Dec 2026: trades in every market type). Rules trade only in their own market type, and the top per agent alone
+    can hold none of a market type (15-16 Dec 2026, RISING: no unpaused all-day rule, so no 09:20 .. 14:30 trade).
+    Display / paper tier only."""
+    try:
+        return max(0, int(getattr(_settings(), "builder_bench_per_cell", 0) or 0))
+    except Exception:
+        return 0
+
+
+def bench_top(bench: list, exclude=(), per_agent: Optional[int] = None, per_cell: Optional[int] = None) -> list:
+    """The best `per_agent` bench records per agent by score (then daily Sharpe, then id), excluding `exclude` ids,
+    plus (per_cell > 0) the best `per_cell` of every (agent, market type) cell not already among them."""
     ex = set(exclude)
     per_agent = bench_per_agent() if per_agent is None else int(per_agent)
+    per_cell = bench_per_cell() if per_cell is None else max(0, int(per_cell))
     by: dict = {}
     for r in bench:
         if r["id"] in ex:
@@ -131,7 +144,15 @@ def bench_top(bench: list, exclude=(), per_agent: Optional[int] = None) -> list:
         rows = sorted(by[agent], key=lambda r: (-(r.get("score") if r.get("score") is not None else -1.0),
                                                 -(r.get("sr_daily") if r.get("sr_daily") is not None else -1e9),
                                                 r["id"]))
-        out += rows[:per_agent]
+        top = rows[:per_agent]
+        if per_cell > 0:
+            have = {r["id"] for r in top}
+            cells: dict = {}
+            for r in rows:
+                cells.setdefault(r.get("mtype") or "", []).append(r)
+            for mt in sorted(cells):
+                top += [r for r in cells[mt][:per_cell] if r["id"] not in have]
+        out += top
     return out
 
 
@@ -957,8 +978,8 @@ class Builder:
 
     def reconcile_bench(self) -> list:
         """The paper-only BENCH: scans each evaluated batch's stored result once (record `bench_scanned`), records every
-        VALIDATION passer that was not proven (`bench`), then registers the current top bench_per_agent() per agent (not
-        promoted, not on the watchlist) not yet held by the bench forward family. Idempotent; never changes a gate, N,
+        VALIDATION passer that was not proven (`bench`), then registers the current top bench_per_agent() per agent (+ the
+        bench_per_cell() floor per market type; not promoted, not on the watchlist) not yet held by the bench forward family. Idempotent; never changes a gate, N,
         a promotion or the catalogue. Returns the ids registered now."""
         st = self.state()
         for bid, r in sorted(st["results"].items()):

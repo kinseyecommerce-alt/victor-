@@ -904,6 +904,39 @@ def test_builder_promoted_trades_minute_next_morning_and_index_futures_rules():
         assert rn["exit"] == 26200.0 and rn.get("cost_kind") == "future", rn
 
 
+
+def test_builder_promoted_minute_entries_say_why_nothing_traded():
+    """16 Dec 2026 (owner: "why all time frames trades not taken"): a rule trades only in its own market type, so on a
+    day whose market type has no unpaused all-day rule the entry minute trades nothing - and now says so (log +
+    day_log + skip count) instead of returning silently; a paused rule counts as none."""
+    import asyncio
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+    import agents.builder_promoted as BP
+    a = ALL_AGENTS["bld_promoted"]
+    nxt = {"agent": "intraday", "mtype": "RISING", "block": "high52", "params": [["x", 0.01]], "entry": "o0920",
+           "exit": ["time", "o1430"], "instrument": "STOCKS", "product": "mis", "structure": "",
+           "universe": "NIFTY100", "size": "c10"}
+    rules = [{"id": "bldN", "cand": nxt, "universe_names": ["AAA"], "universe": "NIFTY100", "ok": True, "why": ""}]
+    ist = ZoneInfo("Asia/Kolkata")
+    labels = {"v": {20261125: "FALLING"}}
+    with isolated_book(), kite_paper(), patch.object(settings, "validated_builder_promoted_enabled", True), \
+            patch.object(BP, "promoted_rules", lambda: [dict(r) for r in rules]), \
+            patch.object(BP, "market_labels", lambda d: labels["v"]):
+        a.state.running = True
+        o = asyncio.run(a.enter_minute(_dt(2026, 11, 26, 9, 21, 8, tzinfo=ist)))
+        assert o["entered"] == [] and o["market_type"] == "FALLING", o
+        assert o["reason"] == "no unpaused all-day rule for the FALLING market (1 for other market types)", o
+        assert a.state.skip_counts.get("no_rule_for_market") == 1
+        assert any(x.get("stage") == "minute" and "FALLING" in str(x.get("reason")) for x in a.day_log), a.day_log
+        # a paused rule is no rule: the next entry minute says so before reading any data
+        with patch.object(settings, "validated_builder_promoted_paused", "bldN"):
+            nxt2 = dict(nxt, entry="o0930")
+            with patch.object(BP, "promoted_rules", lambda: [dict(rules[0], cand=nxt2)]):
+                o = asyncio.run(a.enter_minute(_dt(2026, 11, 26, 9, 31, 8, tzinfo=ist)))
+        assert o["entered"] == [] and o["reason"] == "no unpaused all-day rule for these entry minutes", o
+
+
 def test_approval_mode_gates_entries_by_day_ticket():
     import approvals as AP
     import trading_state as TS

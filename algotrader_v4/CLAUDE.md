@@ -235,7 +235,7 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
 not proven (`final_rejected` / `final_confirmed`) becomes a `bench` record at ingest (`Builder._bench_batch`;
 `bench_scanned` per batch, earlier batches back-filled by `reconcile_bench`), scored by its VALIDATION DSR at the
 batch's own validation N (`builder.bench_score`); the best `builder.bench_per_agent()` per agent (`BUILDER_BENCH_PER_AGENT`, 0 = `builder.BENCH_PER_AGENT` 10; production 30
-from 15 Dec 2026, owner's request), never promoted / watchlist ones (`builder.bench_top`), are registered with their own forward family `<root>/forward_bench`
+from 15 Dec 2026, owner's request), plus the best `BUILDER_BENCH_PER_CELL` (default 0 = off; `builder.bench_per_cell`, 16 Dec 2026, owner's request: a rule trades only in its own market type, and the per-agent top held no RISING all-day rule, so 15-16 Dec traded nothing after 09:15) of every (agent, market type), never promoted / watchlist ones (`builder.bench_top`), are registered with their own forward family `<root>/forward_bench`
 (`builder.BENCH_DIR`, run by the 07:05 job after the watchlist family, `out["bench"]`); a better candidate later
 pushes a weaker one out of the top (the forward family only grows). `bench_rules()` = those registered top ones that
 `supported()` accepts, after promoted + watchlist (one tier per strategy), tier "bench", plan `bench_plan` =
@@ -250,7 +250,7 @@ from proven: a labelled PAPER tier, never a promotion. ALL-DAY / INDEX PATHS (11
   `is_minute_rule` (minute-grid stock rules, NIFTY / BANKNIFTY idx_minute intraday rules, entries `BL.LIVE_ENTRIES`
   09:15 09:20 09:30 09:45 11:00 14:30, every walk exit) and NEXT-MORNING rules (prev_eod: the intraday agent's daily
   blocks, 09:15 / 09:20): job `validated_bld_minute` (every minute 09:00-14:59, :08) -> `enter_minute` acts right
-  after an entry minute (at most `MINUTE_LATE` 4 minutes late, once a day per entry minute): minute rules = the
+  after an entry minute (at most `MINUTE_LATE` 4 minutes late, once a day per entry minute; an entry minute that trades nothing logs why: "[bld_promoted] minute entries ...: 0 entered - <reason>", skip `no_rule_for_market`): minute rules = the
   engine's own block function on a live panel (`minute_history`: the forward run's last `HIST` 30 sessions of the
   engine's minute fields of the rule universes, plan key `minute_hist`; + today's column `today_fields` from Kite
   1-minute bars cut at the entry minute, a field reading bars at / after the cut is NaN; `minute_signal`), prev_eod

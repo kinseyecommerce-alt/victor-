@@ -1237,6 +1237,23 @@ def test_bench_records_validation_passers_and_forward_tests_the_top_per_agent():
             assert sorted(sum(by3.values(), [])) == sorted(w["id"] for w in B.bench_top(st["bench"], per_agent=3))
         with patch.object(settings, "builder_bench_per_agent", 0):
             assert B.bench_per_agent() == 10
+        # BUILDER_BENCH_PER_CELL (owner's request 16 Dec 2026: trades in every market type): the per-agent top plus
+        # the best N of every (agent, market type); 0 (default) = the per-agent top alone
+        assert B.bench_per_cell() == 0
+        syn = [{"id": f"x{a}{m}{k}", "agent": a, "mtype": m, "score": (0.9 if m == "FALLING" else 0.1) - k / 100}
+               for a in ("intraday", "scalping") for m in ("FALLING", "RISING", "HIGH_VOL") for k in range(4)]
+        assert {w["mtype"] for w in B.bench_top(syn, per_agent=3)} == {"FALLING"}, "the gap this closes"
+        with patch.object(settings, "builder_bench_per_cell", 2):
+            assert B.bench_per_cell() == 2
+            top = B.bench_top(syn, per_agent=3)
+            for a in ("intraday", "scalping"):
+                got = [w["id"] for w in top if w["agent"] == a]
+                assert got == [f"x{a}FALLING{k}" for k in range(3)] + [f"x{a}HIGH_VOL0", f"x{a}HIGH_VOL1",
+                                                                         f"x{a}RISING0", f"x{a}RISING1"], got
+            assert len({w["id"] for w in top}) == len(top), "no record twice"
+            assert [w["id"] for w in B.bench_top(syn, exclude={"xintradayRISING0"}, per_agent=3)
+                    if w["agent"] == "intraday" and w["mtype"] == "RISING"] == ["xintradayRISING1", "xintradayRISING2"]
+        assert B.bench_top(syn, per_agent=3, per_cell=0) == B.bench_top(syn, per_agent=3)
         # the live agent: off by default; on, it trades the registered top ones it supports, tier "bench"
         with patch.object(B, "default_root", return_value=b.root):
             assert all(r["tier"] != "bench" for r in BP.all_rules())
