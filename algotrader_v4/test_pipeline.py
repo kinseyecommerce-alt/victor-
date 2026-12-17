@@ -5839,6 +5839,109 @@ run("regular straddles LIVE PATH: stop moves to cost after the first stop; 12:30
     t_reg_straddles_live_path)
 
 
+def t_bld_one_position_per_stock():
+    """Owner's request 17 Dec 2026: one open builder position per stock. Extra copies (several rules in the same
+    stock, either side) close at the open, the keeper being the best tier, then the oldest, then the higher rank;
+    index futures and option legs are left alone; a held stock blocks a new entry; the setting off = no change."""
+    from agents import builder_promoted as _BPd
+    from agents.validated_base import ValidatedPosition as _VP
+    p, _ = _fresh_perf()
+    with _pb_isolated():
+        prev_mode = settings.trading_mode
+        settings.trading_mode = "PAPER"
+        try:
+            a = _BPd.BuilderPromotedAgent()
+
+            def pos(oid, sym, side, tier, day, rank=1.0, **meta):
+                a._positions[oid] = _VP(oid=oid, agent=a.name, symbol=sym, exchange="NSE", product="CNC", side=side,
+                                        qty=10, entry_px=100.0, entry_ref=100.0, opened=f"{day}T09:15:05+05:30",
+                                        overnight=True, meta={"rule": f"r_{oid}", "tier": tier, "kind": "swing",
+                                                              "day": day, "rank": rank, **meta})
+            pos("g1", "GAIL", "BUY", "bench", "2026-12-16", 0.5)
+            pos("g2", "GAIL", "BUY", "bench", "2026-12-16", 0.9)
+            pos("g3", "GAIL", "SELL", "bench", "2026-12-15", 0.1)
+            pos("g4", "GAIL", "BUY", "watchlist", "2026-12-17", 0.2)
+            pos("a1", "ADANIPORTS", "BUY", "bench", "2026-12-16", 0.3)
+            pos("a2", "ADANIPORTS", "BUY", "bench", "2026-12-16", 0.7)
+            pos("n1", "NAM-INDIA", "SELL", "bench", "2026-12-15")
+            pos("x1", "NIFTY 50", "BUY", "bench", "2026-12-16", index=True)
+            pos("x2", "NIFTY 50", "BUY", "bench", "2026-12-16", index=True)
+            assert a._held_syms() == {"GAIL", "ADANIPORTS", "NAM-INDIA"}
+            q = lambda ins: {i.split(":", 1)[1]: {"open": 101.0, "ltp": 102.0} for i in ins}   # noqa: E731
+            with _patch.object(_perf_mod, "performance", p), _patch.object(_BPd.VD, "quotes", side_effect=q):
+                with _patch.object(settings, "validated_builder_one_per_symbol", False):
+                    assert a._held_syms() == set()
+                    assert asyncio.run(a.drop_duplicates(date(2026, 12, 18))) == []
+                    assert len(a._positions) == 9
+                closed = asyncio.run(a.drop_duplicates(date(2026, 12, 18)))
+            assert sorted(closed) == ["r_a1:ADANIPORTS", "r_g1:GAIL", "r_g2:GAIL", "r_g3:GAIL"], closed
+            left = {k for k, v in a._positions.items() if a._still_open(v)}
+            assert left == {"g4", "a2", "n1", "x1", "x2"}, left          # watchlist beats bench; higher rank; index kept
+            assert asyncio.run(a.drop_duplicates(date(2026, 12, 18))) == []                         # idempotent
+            assert _BPd.one_per_symbol() is True
+            # a higher tier claims a stock first (Codex review): fair_order's turns re-sorted by tier, stably
+            ent = [({"tier": "watchlist"}, 0, "GAIL"), ({"tier": "promoted"}, 0, "AAA"), ({"tier": "bench"}, 0, "B1"),
+                   ({"tier": "promoted"}, 0, "GAIL"), ({"tier": "watchlist"}, 0, "W2")]
+            assert [(e[0]["tier"], e[2]) for e in _BPd.tier_first(ent)] == [
+                ("promoted", "AAA"), ("promoted", "GAIL"), ("watchlist", "GAIL"), ("watchlist", "W2"), ("bench", "B1")]
+            with _patch.object(settings, "validated_builder_one_per_symbol", False):
+                assert _BPd.tier_first(ent) == ent
+        finally:
+            settings.trading_mode = prev_mode
+
+
+run("builder: one open position per stock (duplicates close at the open, keeper = best tier / oldest / rank)",
+    t_bld_one_position_per_stock)
+
+
+def t_bld_swing_exit_frees_stock_for_entry():
+    """Codex review (PR #74): every tier's swing exits run before any tier's entries, so a bench position closing at
+    this open does not block a promoted entry in the same stock; a stock still held by another rule does block."""
+    from agents import builder_promoted as _BPs
+    from agents.validated_base import ValidatedPosition as _VP
+    cand = {"agent": "futures", "block": "willr_high", "entry": "next_open", "exit": ["hold", 3],
+            "instrument": "STOCKS", "mtype": "RISING", "params": [["thr", 5.0], ["mode", "high"]], "product": "fut",
+            "size": "c10", "structure": "", "universe": "TOP500"}
+    today = date(2026, 12, 18)
+    plans = {"bench": {"last_daily": 20261217, "pending": {},
+                       "trades": {"r_b": [["r_b", "GAIL", 20261216, 0, 0, 0, 20261218, 0, 101.0, "hold"]]}},
+             "promoted": {"last_daily": 20261217, "trades": {},
+                          "pending": {"r_p": [["GAIL", 1, 0.9], ["ADANIPORTS", 1, 0.8]]}}}
+    p, _ = _fresh_perf()
+    with _pb_isolated():
+        prev_mode = settings.trading_mode
+        settings.trading_mode = "PAPER"
+        try:
+            a = _BPs.BuilderPromotedAgent()
+            for oid, sym, rule in (("b1", "GAIL", "r_b"), ("b2", "ADANIPORTS", "r_x")):
+                a._positions[oid] = _VP(oid=oid, agent=a.name, symbol=sym, exchange="NSE", product="CNC", side="BUY",
+                                        qty=10, entry_px=100.0, entry_ref=100.0, opened="2026-12-16T09:15:05+05:30",
+                                        overnight=True, meta={"rule": rule, "tier": "bench", "kind": "swing",
+                                                              "day": "2026-12-16", "rank": 1.0, "cand": cand,
+                                                              "esym": sym})
+            plans["bench"]["trades"]["r_x"] = [["r_x", "ADANIPORTS", 20261216, 0, 0, 0, 0, 0, 0, "window_end"]]
+            q = lambda ins: {i.split(":", 1)[1]: {"open": 101.0, "ltp": 101.0} for i in ins}   # noqa: E731
+            rp = {"id": "r_p", "tier": "promoted", "cand": cand, "ok": True}
+            rb = {"id": "r_b", "tier": "bench", "cand": cand, "ok": True}
+            out = {}
+            with _patch.object(_perf_mod, "performance", p), _patch.object(_BPs.VD, "quotes", side_effect=q), \
+                 _patch.object(_BPs.VD, "price_adjusting_actions", return_value=False), \
+                 _patch.object(_BPs, "plan_for", side_effect=lambda tier, d: plans.get(tier)), \
+                 _patch.object(_sebi_x, "pre_order_check", return_value=(True, "ALGO-BLD", "ok")):
+                asyncio.run(a._swing_all(today, [rp], [], [rb], out))
+            assert out["swing_bench"]["exited"] == ["GAIL"], out
+            assert out["swing"]["entered"] == ["r_p:GAIL"], out                 # freed at this open, re-entered
+            assert out["swing"]["skipped"] == {"r_p:ADANIPORTS": "symbol_held"}, out   # still held by r_x
+            held = sorted((v.symbol, v.meta["rule"]) for v in a._positions.values() if a._still_open(v))
+            assert held == [("ADANIPORTS", "r_x"), ("GAIL", "r_p")], held
+        finally:
+            settings.trading_mode = prev_mode
+
+
+run("builder: a swing exit at the open frees the stock for a same-open entry (exits of all tiers before entries)",
+    t_bld_swing_exit_frees_stock_for_entry)
+
+
 # ══════════════════════════════════════════════════════════════════════════
 section("VALIDATED AGENTS — integration: VALIDATED_ONLY switch, scheduler, status")
 # ══════════════════════════════════════════════════════════════════════════
