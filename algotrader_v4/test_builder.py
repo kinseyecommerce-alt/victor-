@@ -996,6 +996,33 @@ def test_regression_terminal_failure_unblocks_queue():
     assert st["evaluated"] >= SEED_EVAL + BATCH and b.n_base(st) >= SEED_N + BATCH
 
 
+def test_regression_unusable_inputs_of_a_just_frozen_batch_never_raise_keyerror():
+    """P1 (production 15 Dec 2026, batch 0356): the FIRST evaluation of a batch frozen by the same weekly_job call
+    fails with BundleCorrupt / NotFrozen -> the unrecoverable check compares the live data with the batch's freeze.
+    Before the fix it read the registry state taken before the freeze: KeyError '<batch>', the night stopped with
+    status error and the attempt was still counted. Now: data unchanged -> an ordinary failed attempt (retried);
+    data changed -> the batch is failed at once and the queue moves on."""
+    for changed in (False, True):
+        root = os.path.join(_TMP, f"justfrozen_{changed}")
+        shutil.rmtree(root, ignore_errors=True)
+        ends = iter(range(20261109, 20261200))
+        snap = (lambda: {"source": "test", "end": next(ends)}) if changed else \
+            (lambda: {"source": "test", "end": 20261109})
+
+        def corrupt(r, bid):
+            raise B.RunFailed("builder_run exit 1: BundleCorrupt: frozen inputs changed")
+        with patch.object(settings, "builder_enabled", True):
+            s = B.weekly_job(now=_sat(), root=root, runner=corrupt, snapshot_fn=snap)
+        assert "KeyError" not in str(s.get("error")), s
+        st = B.Builder(root).state()
+        assert s["batch"] == FIRST and st["attempts"].get(FIRST) == 1, (s, st["attempts"])
+        if changed:
+            assert s["status"] == "failed" and st["results"][FIRST].get("failed") is True, s
+        else:
+            assert s["status"] == "error" and "BundleCorrupt" in s["error"], s
+            assert FIRST not in st["results"]
+
+
 def test_regression_lost_inputs_and_changed_data_fail_terminally():
     """P1: frozen inputs lost (ephemeral disk wiped) AND the live data changed -> the batch is failed at once (it can
     never be evaluated on its frozen inputs again), counted, and the queue moves on."""
@@ -1210,6 +1237,23 @@ def test_bench_records_validation_passers_and_forward_tests_the_top_per_agent():
             assert sorted(sum(by3.values(), [])) == sorted(w["id"] for w in B.bench_top(st["bench"], per_agent=3))
         with patch.object(settings, "builder_bench_per_agent", 0):
             assert B.bench_per_agent() == 10
+        # BUILDER_BENCH_PER_CELL (owner's request 16 Dec 2026: trades in every market type): the per-agent top plus
+        # the best N of every (agent, market type); 0 (default) = the per-agent top alone
+        assert B.bench_per_cell() == 0
+        syn = [{"id": f"x{a}{m}{k}", "agent": a, "mtype": m, "score": (0.9 if m == "FALLING" else 0.1) - k / 100}
+               for a in ("intraday", "scalping") for m in ("FALLING", "RISING", "HIGH_VOL") for k in range(4)]
+        assert {w["mtype"] for w in B.bench_top(syn, per_agent=3)} == {"FALLING"}, "the gap this closes"
+        with patch.object(settings, "builder_bench_per_cell", 2):
+            assert B.bench_per_cell() == 2
+            top = B.bench_top(syn, per_agent=3)
+            for a in ("intraday", "scalping"):
+                got = [w["id"] for w in top if w["agent"] == a]
+                assert got == [f"x{a}FALLING{k}" for k in range(3)] + [f"x{a}HIGH_VOL0", f"x{a}HIGH_VOL1",
+                                                                         f"x{a}RISING0", f"x{a}RISING1"], got
+            assert len({w["id"] for w in top}) == len(top), "no record twice"
+            assert [w["id"] for w in B.bench_top(syn, exclude={"xintradayRISING0"}, per_agent=3)
+                    if w["agent"] == "intraday" and w["mtype"] == "RISING"] == ["xintradayRISING1", "xintradayRISING2"]
+        assert B.bench_top(syn, per_agent=3, per_cell=0) == B.bench_top(syn, per_agent=3)
         # the live agent: off by default; on, it trades the registered top ones it supports, tier "bench"
         with patch.object(B, "default_root", return_value=b.root):
             assert all(r["tier"] != "bench" for r in BP.all_rules())
@@ -4794,13 +4838,75 @@ def test_rule_v27_pinned_and_v26_unchanged():
             assert r.get(k) == r26[k], k
 
 
+def test_rule_v29_pinned_schedule_only_failed_batch_is_skipped():
+    """builder/v29 (owner's request 16 Dec 2026: skip a failed batch and continue testing) changes ONLY the schedule's
+    stop condition; grammar bg27, gates, costs, DSR, night window ... are builder/v28's word for word."""
+    r = B.load_rule(B.RULE_FILE_V29)
+    assert r["_sha256"] == B.RULE_SHA256_V29 == hashlib.sha256((HERE / "builder_rule_v29.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v29" and r["supersedes"]["sha256"] == B.RULE_SHA256_V28
+    assert B.RULES[-1][0] == "builder/v29" and B.CURRENT_RULE_SHA256 == B.RULE_SHA256_V29
+    r28 = B.load_rule(B.RULE_FILE_V28)
+    assert r["grammar"] == r28["grammar"] and r["grammar"]["version"] == "bg27" == G.GRAMMAR_VERSION
+    for k in set(r) | set(r28):
+        if k not in ("version", "written", "supersedes", "schedule", "schedule_note_v29", "_sha256"):
+            assert r.get(k) == r28.get(k), k
+    for k in set(r["schedule"]) | set(r28["schedule"]):
+        if k not in ("when", "night"):
+            assert r["schedule"].get(k) == r28["schedule"].get(k), k
+    night, n28 = r["schedule"]["night"], r28["schedule"]["night"]
+    assert {k: v for k, v in night.items() if k not in ("failed_batch", "max_failed_in_a_row")} == n28
+    assert night["max_failed_in_a_row"] == B.MAX_NIGHT_FAILS == 3 and "failed" in r["schedule"]["when"]
+    # the night loop: a `failed` batch is skipped (counted toward the budget), 3 in a row stop the run; any other
+    # incomplete status still stops it at once
+    from datetime import datetime
+    root = os.path.join(_TMP, "night_v29")
+    seq = iter(["complete", "failed", "complete", "failed", "failed", "failed", "complete"])
+    seen = []
+
+    def one(**kw):
+        seen.append(kw)
+        return {"status": next(seq), "batch": f"b{len(seen)}"}
+    t = datetime(2026, 11, 17, 20, 0)
+    with patch.object(settings, "builder_enabled", True), patch.object(B, "weekly_job", one):
+        out = B.nightly_job(now=t, root=root, max_batches=12)
+        n = out["night"]
+        assert n["batches"] == ["b1", "b3"] and n["failed"] == ["b2", "b4", "b5", "b6"], n
+        assert "3 failed batches in a row" in n["stopped"] and len(seen) == 6
+        seq = iter(["failed", "complete", "complete"])
+        seen.clear()
+        n = B.nightly_job(now=t, root=root, max_batches=2)["night"]
+        assert n["failed"] == ["b1"] and n["batches"] == ["b2"] and "budget" in n["stopped"]
+        seq = iter(["failed", "error"])
+        seen.clear()
+        n = B.nightly_job(now=t, root=root, max_batches=12)["night"]
+        assert n["failed"] == ["b1"] and n["batches"] == [] and n["stopped"] == "error"
+    # end to end: the first batch's inputs are unusable and the live data changed -> recorded failed, and the same
+    # run goes on to freeze and evaluate the next batch (v28 stopped here until the next night)
+    root = os.path.join(_TMP, "night_v29_e2e")
+    shutil.rmtree(root, ignore_errors=True)
+    ends = iter(range(20261109, 20261200))
+    calls = []
+    ok = _fake_runner(calls)
+
+    def runner(r, bid):
+        if bid == FIRST:
+            raise B.RunFailed("builder_run exit 1: NotFrozen: batch data snapshot changed since the freeze")
+        return ok(r, bid)
+    with patch.object(settings, "builder_enabled", True):
+        out = B.nightly_job(now=t, root=root, runner=runner, snapshot_fn=lambda: {"source": "test", "end": next(ends)},
+                            max_batches=2)
+    st = B.Builder(root).state()
+    assert out["night"]["failed"] == [FIRST] and out["night"]["batches"] == [SECOND], out["night"]
+    assert st["results"][FIRST].get("failed") is True and SECOND in st["results"] and calls == [SECOND]
+
+
 def test_rule_v28_pinned_schedule_only():
     """builder/v28 changes ONLY the schedule (17:30 -> 06:45 night window): grammar bg27, gates, costs, DSR ... are
     builder/v27's word for word."""
     r = B.load_rule(B.RULE_FILE_V28)
     assert r["_sha256"] == B.RULE_SHA256_V28 == hashlib.sha256((HERE / "builder_rule_v28.json").read_bytes()).hexdigest()
     assert r["version"] == "builder/v28" and r["supersedes"]["sha256"] == B.RULE_SHA256_V27
-    assert B.RULES[-1][0] == "builder/v28" and B.CURRENT_RULE_SHA256 == B.RULE_SHA256_V28
+    assert ("builder/v28", B.RULE_FILE_V28, B.RULE_SHA256_V28) in B.RULES     # pinned and valid (v29 is current)
     r27 = B.load_rule(B.RULE_FILE_V27)
     assert r["grammar"] == r27["grammar"] and r["grammar"]["version"] == "bg27" == G.GRAMMAR_VERSION
     for k in set(r) | set(r27):

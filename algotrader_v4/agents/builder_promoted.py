@@ -788,6 +788,8 @@ class BuilderPromotedAgent(ValidatedAgent):
             if is_minute_rule(c) and c.entry in due:
                 todo.append((r, c))
         if not todo:
+            out["reason"] = "no unpaused all-day rule for these entry minutes"
+            self._note_minute(due, out["reason"])
             done_all()
             return out
         d = int(today.strftime("%Y%m%d"))
@@ -800,7 +802,15 @@ class BuilderPromotedAgent(ValidatedAgent):
             return out
         mtype = regime_for(d, labels)
         out["market_type"] = mtype
+        other = len(todo)
         todo = [(r, c) for r, c in todo if c.mtype == mtype]
+        if not todo:
+            # a rule trades only in its own market type (the engine's decision): say so, never return silently
+            out["reason"] = f"no unpaused all-day rule for the {mtype} market ({other} for other market types)"
+            self._skip("*", f"no_rule_for_market:{mtype}", stage="minute", log=False)
+            self._note_minute(due, out["reason"])
+            done_all()
+            return out
         plans = {}
         for tier in sorted({tier_of(r) for r, _c in todo}):
             plans[tier] = await asyncio.to_thread(plan_for, tier, today)
@@ -831,6 +841,8 @@ class BuilderPromotedAgent(ValidatedAgent):
             if c.grid == "minute":
                 need |= (set(names) & have) if names else {x for x in have if not x.startswith("_")}
         if not inputs:
+            out["reason"] = "no rule had its inputs: " + ", ".join(sorted(set(out["skipped"].values())))[:200]
+            self._note_minute(due, out["reason"])
             done_all()
             return out
         bars = await asyncio.to_thread(day_minutes_many, sorted(need), today)
@@ -922,6 +934,11 @@ class BuilderPromotedAgent(ValidatedAgent):
         logger.info("[bld_promoted] minute entries {}: {} entered, {} rules, {} skipped", ",".join(due),
                     len(out["entered"]), len(inputs), len(out["skipped"]))
         return out
+
+    def _note_minute(self, due: list, reason: str) -> None:
+        """An entry minute that trades nothing says why (log + day_log), once per entry minute."""
+        logger.info("[bld_promoted] minute entries {}: 0 entered - {}", ",".join(due), reason)
+        self._log("minute", "*", "none", reason)
 
     # ── exits: each position at its rule's own exit (walk_session on the day's minute bars) ──
     @serialized
