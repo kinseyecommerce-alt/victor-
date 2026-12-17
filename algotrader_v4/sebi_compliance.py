@@ -47,6 +47,8 @@ APPROVED_ALGO_IDS: dict[str, str] = {
     "opt_wcfri": "ALGO-WCF-013",
     "bld_promoted": "ALGO-BLD-014",
     "opt_straddle_exp": "ALGO-STX-015",
+    "opt_straddle_cost": "ALGO-STC-016",
+    "opt_straddle_re": "ALGO-STR-017",
 }
 
 _STRATEGY_DISCLOSURES: dict[str, dict] = {

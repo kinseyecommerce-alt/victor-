@@ -5569,23 +5569,24 @@ def _stx_quotes(spot=25_000.0, legs=None):
 
 
 @_ctx_va.contextmanager
-def _stx_env(now, quotes=None, bars=None, settle=None):
+def _stx_env(now, quotes=None, bars=None, settle=None, cls=None):
     from agents.strategy_agents import ALL_AGENTS as _ALL
     clk = [now]
     qfn = [quotes or _stx_quotes()]
     bars = bars if bars is not None else {}
     p, _ = _fresh_perf()
-    a = _STX.ExpiryStraddleAgent()
+    a = (cls or _STX.ExpiryStraddleAgent)()
     a.state.running = True
-    prev = {k: getattr(settings, k) for k in ("trading_mode", "paper_data_source", "validated_only",
-                                             "validated_straddle_exp_enabled")}
-    prev_en = _bs_va.is_agent_enabled("opt_straddle_exp")
+    flag = f"validated_{a.SETTING}_enabled"
+    prev = {k: getattr(settings, k) for k in ("trading_mode", "paper_data_source", "validated_only", flag)}
+    prev_en = _bs_va.is_agent_enabled(a.name)
     with _pb_isolated():
-        prev_agent = _ALL.get("opt_straddle_exp")
-        _ALL["opt_straddle_exp"] = a
+        prev_agent = _ALL.get(a.name)
+        _ALL[a.name] = a
         settings.trading_mode, settings.paper_data_source = "PAPER", "KITE"
-        settings.validated_only, settings.validated_straddle_exp_enabled = True, True
-        _bs_va._agent_enabled["opt_straddle_exp"] = True
+        settings.validated_only = True
+        setattr(settings, flag, True)
+        _bs_va._agent_enabled[a.name] = True
         try:
             with _patch.object(_STX, "now_ist", side_effect=lambda: clk[0]), \
                  _patch.object(_perf_mod, "now_ist", side_effect=lambda: clk[0]), \
@@ -5598,10 +5599,10 @@ def _stx_env(now, quotes=None, bars=None, settle=None):
                  _patch.object(_sebi_x, "pre_order_check", return_value=(True, "ALGO-STX-015", "ok")):
                 yield a, clk, p, qfn
         finally:
-            _ALL["opt_straddle_exp"] = prev_agent
+            _ALL[a.name] = prev_agent
             for k, v in prev.items():
                 setattr(settings, k, v)
-            _bs_va._agent_enabled["opt_straddle_exp"] = prev_en
+            _bs_va._agent_enabled[a.name] = prev_en
 
 
 def t_stx_live_path():
@@ -5667,10 +5668,175 @@ def t_stx_days_blocks_and_settlement():
         assert a.deviations.get("missed_exit") == 2 and asyncio.run(a.settle_due()) == []
 
 
+from stratlab import regular_opt_engine as _ROE, regular_options as _RO
+
+
+def _reg_day(r, rng_days=1):
+    """A synthetic NIFTY expiry session for regular_opt_engine: flat spot 25,000, random ATM CE / PE minute paths."""
+    import numpy as _np
+    spot = {k: _np.full(_ROE.NMIN, 25_000.0) for k in "ohlc"}
+    chain = {}
+    for typ in ("CE", "PE"):
+        a = {k: _np.full(_ROE.NMIN, _np.nan) for k in "ohlc"}
+        px = r.uniform(40, 160)
+        for m in range(_ROE.NMIN):
+            o = px
+            h = o * (1 + abs(r.gauss(0, 0.035)))
+            l = o * (1 - abs(r.gauss(0, 0.03)))
+            c = r.uniform(l, h)
+            a["o"][m], a["h"][m], a["l"][m], a["c"][m] = round(o, 2), round(h, 2), round(l, 2), round(c, 2)
+            px = max(0.5, c * (1 + r.gauss(0, 0.004)))
+        chain[(25_000, typ)] = a
+    return _ROE.Day(sym="NIFTY", day="2026-01-06", expiry="2026-01-06", dte=0, spot=spot, chain=chain)
+
+
+def _reg_live_stops(day, m0, m1, stop, sl_to_cost):
+    """The agent's stop decisions for one straddle entered at engine minute m0 (exit m1), checked EVERY minute on the
+    completed bars as the live job does -> {typ: (engine minute, level)} for the stopped legs."""
+    legs = []
+    for typ in ("CE", "PE"):
+        a = day.leg(25_000, typ)
+        o = float(a["o"][m0])
+        legs.append({"typ": typ, "all": [(555 + m, float(a["o"][m]), float(a["h"][m])) for m in range(_ROE.NMIN)],
+                     "level": _STX.stop_level(o, stop), "start": 555 + m0, "ref": o, "quote": 0.0, "cost": False})
+    out, end = {}, 555 + m1
+    for now in range(555 + m0 + 1, end + 1):
+        open_ = [lg for lg in legs if lg["typ"] not in out]
+        if not open_:
+            break
+        for lg in open_:
+            lg["bars"] = [b for b in lg["all"] if b[0] < now]
+        for i, m, level in _STX.stop_events(open_, end, now, sl_to_cost):
+            out[open_[i]["typ"]] = (m - 555, level)
+    return out
+
+
+def _reg_gross(day, m0, m1, stops):
+    """Gross of the straddle priced with the engine's fill rules from the agent's stop decisions."""
+    q, g = None, 0.0
+    for typ in ("CE", "PE"):
+        a = day.leg(25_000, typ)
+        o = float(a["o"][m0])
+        fin = o - _ROE.haircut(o)
+        if typ in stops:
+            m, level = stops[typ]
+            px = max(level, float(a["o"][m]))
+        else:
+            px = float(a["o"][m1])
+        g += fin - (px + _ROE.haircut(px))
+    return g
+
+
+def t_reg_straddles_equal_the_engine():
+    """STRCOST_SL50-exp and STRRE1230-exp: the agents' stop / cost-stop / re-entry decisions, checked minute by minute
+    as live, give the regular_opt_engine's result on 400 random sessions; size == the engine's units()."""
+    import random as _rnd
+    C, R = _STX.CostStopStraddleAgent, _STX.ReentryStraddleAgent
+    assert (C.STOP, C.SL_TO_COST, C.EXIT_T, C.REENTRY_T) == (0.5, True, _ortime(15, 15), None)
+    assert (R.STOP, R.SL_TO_COST, R.EXIT_T, R.REENTRY_T) == (0.25, False, _ortime(15, 6), _ortime(12, 30))
+    M = _ROE.mins
+    r = _rnd.Random(11)
+    n_cost = n_re = 0
+    for _ in range(400):
+        d = _reg_day(r)
+        q = _ROE.units(d, _ROE.Plan(M("09:20"), M("15:15"), _RO.straddle(d, M("09:20"), 0.5)), [100.0, 100.0])
+        assert q == _STX.straddle_qty(25_000.0, _ROE.lot_size("NIFTY", date(2026, 1, 6))), q
+        # STRCOST_SL50-exp
+        eng = _RO.s_strcost(0.5)(d)
+        st = _reg_live_stops(d, M("09:20"), M("15:15"), 0.5, True)
+        assert abs(_reg_gross(d, M("09:20"), M("15:15"), st) * eng["qty"] - eng["gross"]) < 0.05, (st, eng)
+        n_cost += len(st) == 2
+        # STRRE1230-exp
+        eng = _RO.s_strre1230(d)
+        st = _reg_live_stops(d, M("09:20"), M("15:06"), 0.25, False)
+        g = _reg_gross(d, M("09:20"), M("15:06"), st)
+        re = len(st) == 2 and max(m for m, _ in st.values()) + 555 < 12 * 60 + 30
+        assert re == (eng.get("n_sub") == 2), (st, eng)
+        if re:
+            n_re += 1
+            g += _reg_gross(d, M("12:30"), M("15:06"), _reg_live_stops(d, M("12:30"), M("15:06"), 0.25, False))
+        assert abs(g * eng["qty"] - eng["gross"]) < 0.1, (st, eng)
+    assert n_cost > 40 and n_re > 40, (n_cost, n_re)
+
+
+def t_reg_straddles_live_path():
+    """Cost agent: CE stopped at 50 % -> the PE's stop becomes its entry price from the next bar and fires there.
+    Re-entry agent: both legs stopped at 25 % before 12:30 -> a fresh straddle at 12:30, bought back at 15:06."""
+    ce, pe = _vs_tsym("CE", 25_000, _STX_DAY), _vs_tsym("PE", 25_000, _STX_DAY)
+    with _stx_env(_vs_at(_STX_DAY, 9, 20, 2), cls=_STX.CostStopStraddleAgent) as (a, clk, p, qfn):
+        assert sorted(asyncio.run(a.decide_and_enter())["opened"]) == sorted([ce, pe])
+        assert len(_vs_orders("VAL-STC-S")) == 2
+        legs = {x.symbol: x for x in a.positions()}
+        assert legs[ce].meta["stop_px"] == 150.0 and legs[pe].meta["stop_px"] == 150.0
+        clk[0] = _vs_at(_STX_DAY, 10, 0, 15)
+        qfn[0] = _stx_quotes(legs={ce: 160.0, pe: 98.0})          # the PE trades below its entry (100) now
+        b = {ce: [(600, 120.0, 151.0)], pe: [(600, 99.0, 100.5), (601, 98.0, 99.0)]}
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: b.get(sym, [])):
+            hit = asyncio.run(a.check_stops())
+        # the PE's 10:00 bar (100.5) is the SAME bar as the CE's stop: not yet at cost; 10:01 stayed under 100
+        assert hit == [ce] and legs[pe].meta["stop_px"] == 100.0 and legs[pe].meta["stop_from"] == 601, legs[pe].meta
+        clk[0] = _vs_at(_STX_DAY, 10, 3, 15)
+        b[pe].append((602, 99.5, 100.2))
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: b.get(sym, [])):
+            assert asyncio.run(a.check_stops()) == [pe] and not a.positions()
+        assert a.structures[f"STC-{_STX_DAY:%Y%m%d}"]["status"] == "closed"
+        rows = [t for t in p.trades if t["strategy"] == "opt_straddle_cost"]
+        assert len(rows) == 2
+    with _stx_env(_vs_at(_STX_DAY, 9, 20, 2), cls=_STX.ReentryStraddleAgent) as (a, clk, p, qfn):
+        asyncio.run(a.decide_and_enter())
+        legs = {x.symbol: x for x in a.positions()}
+        assert legs[ce].meta["stop_px"] == 125.0
+        clk[0] = _vs_at(_STX_DAY, 11, 0, 15)
+        b = {ce: [(640, 110.0, 126.0)], pe: [(650, 110.0, 125.5)]}
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: b.get(sym, [])):
+            assert sorted(asyncio.run(a.check_stops())) == sorted([ce, pe])
+        clk[0] = _vs_at(_STX_DAY, 12, 0)
+        assert asyncio.run(a.reenter())["opened"] == [] and not a.done_today("reentry")   # before 12:30
+        clk[0] = _vs_at(_STX_DAY, 12, 30, 20)
+        out = asyncio.run(a.reenter())
+        assert sorted(out["opened"]) == sorted([ce, pe]) and out["gid"].endswith("-R"), out
+        assert asyncio.run(a.reenter())["opened"] == []          # once a day
+        clk[0] = _vs_at(_STX_DAY, 15, 6)
+        assert sorted(asyncio.run(a.exit_due())) == sorted([ce, pe]) and not a.positions()
+        assert len([t for t in p.trades if t["strategy"] == "opt_straddle_re"]) == 4
+    # a quote-only first stop: the survivor's cost level applies from the NEXT minute (not to this minute's quote)
+    with _stx_env(_vs_at(_STX_DAY, 9, 20, 2), cls=_STX.CostStopStraddleAgent) as (a, clk, p, qfn):
+        asyncio.run(a.decide_and_enter())
+        legs = {x.symbol: x for x in a.positions()}
+        clk[0] = _vs_at(_STX_DAY, 10, 0, 15)
+        qfn[0] = _stx_quotes(legs={ce: 160.0, pe: 110.0})
+        assert asyncio.run(a.check_stops()) == [ce], "PE must not stop on the same minute's quote"
+        assert legs[pe].meta["stop_px"] == 100.0 and legs[pe].meta["stop_from"] == 601
+        clk[0] = _vs_at(_STX_DAY, 10, 1, 15)
+        assert asyncio.run(a.check_stops()) == [pe]
+    # the first stop cannot fill (no CE quote): the PE's level does not move and the PE is not closed
+    with _stx_env(_vs_at(_STX_DAY, 9, 20, 2), cls=_STX.CostStopStraddleAgent) as (a, clk, p, qfn):
+        asyncio.run(a.decide_and_enter())
+        legs = {x.symbol: x for x in a.positions()}
+        clk[0] = _vs_at(_STX_DAY, 10, 5, 15)
+        qfn[0] = _stx_quotes(legs={pe: 105.0})
+        b = {ce: [(600, 120.0, 160.0)], pe: [(602, 104.0, 110.0)]}
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: b.get(sym, [])):
+            assert asyncio.run(a.check_stops()) == []
+        assert len(a.positions()) == 2 and legs[pe].meta["stop_px"] == 150.0 and not legs[pe].meta.get("cost_stop")
+    # only one leg stopped before 12:30: no re-entry
+    with _stx_env(_vs_at(_STX_DAY, 9, 20, 2), cls=_STX.ReentryStraddleAgent) as (a, clk, p, qfn):
+        asyncio.run(a.decide_and_enter())
+        clk[0] = _vs_at(_STX_DAY, 11, 0, 15)
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: {ce: [(640, 110.0, 126.0)]}.get(sym, [])):
+            assert asyncio.run(a.check_stops()) == [ce]
+        clk[0] = _vs_at(_STX_DAY, 12, 30, 20)
+        assert asyncio.run(a.reenter())["opened"] == [] and a.done_today("reentry")
+
+
 run("straddle candidate: ATM / size / per-leg stop == the study (stratlab/straddle920) on 3,000 paths", t_stx_rule_parity)
 run("straddle candidate LIVE PATH: 09:20 sell CE+PE, leg stop, square-off untouched, 15:15 exit", t_stx_live_path)
 run("straddle candidate: expiry days only, off by default, LIVE refused, no partial entry, missed exit settles",
     t_stx_days_blocks_and_settlement)
+run("regular straddles (STRCOST_SL50-exp, STRRE1230-exp): live stop / cost / re-entry == regular_opt_engine, 400 days",
+    t_reg_straddles_equal_the_engine)
+run("regular straddles LIVE PATH: stop moves to cost after the first stop; 12:30 re-entry after both stops; 15:06 exit",
+    t_reg_straddles_live_path)
 
 
 # ══════════════════════════════════════════════════════════════════════════

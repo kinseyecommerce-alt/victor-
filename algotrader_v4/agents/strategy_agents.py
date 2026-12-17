@@ -20,7 +20,7 @@ from agents.validated_attention import AttentionOvernightAgent
 from agents.validated_strangle import (WingedStrangleAgent, NakedStrangleAgent, IronCondorAgent,
                                       FridayCondorAgent)
 from agents.builder_promoted import BuilderPromotedAgent
-from agents.candidate_straddle import ExpiryStraddleAgent
+from agents.candidate_straddle import ExpiryStraddleAgent, CostStopStraddleAgent, ReentryStraddleAgent
 from agents.validated_pead import PeadCandidateAgent
 
 ALL_AGENTS: dict[str, BaseAgent] = {
@@ -33,6 +33,8 @@ ALL_AGENTS: dict[str, BaseAgent] = {
     "opt_wcfri": FridayCondorAgent(),        # VALIDATED_WCFRI_ENABLED (default off)
     "bld_promoted": BuilderPromotedAgent(),  # VALIDATED_BUILDER_PROMOTED_ENABLED (default off)
     "opt_straddle_exp": ExpiryStraddleAgent(),  # VALIDATED_STRADDLE_EXP_ENABLED (default off)
+    "opt_straddle_cost": CostStopStraddleAgent(),  # VALIDATED_STRADDLE_COST_ENABLED (default off)
+    "opt_straddle_re": ReentryStraddleAgent(),     # VALIDATED_STRADDLE_RE_ENABLED (default off)
 }
 
 # ONE definition of "proven" (22 Nov 2026), used by the app, the API and the dashboard. A strategy is proven only if
@@ -45,7 +47,7 @@ ALL_AGENTS: dict[str, BaseAgent] = {
 # older wording (pinned files are never rewritten).
 PROVEN = {"auc_fade": False, "attn_on": False, "vrp_winged": False, "pead_h60": False, "vrp_naked": False,
           "opt_ic2510": False, "opt_wcfri": False, "bld_promoted": False,
-          "opt_straddle_exp": False}
+          "opt_straddle_exp": False, "opt_straddle_cost": False, "opt_straddle_re": False}
 WHY_NOT_PROVEN = {
     "auc_fade": "signal and entry use the final 09:15 auction price, which is not known while pre-open orders can "
                 "be placed (not executable as tested); DSR below 0.95 at the current N",
@@ -67,4 +69,10 @@ WHY_NOT_PROVEN = {
     "opt_straddle_exp": "the expiry-day 09:20 straddle with a 50 % leg stop passed the lab screen and FINAL on real "
                         "1-minute option prices (259 trades, PF 1.51) but its DSR is 0.01 at the lab's N "
                         "(stratlab/STRADDLE920.md): not separable from luck",
+    "opt_straddle_cost": "regular expiry-day straddle (50 % leg stop, then the other leg's stop at cost): passed the "
+                         "screen and FINAL on real 1-minute option prices (259 trades, PF 1.77; FINAL PF 1.54) but DSR "
+                         "0 at the lab's N (stratlab/REGULAR_OPTIONS.md): not separable from luck",
+    "opt_straddle_re": "regular expiry-day straddle (25 % leg stops, 12:30 re-entry when both stopped): passed the "
+                       "screen and FINAL on real 1-minute option prices (259 trades, PF 1.65; FINAL PF 1.57) but DSR 0 "
+                       "at the lab's N (stratlab/REGULAR_OPTIONS.md): not separable from luck",
 }

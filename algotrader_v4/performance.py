@@ -43,6 +43,8 @@ STRATEGY_LABELS = {
     "opt_wcfri": "NIFTY Friday condor (candidate)",
     "bld_promoted": "Builder strategies: opening-gap fades (candidate)",
     "opt_straddle_exp": "NIFTY expiry-day straddle (candidate)",
+    "opt_straddle_cost": "NIFTY expiry-day straddle, stop to cost (candidate)",
+    "opt_straddle_re": "NIFTY expiry-day straddle, 12:30 re-entry (candidate)",
     "pead_h60": "Post-earnings drift 60d (candidate)",
 }
 

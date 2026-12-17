@@ -164,6 +164,8 @@ class AgentEnablesRequest(BaseModel):
     opt_wcfri: bool | None = None     # VALIDATED_WCFRI_ENABLED
     bld_promoted: bool | None = None  # VALIDATED_BUILDER_PROMOTED_ENABLED
     opt_straddle_exp: bool | None = None  # VALIDATED_STRADDLE_EXP_ENABLED
+    opt_straddle_cost: bool | None = None  # VALIDATED_STRADDLE_COST_ENABLED
+    opt_straddle_re: bool | None = None    # VALIDATED_STRADDLE_RE_ENABLED
     pead_h60: bool | None = None      # VALIDATED_PEAD_ENABLED stays the master flag
 
 
