@@ -133,6 +133,7 @@ class Settings(BaseSettings):
     validated_builder_promoted_max_gross: float = 5_000_000.0   # all promoted strategies together, open at once
     validated_builder_promoted_notional_scale: float = 1.0      # per-trade size x this (the gross cap scales too)
     validated_builder_promoted_paused: str = ""                 # comma-separated promoted ids: no new entries
+    validated_builder_one_per_symbol: bool = True               # one open builder position per stock
     validated_builder_promoted_daily_loss: float = 75_000.0
     validated_builder_promoted_dd_kill: float = 300_000.0
     # builder WATCHLIST tier (near misses, proof DSR >= 0.80): traded in PAPER by bld_promoted, small and labelled

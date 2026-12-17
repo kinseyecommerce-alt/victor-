@@ -391,6 +391,12 @@ def tier_of(x) -> str:
     return (x or {}).get("tier") or "promoted"
 
 
+def one_per_symbol() -> bool:
+    """VALIDATED_BUILDER_ONE_PER_SYMBOL (default on): at most one open builder position per stock across all rules
+    and tiers; a later rule's pick in a held stock is skipped ("symbol_held")."""
+    return bool(getattr(settings, "validated_builder_one_per_symbol", True))
+
+
 def paused_ids() -> set:
     """Promoted strategies the operator paused (VALIDATED_BUILDER_PROMOTED_PAUSED, comma-separated ids): they open no
     new position; positions already open still exit by their own rule (exits never consult this list)."""
@@ -641,6 +647,53 @@ class BuilderPromotedAgent(ValidatedAgent):
             out[k] = out.get(k, 0) + p.qty * (1 if p.side == "BUY" else -1)
         return out
 
+    # ── one position per stock (VALIDATED_BUILDER_ONE_PER_SYMBOL) ──
+    TIER_ORDER = {"promoted": 0, "watchlist": 1, "bench": 2}
+
+    def _held_syms(self) -> set:
+        """Stocks with an open builder position (any rule, tier or side): no second position opens in them.
+        Index futures (NIFTY / BANKNIFTY at the index level) and option legs are not stocks and are left out."""
+        if not one_per_symbol():
+            return set()
+        return {p.symbol for p in self._positions.values()
+                if self._still_open(p) and not p.meta.get("index") and p.meta.get("kind") != "option"}
+
+    async def drop_duplicates(self, today: date) -> list[str]:
+        """Close every extra open position in a stock that holds more than one (left from before the one-per-stock
+        rule): the keeper is the best tier (promoted, watchlist, bench), then the oldest, then the higher rank; the
+        others close at today's open (else the LTP) as a RECONCILE exit. Returns the closed 'rule:symbol' keys."""
+        if not one_per_symbol():
+            return []
+        by_sym: dict[str, list] = {}
+        for p in self._positions.values():
+            if (self._still_open(p) and not p.meta.get("index") and p.meta.get("kind") != "option"):
+                by_sym.setdefault(p.symbol, []).append(p)
+        dups = {s: ps for s, ps in by_sym.items() if len(ps) > 1}
+        if not dups:
+            return []
+        q = await asyncio.to_thread(VD.quotes, [f"NSE:{s}" for s in sorted(dups)])
+        closed = []
+        for sym, ps in sorted(dups.items()):
+            ps.sort(key=lambda p: (self.TIER_ORDER.get(tier_of(p.meta), 9), str(p.meta.get("day") or ""),
+                                   -float(p.meta.get("rank") or 0.0)))
+            qs = q.get(sym) or {}
+            px = float(qs.get("open") or 0) or float(qs.get("ltp") or 0)
+            if px <= 0:
+                self._skip(sym, "duplicate_no_price")
+                continue
+            for pos in ps[1:]:
+                pos.meta["exit_reason"] = f"duplicate: {sym} kept by {ps[0].meta.get('rule')}"
+                back = "SELL" if pos.side == "BUY" else "BUY"
+                _oid, fill = paper_fill_at(sym, "NSE", back, pos.qty, pos.product or "CNC", round(px, 2), TAG,
+                                           "RECONCILE")
+                self._close(pos, fill, f"{pos.meta.get('rule')}: {pos.meta['exit_reason']}")
+                self._log("entry", sym, "closed", pos.meta["exit_reason"])
+                closed.append(f"{pos.meta.get('rule')}:{sym}")
+        if closed:
+            self._save_book()
+            logger.info("[bld_promoted] closed {} duplicate position(s): {}", len(closed), ", ".join(closed))
+        return closed
+
     # ── 09:15:05 entry ──
     @serialized
     async def enter(self, now: Optional[datetime] = None) -> dict:
@@ -676,6 +729,13 @@ class BuilderPromotedAgent(ValidatedAgent):
         if sw_b or any(p.meta.get("kind") == "swing" and tier_of(p.meta) == "bench"
                        for p in self._positions.values()):
             out["swing_bench"] = await self._swing(today, sw_b, tier="bench")
+        # after the swing exits (each follows its engine trade first), so only true leftovers close here
+        try:
+            dropped = await self.drop_duplicates(today)
+            if dropped:
+                out["duplicates_closed"] = dropped
+        except Exception as exc:
+            self._error("drop duplicates", exc)
         if not live:
             self.mark_done("entry")
             out["reason"] = "no supported promoted strategy"
@@ -710,10 +770,15 @@ class BuilderPromotedAgent(ValidatedAgent):
         excluded = {s for s in allnames if VD.price_adjusting_actions(s, today)}
         cap = float(getattr(settings, "validated_builder_promoted_max_gross", 5_000_000.0)) * self._scale()
         gross = sum(p.entry_px * p.qty for p in self._positions.values())
+        held_syms = self._held_syms()
         for r, c, sym, side, rank in fair_order(
                 [(r, G.Candidate.from_json(r["cand"])) for r in live],
                 lambda r, c: plan_rule(c, gaps, nifty_gap, names_of[r["id"]], excluded)):
                 px = opens[sym]
+                if sym in held_syms:
+                    out["skipped"][f"{r['id']}:{sym}"] = "symbol_held"
+                    self._skip(sym, "symbol_held", log=False)
+                    continue
                 qty = self._stock_qty(r, c, side, px)
                 if gross + qty * px > cap:
                     out["skipped"][f"{r['id']}:{sym}"] = "gross_cap"
@@ -741,6 +806,8 @@ class BuilderPromotedAgent(ValidatedAgent):
                            meta={"rule": r["id"], "tier": tier_of(r), "gap": round(gaps[sym], 6), "rank": round(rank, 6),
                                  "cand": r["cand"], "deadline_min": exit_deadline_min(c), "day": today.isoformat()})
                 gross += qty * px
+                if one_per_symbol():
+                    held_syms.add(sym)
                 out["entered"].append(f"{r['id']}:{sym}")
         self.mark_done("entry")
         self._save_book()
@@ -890,11 +957,16 @@ class BuilderPromotedAgent(ValidatedAgent):
 
         cap = float(getattr(settings, "validated_builder_promoted_max_gross", 5_000_000.0)) * self._scale()
         gross = sum(p.entry_px * p.qty for p in self._positions.values() if self._still_open(p))
+        held_syms = self._held_syms()
         from sebi_compliance import sebi_compliance
         for r, c, esym, side, rank in fair_order([(r, c) for r, c in todo if r["id"] in inputs], plan_of):
             index = esym in OPTION_UNDERLYINGS
             sym = OPTION_UNDERLYINGS.get(esym, esym)
             key = f"{r['id']}:{esym}"
+            if not index and sym in held_syms:
+                out["skipped"][key] = "symbol_held"
+                self._skip(sym, "symbol_held", stage="minute", log=False)
+                continue
             px = float(fields(BL.INDEX_ROWS.get(esym, esym), G.ENTRY_ALL[c.entry])[c.entry])
             side = 1 if side > 0 else -1
             qty = self._index_qty(esym) if index else self._stock_qty(r, c, side, px)
@@ -928,6 +1000,8 @@ class BuilderPromotedAgent(ValidatedAgent):
                              **({"paper_only": "index futures at the index level, one lot (engine booking)"}
                                 if index else {})})
             gross += qty * px
+            if not index and one_per_symbol():
+                held_syms.add(sym)
             out["entered"].append(key)
         done_all()
         self._save_book()
@@ -1038,6 +1112,7 @@ class BuilderPromotedAgent(ValidatedAgent):
             q = await asyncio.to_thread(VD.quotes, [f"NSE:{x}" for x in syms])
             cap = float(getattr(settings, "validated_builder_promoted_max_gross", 5_000_000.0)) * self._scale()
             gross = sum(p.entry_px * p.qty for p in self._positions.values() if self._still_open(p))
+            held_syms = self._held_syms()
             from sebi_compliance import sebi_compliance
             for r, (esym, side, rank) in todo:
                 index = esym in OPTION_UNDERLYINGS            # an index-futures rule: booked at the index level
@@ -1054,6 +1129,10 @@ class BuilderPromotedAgent(ValidatedAgent):
                 if any(p.meta.get("esym", p.symbol) == esym and p.meta.get("rule") == r["id"]
                        for p in self._positions.values() if self._still_open(p)):
                     res["skipped"][key] = "already held"
+                    continue
+                if not index and sym in held_syms:
+                    res["skipped"][key] = "symbol_held"
+                    self._skip(sym, "symbol_held", log=False)
                     continue
                 c = G.Candidate.from_json(r["cand"])
                 qty = self._index_qty(esym) if index else self._stock_qty(r, c, side, px)
@@ -1086,6 +1165,8 @@ class BuilderPromotedAgent(ValidatedAgent):
                                  "day": today.isoformat(), "cost_kind": ck, "esym": esym, "index": index,
                                  **({"paper_only": paper} if ck == "future" else {})})
                 gross += qty * px
+                if not index and one_per_symbol():
+                    held_syms.add(sym)
                 res["entered"].append(key)
         self._save_book()
         logger.info("[bld_promoted] swing: {} entered, {} exited, {} skipped", len(res["entered"]),

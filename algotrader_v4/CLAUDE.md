@@ -224,7 +224,11 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   09:16-09:59 and 15:16-15:25); size = the candidate's size regime (`trade_qty`). Live-only guards: corporate action
   on the day; `VALIDATED_BUILDER_PROMOTED_MAX_GROSS` (Rs 50 lakh) over all strategies; `VALIDATED_BUILDER_PROMOTED_PAUSED`
   (comma-separated promoted ids, default empty): an operator-paused strategy opens no new position (its open positions
-  still exit by its rule; the status lists it `paused: true`); `VALIDATED_BUILDER_PROMOTED_NOTIONAL_SCALE` sizes trades. Open positions are listed in
+  still exit by its rule; the status lists it `paused: true`); `VALIDATED_BUILDER_ONE_PER_SYMBOL` (default true,
+  owner's request 17 Dec 2026): at most one open builder position per STOCK across all rules / tiers / sides — a pick
+  in a held stock is skipped `symbol_held` (09:15 gap, all-day minute and swing entries), and `drop_duplicates` (run
+  at the 09:15 entry after the swing exits) closes leftover extras at the open as RECONCILE, keeping the best tier,
+  then the oldest, then the higher rank; index futures and option legs are exempt; `VALIDATED_BUILDER_PROMOTED_NOTIONAL_SCALE` sizes trades. Open positions are listed in
   `overnight_holdings()` so the 15:15 square-off leaves them to their own exit. OPTION rules (11 Dec 2026; `is_option`:
   options-agent rules on NIFTY / BANKNIFTY, every structure incl. long_otm / credit_spread / short_otm / short_straddle / iron_fly): the 07:05
   builder forward run writes `options[rule]` = `stratlab.builder_options.live_step` (the engine's own decision for the
