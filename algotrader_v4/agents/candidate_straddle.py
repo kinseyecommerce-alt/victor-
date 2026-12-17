@@ -70,21 +70,56 @@ def straddle_qty(spot: float, lot: int) -> int:
     return min(lots * int(lot), (S.MAX_UNITS // int(lot)) * int(lot))
 
 
-def stop_level(entry_ref: float) -> float:
-    return round(float(entry_ref) * (1.0 + STOP), 4)
+def stop_level(entry_ref: float, stop: float = STOP) -> float:
+    return round(float(entry_ref) * (1.0 + float(stop)), 4)
 
 
-def stop_trigger(bars: list[tuple[int, float, float]], level: float, quote_px: float = 0.0) -> Optional[int]:
-    """The minute of the first bar (bars: (minute of day, open, high), minutes >= 09:20 and < 15:15) whose high or open
-    reached `level`, or -1 when only the live quote did, else None. The lab's sim_leg stops on the same bar."""
+def stop_trigger(bars: list[tuple[int, float, float]], level: float, quote_px: float = 0.0,
+                 start: int = S.ENTRY, end: int = S.EXIT) -> Optional[int]:
+    """The minute of the first bar (bars: (minute of day, open, high), minutes >= start (09:20) and < end (15:15))
+    whose high or open reached `level`, or -1 when only the live quote did, else None. The lab's sim_leg (and
+    regular_opt_engine.simulate) stop on the same bar."""
     for m, o, h in sorted(bars):
-        if m < S.ENTRY or m >= S.EXIT:
+        if m < start or m >= end:
             continue
         if max(float(h), float(o)) >= level:
             return int(m)
     if quote_px and float(quote_px) >= level:
         return -1
     return None
+
+
+def stop_events(legs: list[dict], end: int, now_m: int, sl_to_cost: bool) -> list[tuple[int, int, float]]:
+    """One stop check over the open legs of a straddle -> [(leg index, trigger minute or -1 (quote only), level)].
+
+    legs: dicts {bars, level, start, ref, quote, quote_ltp, cost}; quote = max(LTP, ask) for a normal level, the LTP
+    alone once the level is the cost level; bars as stop_trigger's, start = the first bar the level applies
+    to, ref = the entry price (the cost level), cost = the level is already the cost level. Every leg is checked at its
+    current level; with sl_to_cost only the EARLIEST trigger (and any leg stopped on that same bar) stops at the old
+    level, and every surviving leg's level becomes its entry price from the next bar on (legs are updated in place),
+    then is checked again - regular_opt_engine.simulate's order (a bar's stops first, then the move). A quote-only
+    trigger counts as minute now_m."""
+    def q(lg):        # a cost level sits at the entry LTP: the ask (half a spread above) would trigger it at once
+        return lg.get("quote_ltp", 0.0) if lg.get("cost") else lg.get("quote", 0.0)
+
+    trig = [stop_trigger(lg["bars"], lg["level"], q(lg), lg["start"], end) for lg in legs]
+    eff = [None if t is None else (now_m if t < 0 else t) for t in trig]
+    hits = [i for i, e in enumerate(eff) if e is not None]
+    if not hits:
+        return []
+    if not sl_to_cost:
+        return [(i, trig[i], legs[i]["level"]) for i in hits]
+    first = min(eff[i] for i in hits)
+    out = [(i, trig[i], legs[i]["level"]) for i in hits if eff[i] == first]
+    done = {i for i, _, _ in out}
+    for i, lg in enumerate(legs):
+        if i in done or lg.get("cost"):
+            continue
+        lg.update(level=round(float(lg["ref"]), 4), start=first + 1, cost=True)
+        t = stop_trigger(lg["bars"], lg["level"], q(lg), lg["start"], end)
+        if t is not None:
+            out.append((i, t, lg["level"]))
+    return out
 
 
 def leg_bars(symbol: str, day: date) -> list[tuple[int, float, float]]:
@@ -137,6 +172,12 @@ class ExpiryStraddleAgent(ValidatedAgent):
     ENTRY_T = ENTRY_T
     ENTRY_DEADLINE = ENTRY_DEADLINE
     GID_PREFIX = "STX"
+    STOP = STOP                              # per-leg stop as a fraction of the entry price
+    EXIT_T = EXIT_T                          # every open leg bought back
+    SL_TO_COST = False                       # after the first leg's stop, the other leg's stop moves to its entry
+    REENTRY_T: Optional[dtime] = None        # a fresh ATM straddle at this time when BOTH legs stopped before it
+    REENTRY_DEADLINE: Optional[dtime] = None
+    WHY_NOT = "DSR 0.01 at the lab's N (needs 0.95); paper measurement only"
     LAB_EXPECTATION = {
         "ALL": {"n": 259, "net": 155000, "pf": 1.51, "net_per_trade": 598, "cost_per_trade": 113},
         "FINAL": {"net": 42000, "pf": 1.41},
@@ -208,25 +249,34 @@ class ExpiryStraddleAgent(ValidatedAgent):
             return skip("position_open")
         if late:
             self._deviation("late_entry", "*", f"entry at {t.strftime('%H:%M:%S')}")
+        gid = f"{self.GID_PREFIX}-{today.strftime('%Y%m%d')}"
+        reason = await self._sell_straddle(today, gid, self.ENTRY_T, late, out)
+        if reason:
+            return skip(reason)
+        self.mark_done("entry")
+        return out
+
+    async def _sell_straddle(self, today: date, gid: str, entry_t: dtime, late: bool, out: dict) -> str:
+        """Sell today's ATM CE + PE (both or nothing) as structure `gid`; '' on success, else the skip reason."""
         q = await asyncio.to_thread(VD.quotes, [f"NSE:{SPOT_QUOTE}"])
         spot = float((q.get(SPOT_QUOTE) or {}).get("ltp") or 0)
         if spot <= 0:
-            return skip("no_data:spot")
+            return "no_data:spot"
         import options_resolver as ORS
         k = atm_strike(spot)
         ce = ORS.resolve_exact(UNDERLYING, today, k, "CE")
         pe = ORS.resolve_exact(UNDERLYING, today, k, "PE")
         if ce is None or pe is None:
-            return skip("no_contract")
+            return "no_contract"
         lot = int(ce.lot_size or 0) or S.lot_size(today)
         qty = self.alloc_lots(straddle_qty(spot, lot) // lot) * lot
         if qty <= 0:
-            return skip("allocator_zero")
+            return "allocator_zero"
         lq = await asyncio.to_thread(VD.quotes, [f"NFO:{c.tradingsymbol}" for c in (ce, pe)])
         for c in (ce, pe):
             x = (lq or {}).get(c.tradingsymbol) or {}
             if not (float(x.get("bid") or 0) > 0 and float(x.get("ask") or 0) > 0):
-                return skip("no_data:leg_quote")
+                return "no_data:leg_quote"
         from sebi_compliance import sebi_compliance
         for c in (ce, pe):
             ok, _algo, reason = sebi_compliance.pre_order_check(
@@ -234,10 +284,10 @@ class ExpiryStraddleAgent(ValidatedAgent):
                 order_type="LIMIT", price_at_signal=float(lq[c.tradingsymbol]["bid"]), signal_source=self.LAB_ID,
                 regime="n/a")
             if not ok:
-                return skip(f"sebi: {reason}")
-        gid = f"{self.GID_PREFIX}-{today.strftime('%Y%m%d')}"
+                return f"sebi: {reason}"
+        entry_m = entry_t.hour * 60 + entry_t.minute
         self.structures[gid] = {"gid": gid, "spot": spot, "strike": k, "lot": lot, "qty": qty, "status": "opening",
-                                "late": bool(late)}
+                                "late": bool(late), "entry_m": entry_m, "stopped": {}}
         filled: list[ValidatedPosition] = []
         for opt, c in (("CE", ce), ("PE", pe)):
             x = lq[c.tradingsymbol]
@@ -247,20 +297,20 @@ class ExpiryStraddleAgent(ValidatedAgent):
             except Exception as exc:
                 self._error(f"entry {c.tradingsymbol}", exc)
                 self._unwind(filled, lq, "partial_structure")
-                return skip("partial_structure" if filled else "order_failed")
+                self.structures[gid]["status"] = "failed"
+                return "partial_structure" if filled else "order_failed"
             sebi_compliance.record_order_id(self.name, c.tradingsymbol, oid)
             pt = PlannedTrade(symbol=c.tradingsymbol, side=-1, qty=qty, entry_ref=round(ref, 4),
-                              entry_t=self.ENTRY_T.strftime("%H:%M"), exit_t=EXIT_T.strftime("%H:%M"), key=k)
+                              entry_t=entry_t.strftime("%H:%M"), exit_t=self.EXIT_T.strftime("%H:%M"), key=k)
             filled.append(self._open(pt, "NRML", "NFO", fill, oid, overnight=True, group=gid,
                                      meta={"opt": opt, "strike": k, "expiry": today.isoformat(), "spot": spot,
-                                           "stop_px": stop_level(ref)}))
+                                           "stop_px": stop_level(ref, self.STOP), "stop_from": entry_m}))
         self.structures[gid]["status"] = "open"
-        self.mark_done("entry")
         out["opened"] = [p.symbol for p in filled]
         out["gid"] = gid
         logger.info("[{}] {} sold ATM {} straddle x{} (spot {:.2f}): {}", self.name, gid, k, qty, spot,
                     ", ".join(f"{p.symbol} @ {p.entry_px:.2f} stop {p.meta['stop_px']}" for p in filled))
-        return out
+        return ""
 
     def _buy_back(self, pos: ValidatedPosition, quote: dict, note: str, kind: str = "normal") -> Optional[float]:
         if not self._still_open(pos):
@@ -270,7 +320,14 @@ class ExpiryStraddleAgent(ValidatedAgent):
         except Exception as exc:
             self._error(f"exit {pos.symbol}", exc)
             return None
-        return self._close(pos, fill, note, kind=kind)
+        net = self._close(pos, fill, note, kind=kind)
+        self._mark_closed(pos.group)
+        return net
+
+    def _mark_closed(self, gid: str) -> None:
+        st = self.structures.get(gid)
+        if st is not None and st.get("status") == "open" and not self._legs_of(gid):
+            st["status"] = "closed"
 
     def _unwind(self, filled: list[ValidatedPosition], lq: dict, kind: str) -> None:
         if filled:
@@ -279,46 +336,114 @@ class ExpiryStraddleAgent(ValidatedAgent):
             self._deviation(kind, pos.symbol, "unwound")
             self._buy_back(pos, lq.get(pos.symbol) or {}, f"{kind}: unwound", kind=kind)
 
-    # ── per-leg stops (every minute 09:21-15:14) ──
+    # ── per-leg stops (every minute from 09:21 until the exit) ──
     @serialized
     async def check_stops(self) -> list[str]:
         now = self._now()
         today, t = now.date(), now.time().replace(tzinfo=None)
         legs = [p for p in self.positions() if p.meta.get("expiry") == today.isoformat()]
-        if not legs or t >= EXIT_T or t < ENTRY_DEADLINE:
+        if not legs or t >= self.EXIT_T or t < ENTRY_DEADLINE:
             return []
+        now_m = now.hour * 60 + now.minute
+        end = self.EXIT_T.hour * 60 + self.EXIT_T.minute
         q = await asyncio.to_thread(VD.quotes, [f"NFO:{p.symbol}" for p in legs])
-        hit = []
+        bars: dict[str, list] = {}
         for p in legs:
-            x = (q or {}).get(p.symbol) or {}
-            px = max(float(x.get("ltp") or 0), float(x.get("ask") or 0))
-            level = float(p.meta["stop_px"])
             try:
-                bars = await asyncio.to_thread(leg_bars, p.symbol, today)
+                bars[p.symbol] = await asyncio.to_thread(leg_bars, p.symbol, today)
             except Exception as exc:
                 self._error(f"bars {p.symbol}", exc)
-                bars = []
-            m = stop_trigger(bars, level, px)
-            if m is None:
-                continue
-            if not (float(x.get("ask") or 0) > 0 or float(x.get("ltp") or 0) > 0):
-                self._skip(p.symbol, "no_data:stop_quote", stage="exit")
-                continue
-            if m >= 0:
-                lag = now.hour * 60 + now.minute - m
-                if lag > 1:
-                    self._deviation("stop_fill_lag", p.symbol, f"{lag} min after the triggering bar")
-            net = self._buy_back(p, x, f"stop {STOP:.0%} @ level {level:.2f}")
-            if net is not None:
+                bars[p.symbol] = []
+
+        specs = []
+        for p in legs:
+            x = (q or {}).get(p.symbol) or {}
+            specs.append({"bars": bars[p.symbol], "level": float(p.meta["stop_px"]),
+                          "start": int(p.meta.get("stop_from") or S.ENTRY), "ref": float(p.entry_ref),
+                          "quote": max(float(x.get("ltp") or 0), float(x.get("ask") or 0)),
+                          "quote_ltp": float(x.get("ltp") or 0),
+                          "cost": bool(p.meta.get("cost_stop"))})
+        events = stop_events(specs, end, now_m, self.SL_TO_COST)
+        hit: list[str] = []
+        for i, m, _level in events:
+            p = legs[i]
+            if specs[i]["cost"] and not p.meta.get("cost_stop"):
+                p.meta.update(stop_px=specs[i]["level"], stop_from=specs[i]["start"], cost_stop=True)
+            if self._stop_leg(p, q, m, now_m, today):
                 hit.append(p.symbol)
+        # a survivor whose level moved to cost keeps it for the next checks (only once a leg really stopped)
+        if self.SL_TO_COST and hit:
+            for i, p in enumerate(legs):
+                if self._still_open(p) and specs[i]["cost"] and not p.meta.get("cost_stop"):
+                    p.meta.update(stop_px=specs[i]["level"], stop_from=specs[i]["start"], cost_stop=True)
+                    self._log("exit", p.symbol, "info", f"stop moved to cost {specs[i]['level']:.2f}")
         return hit
+
+    def _stop_leg(self, p: ValidatedPosition, q: dict, m: int, now_m: int, today: date) -> bool:
+        x = (q or {}).get(p.symbol) or {}
+        if not (float(x.get("ask") or 0) > 0 or float(x.get("ltp") or 0) > 0):
+            self._skip(p.symbol, "no_data:stop_quote", stage="exit")
+            return False
+        if m >= 0:
+            lag = now_m - m
+            if lag > 1:
+                self._deviation("stop_fill_lag", p.symbol, f"{lag} min after the triggering bar")
+        level = float(p.meta["stop_px"])
+        what = "stop at cost" if p.meta.get("cost_stop") else f"stop {self.STOP:.0%}"
+        if self._buy_back(p, x, f"{what} @ level {level:.2f}") is None:
+            return False
+        st = self.structures.get(p.group)
+        if st is not None:
+            st.setdefault("stopped", {})[p.symbol] = now_m if m < 0 else m
+        return True
+
+    # ── re-entry: a fresh ATM straddle when BOTH legs of today's first straddle stopped before REENTRY_T ──
+    @serialized
+    async def reenter(self, late: bool = False) -> dict:
+        now = self._now()
+        today, t = now.date(), now.time().replace(tzinfo=None)
+        out = {"day": today.isoformat(), "opened": [], "reason": ""}
+        if self.REENTRY_T is None or not is_trading_day(today) or self.done_today("reentry"):
+            return out
+        if t < self.REENTRY_T:
+            return out
+        first = self.structures.get(f"{self.GID_PREFIX}-{today.strftime('%Y%m%d')}")
+        if not first or first.get("status") not in ("open", "closed"):
+            return out
+        cut = self.REENTRY_T.hour * 60 + self.REENTRY_T.minute
+        stopped = first.get("stopped") or {}
+        self.mark_done("reentry")                    # decided once, at REENTRY_T
+        if self._legs_of(first["gid"]):
+            out["reason"] = "leg_still_open"         # not both legs stopped before REENTRY_T: no re-entry
+            self._log("entry", "*", "info", out["reason"])
+            return out
+        if len(stopped) < 2 or max(stopped.values()) >= cut:
+            out["reason"] = "not_both_stopped_before_" + self.REENTRY_T.strftime("%H%M")
+            self._log("entry", "*", "info", out["reason"])
+            return out
+        if t >= self.REENTRY_DEADLINE:
+            self._skip("*", "reentry_window_missed")
+            out["reason"] = "reentry_window_missed"
+            return out
+        block = self.entry_block_reason()
+        if block:
+            self._skip("*", block)
+            out["reason"] = block
+            return out
+        if late or t > (datetime.combine(today, self.REENTRY_T) + timedelta(seconds=45)).time():
+            self._deviation("late_entry", "*", f"re-entry at {t.strftime('%H:%M:%S')}")
+        reason = await self._sell_straddle(today, first["gid"] + "-R", self.REENTRY_T, late, out)
+        if reason:
+            self._skip("*", reason)
+            out["reason"] = reason
+        return out
 
     # ── 15:15 exit ──
     @serialized
     async def exit_due(self) -> list[str]:
         now = self._now()
         today, t = now.date(), now.time().replace(tzinfo=None)
-        if t < EXIT_T:
+        if t < self.EXIT_T:
             return []
         legs = [p for p in self.positions() if p.meta.get("expiry") == today.isoformat()]
         if not legs or t >= CLOSE_T:
@@ -330,7 +455,7 @@ class ExpiryStraddleAgent(ValidatedAgent):
             if not (float(x.get("ask") or 0) > 0 or float(x.get("ltp") or 0) > 0):
                 self._skip(p.symbol, "no_data:exit_quote", stage="exit")
                 continue
-            if self._buy_back(p, x, "15:15 exit") is not None:
+            if self._buy_back(p, x, f"{self.EXIT_T.strftime('%H:%M')} exit") is not None:
                 done.append(p.symbol)
         return done
 
@@ -362,6 +487,7 @@ class ExpiryStraddleAgent(ValidatedAgent):
                                       fill_kind="SETTLEMENT")
             self._deviation("missed_exit", p.symbol, f"settled at intrinsic {intrinsic:.2f}")
             self._close(p, intrinsic, f"settled at intrinsic (NIFTY {s:.2f})", kind="missed_exit")
+            self._mark_closed(p.group)
             out.append(p.symbol)
         return out
 
@@ -379,10 +505,12 @@ class ExpiryStraddleAgent(ValidatedAgent):
             return out
         if self.ENTRY_T <= t < self.ENTRY_DEADLINE and not self.done_today("entry"):
             out["entry"] = await self.decide_and_enter(late=True)
-        if EXIT_T <= t < CLOSE_T:
+        if self.EXIT_T <= t < CLOSE_T:
             out["exit"] = await self.exit_due()
         elif t >= ENTRY_DEADLINE:
             out["stops"] = await self.check_stops()
+            if self.REENTRY_T is not None and self.REENTRY_T <= t < self.REENTRY_DEADLINE:
+                out["reentry"] = await self.reenter(late=True)
         return out
 
     # ── readiness / status ──
@@ -390,13 +518,17 @@ class ExpiryStraddleAgent(ValidatedAgent):
         rows = self.ledger_rows()
         days = sorted({str(r.get("t", ""))[:10] for r in rows})
         return {"candidate": True, "proven": False, "days_traded": len(days), "target_days": self.POWERED_MIN_TRADES,
-                "why_not": "DSR 0.01 at the lab's N (needs 0.95); paper measurement only"}
+                "why_not": self.WHY_NOT}
+
+    NEXT_JOBS = {"entry": "09:20:00 on a NIFTY weekly expiry day", "stops": "every minute 09:21-15:14",
+                 "exit": "15:15:00", "settle": "after 15:30 only if a leg is still open"}
 
     def get_status(self) -> dict:
         st = super().get_status()
-        st.update({"structures": dict(list(self.structures.items())[-10:]), "stop": STOP,
-                   "next_jobs": {"entry": "09:20:00 on a NIFTY weekly expiry day", "stops": "every minute 09:21-15:14",
-                                 "exit": "15:15:00", "settle": "after 15:30 only if a leg is still open"}})
+        st.update({"structures": dict(list(self.structures.items())[-10:]), "stop": self.STOP,
+                   "sl_to_cost": self.SL_TO_COST,
+                   "reentry": self.REENTRY_T.strftime("%H:%M") if self.REENTRY_T else None,
+                   "next_jobs": dict(self.NEXT_JOBS)})
         return st
 
     def export_book(self) -> dict:
@@ -407,3 +539,74 @@ class ExpiryStraddleAgent(ValidatedAgent):
     def import_book(self, d: dict, closed: set, stale: bool) -> None:
         super().import_book(d, closed, stale)
         self.structures.update((d or {}).get("structures") or {})
+
+
+# ── regular expiry-day straddles from stratlab/regular_options.py (REGULAR_OPTIONS.md, 14 Dec 2026) ─────────────────
+# Owner's request 17 Dec 2026 ("add new regular strategies"): of the 104 regular option variants tested on real
+# 1-minute NIFTY option prices, these two passed the screen AND their FINAL look with the best results; DSR 0 at the
+# lab's N, so NOT PROVEN — PAPER candidates. Both trade the same expiry day as opt_straddle_exp (same 09:20 ATM
+# straddle, sizing Rs 5 L margin = straddle920.units_for = regular_opt_engine.units "sell"); only the stops differ.
+from stratlab import regular_opt_engine as ROE        # noqa: E402
+from stratlab import regular_options as RO            # noqa: E402
+
+REG_FINGERPRINT = fingerprint(ROE.simulate, ROE.units, ROE.haircut, ROE.atm, RO.straddle, RO.s_strcost,
+                              RO.s_strre1230, RO._merge,
+                              consts={"SELL_MARGIN_RS": ROE.SELL_MARGIN_RS, "NAKED_MARGIN_PCT": ROE.NAKED_MARGIN_PCT,
+                                      "MAX_UNITS": ROE.MAX_UNITS["NIFTY"], "STEP": ROE.STEP["NIFTY"]})
+
+
+class CostStopStraddleAgent(ExpiryStraddleAgent):
+    """STRCOST_SL50-exp: the 09:20 expiry-day ATM straddle, 50 % per-leg stop; after the FIRST leg stops, the other
+    leg's stop moves to its entry price ("SL to cost", checked from the next bar); every open leg out at 15:15."""
+    name = "opt_straddle_cost"
+    SETTING = "straddle_cost"
+    LAB_ID = "STRCOST_SL50-exp"
+    VERSION = "STRCOST_SL50-exp/v1"
+    LAB_FINGERPRINT = REG_FINGERPRINT
+    TAG = "VAL-STC"
+    GID_PREFIX = "STC"
+    STOP = 0.50
+    EXIT_T = dtime(15, 15)
+    SL_TO_COST = True
+    WHY_NOT = "passed the screen and FINAL on real 1-minute prices but DSR 0 at the lab's N; paper measurement only"
+    NEXT_JOBS = {"entry": "09:20:00 on a NIFTY weekly expiry day", "stops": "every minute 09:21-15:14 (after the "
+                 "first stop the other leg's stop = its entry price)", "exit": "15:15:00",
+                 "settle": "after 15:30 only if a leg is still open"}
+    LAB_EXPECTATION = {
+        "ALL": {"n": 259, "net": 185067, "pf": 1.77, "win_rate": 0.591, "worst_day": -6006},
+        "FINAL": {"n": 75, "net": 44558, "pf": 1.54},
+        "dsr": 0.0, "proven": False,
+        "study": "stratlab/regular_options.py STRCOST_SL50 (exp), stratlab/REGULAR_OPTIONS.md",
+        "data": "Hugging Face thetrademarkk/india-index-options-1m, 2021-05..2026-07 (CC-BY-NC, research only)",
+        "live_only_guards": ExpiryStraddleAgent.LAB_EXPECTATION["live_only_guards"]
+                            + ["the cost stop is checked from the minute after the first stop (as the engine)"],
+    }
+
+
+class ReentryStraddleAgent(ExpiryStraddleAgent):
+    """STRRE1230-exp: the 09:20 expiry-day ATM straddle, 25 % per-leg stop, out at 15:06; if BOTH legs stopped
+    before 12:30, a fresh ATM straddle at 12:30 (25 % stops, out at 15:06)."""
+    name = "opt_straddle_re"
+    SETTING = "straddle_re"
+    LAB_ID = "STRRE1230-exp"
+    VERSION = "STRRE1230-exp/v1"
+    LAB_FINGERPRINT = REG_FINGERPRINT
+    TAG = "VAL-STR"
+    GID_PREFIX = "STR"
+    STOP = 0.25
+    EXIT_T = dtime(15, 6)
+    REENTRY_T = dtime(12, 30)
+    REENTRY_DEADLINE = dtime(12, 32)
+    WHY_NOT = "passed the screen and FINAL on real 1-minute prices but DSR 0 at the lab's N; paper measurement only"
+    NEXT_JOBS = {"entry": "09:20:00 on a NIFTY weekly expiry day", "stops": "every minute 09:21-15:05",
+                 "reentry": "12:30:20 when both legs stopped before 12:30", "exit": "15:06:00",
+                 "settle": "after 15:30 only if a leg is still open"}
+    LAB_EXPECTATION = {
+        "ALL": {"n": 259, "net": 186616, "pf": 1.65, "win_rate": 0.587, "worst_day": -9923},
+        "FINAL": {"n": 75, "net": 54462, "pf": 1.57},
+        "dsr": 0.0, "proven": False,
+        "study": "stratlab/regular_options.py STRRE1230 (exp), stratlab/REGULAR_OPTIONS.md",
+        "data": "Hugging Face thetrademarkk/india-index-options-1m, 2021-05..2026-07 (CC-BY-NC, research only)",
+        "live_only_guards": ExpiryStraddleAgent.LAB_EXPECTATION["live_only_guards"]
+                            + ["the 12:30 re-entry is decided at 12:30:20, after that minute's stop check"],
+    }

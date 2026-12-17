@@ -197,6 +197,22 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   square-off leaves them to the agent. In `OPTION_AGENTS` (settle / mark). Settings `VALIDATED_STRADDLE_EXP_ENABLED`
   (default false), `VALIDATED_STRADDLE_EXP_DD_KILL` (60,000). PAPER only, a candidate.
 
+#### Candidate agents: regular expiry-day straddles (`agents/candidate_straddle.py`, keys `opt_straddle_cost`, `opt_straddle_re`)
+
+- Added 17 Dec 2026 at the owner's request ("add new regular strategies"): the two best of the 104 regular option
+  variants of `stratlab/regular_options.py` (`stratlab/REGULAR_OPTIONS.md`, real 1-minute NIFTY option prices
+  2021-26; screen + FINAL passed, DSR 0 -> NOT PROVEN): `CostStopStraddleAgent` = STRCOST_SL50-exp (09:20 ATM
+  straddle on a NIFTY expiry day, 50 % per-leg stop; after the FIRST stop the other leg's stop = its entry price from
+  the next bar; out 15:15; 259 trades +Rs 1.85 L PF 1.77, FINAL PF 1.54) and `ReentryStraddleAgent` = STRRE1230-exp
+  (25 % per-leg stops, out 15:06; when BOTH legs stopped before 12:30 a fresh ATM straddle at 12:30; +Rs 1.87 L PF
+  1.65, FINAL PF 1.57). Subclasses of `ExpiryStraddleAgent` (class attributes `STOP`, `EXIT_T`, `SL_TO_COST`,
+  `REENTRY_T`); the stop sequencing is the pure `stop_events` (every leg at its current level, then the cost move from
+  the bar after the earliest stop, as `regular_opt_engine.simulate`); parity test `t_reg_straddles_equal_the_engine`
+  (400 random sessions, checked minute by minute as live). Jobs `validated_stc_str_entry` 09:20:02,
+  `validated_stc_str_stops` every minute :15, `validated_str_reentry` 12:30:20, `validated_stc_str_exit`
+  15:06-15:25. Settings `VALIDATED_STRADDLE_COST_ENABLED` / `VALIDATED_STRADDLE_RE_ENABLED` (default false),
+  `_DD_KILL` 60,000. Same expiry day and strike as `opt_straddle_exp` (three bets on one effect). PAPER only.
+
 #### Candidate agent: the builder's promoted strategies (`agents/builder_promoted.py`, key `bld_promoted`)
 
 - Added 25 Nov 2026: reads `builder.Builder(...).state()["promoted"]` at run time and trades every promoted strategy

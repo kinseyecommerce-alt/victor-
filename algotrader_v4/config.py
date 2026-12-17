@@ -123,6 +123,11 @@ class Settings(BaseSettings):
     # STRADDLE920-sl50-expiry candidate (agents/candidate_straddle.py): PAPER only, off by default
     validated_straddle_exp_enabled: bool = False
     validated_straddle_exp_dd_kill: float = 60_000.0     # ~2 x the study's worst single day without a stop
+    # regular expiry-day straddles (agents/candidate_straddle.py, stratlab/REGULAR_OPTIONS.md): PAPER only, off by default
+    validated_straddle_cost_enabled: bool = False        # STRCOST_SL50-exp (50 % leg stop, then stop to cost)
+    validated_straddle_cost_dd_kill: float = 60_000.0
+    validated_straddle_re_enabled: bool = False          # STRRE1230-exp (25 % leg stop, 12:30 re-entry, out 15:06)
+    validated_straddle_re_dd_kill: float = 60_000.0
     # the builder's promoted strategies (agents/builder_promoted.py), off by default
     validated_builder_promoted_enabled: bool = False
     validated_builder_promoted_max_gross: float = 5_000_000.0   # all promoted strategies together, open at once

@@ -46,7 +46,7 @@ from kite_client import kite_client  # noqa: F401  (tests patch it here)
 from ist_clock import now_ist as _now_ist   # tz-aware IST: the container clock is UTC
 
 OPTION_AGENTS = ("vrp_winged", "vrp_naked", "opt_ic2510", "opt_wcfri",
-                 "opt_straddle_exp", "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
+                 "opt_straddle_exp", "opt_straddle_cost", "opt_straddle_re", "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
 VALIDATED_DOW = "mon-sun"    # validated jobs gate on is_trading_day (weekend Budget sessions included)
 
 
@@ -103,6 +103,15 @@ class PlatformScheduler:
                             day_of_week=VALIDATED_DOW, id="validated_stx_stops", misfire_grace_time=40)
         self._sched.add_job(self._validated_stx_exit, "cron", hour=15, minute="15,17,20,25", second=0,
                             day_of_week=VALIDATED_DOW, id="validated_stx_exit", misfire_grace_time=120)
+        # regular expiry-day straddles (REGULAR_OPTIONS.md): STRCOST_SL50-exp (stc) and STRRE1230-exp (str)
+        self._sched.add_job(self._validated_reg_entry, "cron", hour=9, minute=20, second=2, day_of_week=VALIDATED_DOW,
+                            id="validated_stc_str_entry", misfire_grace_time=50)
+        self._sched.add_job(self._validated_reg_stops, "cron", hour="9-15", minute="*", second=15,
+                            day_of_week=VALIDATED_DOW, id="validated_stc_str_stops", misfire_grace_time=40)
+        self._sched.add_job(self._validated_str_reentry, "cron", hour=12, minute=30, second=20,
+                            day_of_week=VALIDATED_DOW, id="validated_str_reentry", misfire_grace_time=60)
+        self._sched.add_job(self._validated_reg_exit, "cron", hour=15, minute="6,8,11,15,17,20,25", second=0,
+                            day_of_week=VALIDATED_DOW, id="validated_stc_str_exit", misfire_grace_time=120)
         # r3_options_wc_fri decides at 15:00 on the last session of the week (its own job; off unless enabled)
         self._sched.add_job(self._validated_wcfri_entry, "cron", hour=15, minute=0, second=0,
                             day_of_week=VALIDATED_DOW, id="validated_vrp_wcfri_entry", misfire_grace_time=50)
@@ -423,6 +432,29 @@ class PlatformScheduler:
         a = self._validated_agents().get("opt_straddle_exp")
         if a is not None and a.positions():
             await self._validated_call("opt_straddle_exp", "exit_due")
+
+    async def _validated_reg_entry(self) -> None:
+        if _trading_today():
+            for n in ("opt_straddle_cost", "opt_straddle_re"):
+                await self._validated_call(n, "decide_and_enter")
+
+    async def _validated_reg_stops(self) -> None:
+        if not _trading_today():
+            return
+        for n in ("opt_straddle_cost", "opt_straddle_re"):
+            a = self._validated_agents().get(n)
+            if a is not None and a.positions():
+                await self._validated_call(n, "check_stops")
+
+    async def _validated_str_reentry(self) -> None:
+        if _trading_today():
+            await self._validated_call("opt_straddle_re", "reenter")
+
+    async def _validated_reg_exit(self) -> None:
+        for n in ("opt_straddle_cost", "opt_straddle_re"):
+            a = self._validated_agents().get(n)
+            if a is not None and a.positions():
+                await self._validated_call(n, "exit_due")
 
     async def _validated_wcfri_entry(self) -> None:
         if _trading_today():
