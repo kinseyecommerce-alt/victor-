@@ -100,6 +100,8 @@ def stop_events(legs: list[dict], end: int, now_m: int, sl_to_cost: bool) -> lis
     then is checked again - regular_opt_engine.simulate's order (a bar's stops first, then the move). A quote-only
     trigger counts as minute now_m."""
     def q(lg):        # a cost level sits at the entry LTP: the ask (half a spread above) would trigger it at once
+        if now_m < lg["start"]:
+            return 0.0    # the level applies from `start` on (a cost move from a quote-only stop: the next minute)
         return lg.get("quote_ltp", 0.0) if lg.get("cost") else lg.get("quote", 0.0)
 
     trig = [stop_trigger(lg["bars"], lg["level"], q(lg), lg["start"], end) for lg in legs]
@@ -365,18 +367,21 @@ class ExpiryStraddleAgent(ValidatedAgent):
                           "cost": bool(p.meta.get("cost_stop"))})
         events = stop_events(specs, end, now_m, self.SL_TO_COST)
         hit: list[str] = []
+        # legs whose level moved to cost in THIS check: their stops depend on the first stop having really filled
+        moved = {i for i, sp in enumerate(specs) if sp["cost"] and not legs[i].meta.get("cost_stop")}
         for i, m, _level in events:
-            p = legs[i]
-            if specs[i]["cost"] and not p.meta.get("cost_stop"):
-                p.meta.update(stop_px=specs[i]["level"], stop_from=specs[i]["start"], cost_stop=True)
-            if self._stop_leg(p, q, m, now_m, today):
-                hit.append(p.symbol)
-        # a survivor whose level moved to cost keeps it for the next checks (only once a leg really stopped)
+            if i not in moved and self._stop_leg(legs[i], q, m, now_m, today):
+                hit.append(legs[i].symbol)
         if self.SL_TO_COST and hit:
-            for i, p in enumerate(legs):
-                if self._still_open(p) and specs[i]["cost"] and not p.meta.get("cost_stop"):
-                    p.meta.update(stop_px=specs[i]["level"], stop_from=specs[i]["start"], cost_stop=True)
-                    self._log("exit", p.symbol, "info", f"stop moved to cost {specs[i]['level']:.2f}")
+            for i in sorted(moved):
+                p = legs[i]
+                if not self._still_open(p):
+                    continue
+                p.meta.update(stop_px=specs[i]["level"], stop_from=specs[i]["start"], cost_stop=True)
+                self._log("exit", p.symbol, "info", f"stop moved to cost {specs[i]['level']:.2f}")
+                for j, m, _level in events:
+                    if j == i and self._stop_leg(p, q, m, now_m, today):
+                        hit.append(p.symbol)
         return hit
 
     def _stop_leg(self, p: ValidatedPosition, q: dict, m: int, now_m: int, today: date) -> bool:

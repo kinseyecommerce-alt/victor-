@@ -5799,6 +5799,26 @@ def t_reg_straddles_live_path():
         clk[0] = _vs_at(_STX_DAY, 15, 6)
         assert sorted(asyncio.run(a.exit_due())) == sorted([ce, pe]) and not a.positions()
         assert len([t for t in p.trades if t["strategy"] == "opt_straddle_re"]) == 4
+    # a quote-only first stop: the survivor's cost level applies from the NEXT minute (not to this minute's quote)
+    with _stx_env(_vs_at(_STX_DAY, 9, 20, 2), cls=_STX.CostStopStraddleAgent) as (a, clk, p, qfn):
+        asyncio.run(a.decide_and_enter())
+        legs = {x.symbol: x for x in a.positions()}
+        clk[0] = _vs_at(_STX_DAY, 10, 0, 15)
+        qfn[0] = _stx_quotes(legs={ce: 160.0, pe: 110.0})
+        assert asyncio.run(a.check_stops()) == [ce], "PE must not stop on the same minute's quote"
+        assert legs[pe].meta["stop_px"] == 100.0 and legs[pe].meta["stop_from"] == 601
+        clk[0] = _vs_at(_STX_DAY, 10, 1, 15)
+        assert asyncio.run(a.check_stops()) == [pe]
+    # the first stop cannot fill (no CE quote): the PE's level does not move and the PE is not closed
+    with _stx_env(_vs_at(_STX_DAY, 9, 20, 2), cls=_STX.CostStopStraddleAgent) as (a, clk, p, qfn):
+        asyncio.run(a.decide_and_enter())
+        legs = {x.symbol: x for x in a.positions()}
+        clk[0] = _vs_at(_STX_DAY, 10, 5, 15)
+        qfn[0] = _stx_quotes(legs={pe: 105.0})
+        b = {ce: [(600, 120.0, 160.0)], pe: [(602, 104.0, 110.0)]}
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: b.get(sym, [])):
+            assert asyncio.run(a.check_stops()) == []
+        assert len(a.positions()) == 2 and legs[pe].meta["stop_px"] == 150.0 and not legs[pe].meta.get("cost_stop")
     # only one leg stopped before 12:30: no re-entry
     with _stx_env(_vs_at(_STX_DAY, 9, 20, 2), cls=_STX.ReentryStraddleAgent) as (a, clk, p, qfn):
         asyncio.run(a.decide_and_enter())
