@@ -122,7 +122,9 @@ class PlatformScheduler:
                             id="validated_stl_entry", misfire_grace_time=50)
         # SELL_ST_30 (REGULAR_OPTIONS.md section 5): a decision after every completed 30-minute NIFTY bar (09:45 ..
         # 14:45), the 30 % stop every minute while a leg is open, the 15:15 exit
-        self._sched.add_job(self._validated_st30_decide, "cron", hour="9-14", minute="15,45", second=20,
+        # (:16 / :46 retry a decision the :15 / :45 run could not take - no warm-up / index minutes yet; once
+        # decided a bar is never decided again)
+        self._sched.add_job(self._validated_st30_decide, "cron", hour="9-14", minute="15,16,45,46", second=20,
                             day_of_week=VALIDATED_DOW, id="validated_st30_decide", misfire_grace_time=60)
         self._sched.add_job(self._validated_st30_stops, "cron", hour="9-15", minute="*", second=12,
                             day_of_week=VALIDATED_DOW, id="validated_st30_stops", misfire_grace_time=40)

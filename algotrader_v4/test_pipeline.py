@@ -6141,6 +6141,23 @@ def t_st30_live_path():
         assert asyncio.run(a.check_stops()) == [pe] and not a.positions(), "the retry buys it back"
         rows = [t for t in p.trades if t["strategy"] == "opt_st30_sell"]
         assert len(rows) == 1 and "retried" in str(rows[0]), rows
+    # the previous session's warm-up failed (Kite returned nothing): not cached, not decided; the :46 retry decides
+    # once Kite answers (Codex P2, PR #76: a cached all-NaN warm-up silenced every flip of the day)
+    with _st30_env(_vs_at(_STX_DAY, 9, 45, 20), {1: 1}) as (a, clk, p, qfn, bars):
+        import numpy as _np
+        full = {k: _np.full(_ROE.NMIN, 25_000.0) for k in "ohlc"}
+        empty = {k: _np.full(_ROE.NMIN, _np.nan) for k in "ohlc"}
+        kite_ok = [False]
+        with _patch.object(_STT, "nifty_minutes",
+                           side_effect=lambda d, upto=375: full if (d == _STX_DAY or kite_ok[0]) else empty):
+            out = asyncio.run(a.decide())
+            assert out["reason"] == "no_data:prev_session" and not a.positions(), out
+            assert a._prev == {} or _STX_DAY.isoformat() not in a._prev, "a failed warm-up is never cached"
+            kite_ok[0] = True
+            clk[0] = _vs_at(_STX_DAY, 9, 46, 20)
+            out = asyncio.run(a.decide())
+            assert out["flip"] == 1 and out["opened"] == [pe], out
+            assert asyncio.run(a.decide())["reason"] == "already_decided"
     # LIVE refused: no order
     with _st30_env(_vs_at(_STX_DAY, 9, 45, 20), {1: 1}) as (a, clk, p, qfn, bars):
         settings.trading_mode = "LIVE"

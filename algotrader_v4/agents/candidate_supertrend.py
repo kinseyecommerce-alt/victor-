@@ -115,6 +115,9 @@ def nifty_minutes(day: date, upto: int = ROE.NMIN) -> dict:
     return spot_arrays(rows, day, upto)
 
 
+PREV_MIN_BARS = 200                         # the lab's valid-session rule (>= 200 one-minute bars)
+
+
 def prev_session(day: date) -> date:
     d = day - timedelta(days=1)
     while not is_trading_day(d):
@@ -147,7 +150,8 @@ class SupertrendSellAgent(ValidatedAgent):
                              "stop checked once a minute; filled at the current ask (lab: max(level, bar open))",
                              "a leg left open by a restart is bought back at the next chance (missed_exit)"],
     }
-    NEXT_JOBS = {"decide": "every 30 min at :45:20 / :15:20 from 09:45 to 14:45 (exit-only at a 15:15 flip: none)",
+    NEXT_JOBS = {"decide": "every 30 min at :45:20 / :15:20 from 09:45 to 14:45, retried at :46 / :16 when not decided "
+                           "(exit-only at a 15:15 flip: none)",
                  "stops": "every minute while a leg is open", "exit": "15:15:00",
                  "settle": "after 15:30 only if an expired leg is still open"}
 
@@ -163,9 +167,15 @@ class SupertrendSellAgent(ValidatedAgent):
                 "stop_px": pos.meta.get("stop_px"), "spot": pos.meta.get("spot"), "flip": pos.meta.get("flip")}
 
     def _prev_spot(self, today: date) -> Optional[dict]:
+        """The previous session's NIFTY minutes (the indicator's warm-up), cached for the day only once they are
+        complete enough (PREV_MIN_BARS closes): a failed / empty Kite response is never cached (its NaN would seed
+        the recursive ATR and silence every later flip of the day), so the next decision fetches again."""
         k = today.isoformat()
         if k not in self._prev:
-            self._prev = {k: nifty_minutes(prev_session(today))}
+            got = nifty_minutes(prev_session(today))
+            if int(np.isfinite(np.asarray(got["c"], float)).sum()) < PREV_MIN_BARS:
+                return None
+            self._prev = {k: got}
         return self._prev[k]
 
     def _buy_back(self, pos: ValidatedPosition, quote: dict, note: str, kind: str = "normal") -> Optional[float]:
@@ -194,6 +204,7 @@ class SupertrendSellAgent(ValidatedAgent):
         if not is_trading_day(today) or t < dtime(9, 45) or t >= EXIT_T:
             return out
         n_done = (now.hour * 60 + now.minute - OPEN_M) // TF
+        late = late or (now.hour * 60 + now.minute - OPEN_M) % TF != 0      # the :16 / :46 retry
         stage = f"bar{n_done}"
         if self.done_today(stage):
             out["reason"] = "already_decided"
@@ -205,6 +216,10 @@ class SupertrendSellAgent(ValidatedAgent):
         except Exception as exc:
             self._error("index minutes", exc)
             out["reason"] = "no_data:index_minutes"
+            return out
+        if prev is None:                                      # warm-up unavailable: not decided, retried later
+            self._skip("*", "no_data:prev_session")
+            out["reason"] = "no_data:prev_session"
             return out
         if np.isnan(spot["c"][max(0, m - TF):m]).all():
             self._skip("*", "no_data:index_minutes")
