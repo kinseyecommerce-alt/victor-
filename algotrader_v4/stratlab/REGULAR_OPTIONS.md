@@ -104,3 +104,32 @@ strongest, STR0916_SL30-exp is nearly the same bet as the agents already trading
 
 Review fixes (after the run, not tuning): "t1" is now the session before the expiry by the index calendar (not
 adjacency in the option files), and a missing correlation fails the add gate. Re-run: identical trades and results.
+
+## 5. Indicator signals on every timeframe, full day (`stratlab/regular_intraday_tf.py`, pre-registered in 8062d89)
+
+Owner's request 18 Dec 2026 ("intraday strategies, all time frames, full day trading"). 7 public indicator signals
+(EMA 9/21, Supertrend 10/3, VWAP (session TWAP of the index) + EMA 9, RSI 14 30/70, MACD 12/26/9, Bollinger 20/2,
+Heikin-Ashi) on 3 / 5 / 15 / 30 / 60-minute index bars, every session 09:15-15:15: BUY the ATM option with the signal
+(stop-and-reverse, 1 x ATR index stop, Rs 1 L premium; 30 variants) and a SELL twin on 15 / 30 / 60 minutes (sell the
+ATM option against the signal, 30 % stop, Rs 5 L margin; 16 variants). 46 per index, 92 trials, N = 176,148. A crash
+fix (a missing index minute at an event = no trade, b620c7f) went in before any full result. NIFTY 1,250 sessions,
+BANKNIFTY 1,130 (2021-05 .. 2026-07).
+
+| | NIFTY | BANKNIFTY |
+|---|---|---|
+| variants losing money overall | 37 / 46 | 41 / 46 |
+| screen passers | 2 | 0 |
+| screen + FINAL + not the same bet (ADD) | SELL_ST_30 | none |
+| proven (DSR >= 0.95) | none | none |
+
+| NIFTY screen passer | trade days | net | PF | disc h1 / h2 | FINAL net, PF | corr with the straddle agents | result |
+|---|---|---|---|---|---|---|---|
+| SELL_ST_30 (sell the ATM option against a 30-min Supertrend flip, 30 % stop) | 351 | +Rs 2.23 L | 1.22 | +7 k / +1.32 L | +Rs 84 k, 1.26 | 0.01 / 0.02 | ADD (weak: h1 ~0, 2022 -Rs 1.0 L, 2025 -Rs 17 k) |
+| SELL_VWAP_60 | 332 | +Rs 1.08 L | 1.18 | +79 k / +54 k | -Rs 25.5 k, 0.83 | 0.0 / 0.0 | FINAL fail |
+
+Every option BUYING variant loses on NIFTY and all but three on BANKNIFTY; the fast timeframes lose the most
+(NIFTY HA_3 -Rs 7.6 Cr, HA_5 -Rs 4.3 Cr, MACD_3 -Rs 2.0 Cr over 5 years: hundreds of round trips a month in
+Rs 1 L of premium pay the spread and costs each time). BANKNIFTY ST_30 (+Rs 9.5 L, PF 1.41) and EMA_30 had too few
+trade days (145 / 30) for the screen. ST_60 / SELL_ST_60 hardly trade (one session plus the previous one barely warm a
+10-bar Supertrend on hourly bars). DSR is 0 for every variant: nothing here is PROVEN; SELL_ST_30 qualifies as a PAPER
+candidate under the pre-registered add rule only, with a weak first half.
