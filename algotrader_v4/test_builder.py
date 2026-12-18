@@ -4933,6 +4933,36 @@ def test_rule_v28_pinned_schedule_only():
     assert 'hour=17, minute=30, id="builder_evening"' in src and 'hour=2, minute=30, id="builder_nightly"' in src
 
 
+def test_builder_resumes_after_a_restart_in_the_night_window():
+    """Owner's request 18 Dec 2026: a deploy / restart inside the night window (17:30 .. 06:30 IST) schedules a
+    one-shot builder run 3 minutes later (17 Dec: the 17:41 restart left it idle until 02:30); never in the day /
+    market hours or too close to 06:45, never with BUILDER_RESUME_ON_START off or the builder off."""
+    from datetime import datetime, timedelta
+    from unittest.mock import MagicMock
+    import platform_scheduler as PS
+    from zoneinfo import ZoneInfo
+    IST = ZoneInfo("Asia/Kolkata")
+    due = PS.PlatformScheduler.builder_resume_due
+    at = lambda h, m: datetime(2026, 12, 17, h, m, tzinfo=IST)            # noqa: E731
+    for h, m, want in ((17, 29, False), (17, 30, True), (17, 41, True), (23, 56, True), (2, 0, True), (6, 29, True),
+                       (6, 30, False), (6, 45, False), (9, 0, False), (12, 0, False), (15, 42, False)):
+        assert due(at(h, m)) is want, (h, m)
+    with patch.object(settings, "builder_resume_on_start", False):
+        assert due(at(17, 41)) is False
+    for now, on, want in ((at(17, 41), True, True), (at(12, 0), True, False), (at(17, 41), False, False)):
+        with patch.object(settings, "builder_enabled", on), patch.object(PS, "_now_ist", return_value=now):
+            ps = PS.PlatformScheduler()
+            ps._sched = MagicMock()
+            ps.start()
+            calls = [c for c in ps._sched.add_job.call_args_list if c.kwargs.get("id") == "builder_resume"]
+            assert bool(calls) is want, (now, on)
+            if calls:
+                c = calls[0]
+                assert c.args[0] == ps._builder_nightly and c.args[1] == "date"
+                assert c.kwargs["run_date"] == now + timedelta(minutes=3)
+    # a resume while a cron start is running is skipped by _builder_busy (test_rule_v28_pinned_schedule_only)
+
+
 def test_options_live_step_equals_the_engine_one_session_later():
     """Live support parity (agents/builder_promoted options path): what live_step decides for session D+1 on data cut
     at D - the entry's legs, the exit (expiry / hold / manage) or holding on - is exactly what the options engine does

@@ -171,6 +171,14 @@ class PlatformScheduler:
             # The two starts never overlap (_builder_busy): 02:30 is skipped while the 17:30 run is still going
             self._sched.add_job(self._builder_nightly, "cron", hour=17, minute=30, id="builder_evening",
                                 misfire_grace_time=3600, max_instances=1, coalesce=True)
+            # resume after a restart (owner's request 18 Dec 2026): a deploy / restart inside the night window used to
+            # leave the builder idle until the next 17:30 / 02:30 start (17 Dec: stopped 17:41, idle until 02:30).
+            # Started inside the window (BUILDER_RESUME_ON_START, default on), a one-shot run begins 3 minutes later;
+            # nightly_job resumes the unfinished batch first; _builder_busy keeps it from overlapping a cron start
+            if self.builder_resume_due(_now_ist()):
+                self._sched.add_job(self._builder_nightly, "date", id="builder_resume",
+                                    run_date=_now_ist() + timedelta(minutes=3), misfire_grace_time=600)
+                logger.info("[builder] started inside the night window: the run resumes in 3 minutes")
             # the builder/v1 forward family on its own flag (independent of FORWARD_LAB_ENABLED): every morning at
             # 07:05 IST, after the data layer's overnight NSE (05:30) and Kite (23:45) runs, so the previous session
             # is complete in both; holds the data layer's lock; also registers promotions whose registration failed
@@ -588,6 +596,20 @@ class PlatformScheduler:
         try:
             import builder
             return builder.enabled()
+        except Exception:
+            return False
+
+    @staticmethod
+    def builder_resume_due(now) -> bool:
+        """A start at `now` resumes the builder night: BUILDER_RESUME_ON_START on and `now` inside the night window
+        (builder.night_window_open: 17:30 .. 06:45 IST, never market hours), and not past 06:30 (no time left for a
+        batch)."""
+        if not bool(getattr(settings, "builder_resume_on_start", True)):
+            return False
+        try:
+            import builder
+            m = now.hour * 60 + now.minute
+            return bool(builder.night_window_open(now)) and not (6 * 60 + 30 <= m < 17 * 60 + 30)
         except Exception:
             return False
 

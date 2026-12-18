@@ -183,6 +183,7 @@ class Settings(BaseSettings):
     builder_snapshot_mem_mb: int = 6144        # address-space limit of the snapshot process (full daily panel)
     builder_night_batches: int = 12            # batches ONE run (17:30 or 02:30 IST, builder/v28) may run (one after
     #                                            the other; none is started from 06:45 to 17:30 IST: never in market hours)
+    builder_resume_on_start: bool = True        # a start inside the 17:30-06:45 night window resumes the builder
 
     # ── Engine: risk budget, trading states, approvals, drift, execution (see REBUILD.md) ──
     # Risk budget (risk_budget.py). RISK_BUDGET_DAILY_VOL = the book's daily P&L standard deviation budget in ₹, split
