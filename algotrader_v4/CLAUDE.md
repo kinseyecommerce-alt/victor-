@@ -236,7 +236,7 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   up) / CE (flip down) of the nearest listed expiry is sold (the 14:45 bar is the last that enters); 30 % stop every
   minute (`candidate_straddle.stop_trigger` on completed bars + quote); 15:15 exit; size = the engine's units "sell"
   (`sell_qty`). Parity `t_st30_equals_the_engine` (300 random sessions, the whole day's gross), live path
-  `t_st30_live_path`. Jobs `validated_st30_decide` (:15 / :45 at :20 s), `validated_st30_stops` (every minute :12),
+  `t_st30_live_path`. Jobs `validated_st30_decide` (:15 / :45 at :20 s; :16 / :46 retry an undecided bar, `late_entry`; the previous session's warm-up is cached only with >= 200 closes, else `no_data:prev_session`; a failed flip buy-back is marked `flip_exit` and retried by the stops job every minute), `validated_st30_stops` (every minute :12),
   `validated_st30_exit` 15:15-15:25. Settings `VALIDATED_ST30_SELL_ENABLED` (default false), `_DD_KILL` 150,000.
   PAPER only.
 
