@@ -224,9 +224,15 @@ class SupertrendSellAgent(ValidatedAgent):
         if legs:
             q = await self._quotes([p.symbol for p in legs])
             for p in legs:
-                if self._buy_back(p, q.get(p.symbol) or {}, f"Supertrend flip {'up' if flip > 0 else 'down'}") \
-                        is not None:
+                note = f"Supertrend flip {'up' if flip > 0 else 'down'}"
+                if self._buy_back(p, q.get(p.symbol) or {}, note) is not None:
                     out["closed"].append(p.symbol)
+                elif self._still_open(p):
+                    # no quote / order failed: this bar is already decided, so the stops job retries the exit
+                    # every minute until it fills (never left to the next flip or 15:15)
+                    p.meta["flip_exit"] = note
+                    self._deviation("flip_exit_pending", p.symbol, "buy-back failed at the flip: retried every minute")
+                    self._save_book()
         if (OPEN_M + m) > ENTRY_LAST_T.hour * 60 + ENTRY_LAST_T.minute:
             out["reason"] = "after_14_45"
             return out
@@ -306,6 +312,10 @@ class SupertrendSellAgent(ValidatedAgent):
         q = await self._quotes([p.symbol for p in legs])
         hit = []
         for p in legs:
+            if p.meta.get("flip_exit"):              # a flip exit that failed earlier: retry it first
+                if self._buy_back(p, q.get(p.symbol) or {}, f"{p.meta['flip_exit']} (retried)") is not None:
+                    hit.append(p.symbol)
+                continue
             try:
                 bars = await asyncio.to_thread(CS.leg_bars, p.symbol, today, EXIT_T)
             except Exception as exc:

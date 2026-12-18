@@ -6124,6 +6124,23 @@ def t_st30_live_path():
         clk[0] = _vs_at(_STX_DAY, 15, 15, 20)
         assert asyncio.run(a.decide())["opened"] == [] and len(a.positions()) == 1
         assert asyncio.run(a.exit_due()) == [ce]
+    # a flip exit whose buy-back fails (no quote) is retried by the stops job every minute (Codex P2, PR #76)
+    with _st30_env(_vs_at(_STX_DAY, 9, 45, 20), {1: 1, 2: -1}) as (a, clk, p, qfn, bars):
+        assert asyncio.run(a.decide())["opened"] == [pe]
+        good = qfn[0]
+        qfn[0] = lambda ins: {k: v for k, v in good(ins).items() if k != pe}   # the PE has no quote at 10:15
+        clk[0] = _vs_at(_STX_DAY, 10, 15, 20)
+        out = asyncio.run(a.decide())
+        assert out["closed"] == [] and out["reason"] == "position_open", out
+        leg = a.positions()[0]
+        assert leg.symbol == pe and leg.meta["flip_exit"] == "Supertrend flip down"
+        clk[0] = _vs_at(_STX_DAY, 10, 16, 12)
+        assert asyncio.run(a.check_stops()) == [], "still no quote: kept, retried next minute"
+        qfn[0] = good
+        clk[0] = _vs_at(_STX_DAY, 10, 17, 12)
+        assert asyncio.run(a.check_stops()) == [pe] and not a.positions(), "the retry buys it back"
+        rows = [t for t in p.trades if t["strategy"] == "opt_st30_sell"]
+        assert len(rows) == 1 and "retried" in str(rows[0]), rows
     # LIVE refused: no order
     with _st30_env(_vs_at(_STX_DAY, 9, 45, 20), {1: 1}) as (a, clk, p, qfn, bars):
         settings.trading_mode = "LIVE"
