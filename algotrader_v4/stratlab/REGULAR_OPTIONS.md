@@ -101,3 +101,6 @@ trades to tell from luck. GAMMA_BLAST loses on both indices.
 DSR is ~0 for every variant at N = 176,028: nothing here is PROVEN. The four ADD variants qualify as PAPER
 candidates under the pre-registered rule only; STR1430_SL40-exp (steady both halves, best FINAL, uncorrelated) is the
 strongest, STR0916_SL30-exp is nearly the same bet as the agents already trading.
+
+Review fixes (after the run, not tuning): "t1" is now the session before the expiry by the index calendar (not
+adjacency in the option files), and a missing correlation fails the add gate. Re-run: identical trades and results.

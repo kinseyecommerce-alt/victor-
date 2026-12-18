@@ -157,8 +157,12 @@ def run(data_dir: str, sym: str):
     days = list(E.iter_days(data_dir, sym))
     sessions = [d.day for d in days]
     exp_days = {d.day for d in days if d.dte == 0}
+    # the session before an expiry by the INDEX calendar (the expiry day's own history), not by adjacency in the
+    # option files: a missing option file must not make an earlier session the "t1" one
+    prev_sess = {d.day: (str(d.hist[-1][0])[:10] if d.hist else None) for d in days if d.day in exp_days}
     t1 = {days[i].day for i in range(len(days) - 1)
-          if days[i + 1].day in exp_days and days[i].dte > 0 and days[i].expiry == days[i + 1].expiry}
+          if days[i + 1].day in exp_days and days[i].dte > 0 and days[i].expiry == days[i + 1].expiry
+          and prev_sess.get(days[i + 1].day) == days[i].day}
     trades = {v: [] for v in VARIANTS}
     ref = {v: [] for v in REF}
     for d in days:
@@ -225,8 +229,9 @@ def main(argv=None) -> int:
         for v in VARIANTS:
             r = RO.judge(v, trades[v], sessions, var_sr)
             r["corr"] = {k: corr(trades[v], ref[k], sessions) for k in REF}
-            cs = [c for c in r["corr"].values() if c is not None]
-            r["same_bet"] = bool(cs) and max(cs) >= CORR_MAX
+            cs = list(r["corr"].values())
+            # an unavailable correlation is not evidence of a different bet: the add gate stays unmet
+            r["same_bet"] = any(c is None for c in cs) or max(cs) >= CORR_MAX
             r["add"] = bool(r["screen"] and r["final_ok"] and not r["same_bet"])
             res.append(r)
         rep["symbols"][sym] = {"sessions": len(sessions), "first": sessions[0], "last": sessions[-1],
