@@ -26,6 +26,7 @@ Jobs (IST):
                           other until 06:45 / BUILDER_NIGHT_BATCHES / the grammar is exhausted (BUILDER_ENABLED); the
                           02:30 start is skipped while the 17:30 run is still going
   07:05                   builder/v1 forward family: pending sessions of promoted builder strategies (BUILDER_ENABLED)
+  08:00 / 08:35           builder forward retry, only when a plan of today is missing
   every minute            portfolio drawdown brake (risk_budget.py)
 
 Validated jobs run every day of the week and gate on ist_clock.is_trading_day (weekend Budget sessions included).
@@ -199,6 +200,10 @@ class PlatformScheduler:
             # is complete in both; holds the data layer's lock; also registers promotions whose registration failed
             self._sched.add_job(self._builder_forward, "cron", hour=7, minute=5, id="builder_forward",
                                 misfire_grace_time=6 * 3600, max_instances=1, coalesce=True)
+            # retries before the open (18 Dec 2026: the 07:05 run left no plan and nothing traded the plan's swing /
+            # minute rules): only when a family's plan of today is still missing; never inside market hours
+            self._sched.add_job(self._builder_forward_retry, "cron", hour=8, minute="0,35", id="builder_forward_retry",
+                                misfire_grace_time=600, max_instances=1, coalesce=True)
         # engine upgrades: drawdown brake (every minute), drift monitor (after the last settlement retry)
         if self._alerts_on():
             self._sched.add_job(self._alert_morning, "cron", hour=8, minute=58, day_of_week=VALIDATED_DOW,
@@ -683,9 +688,31 @@ class PlatformScheduler:
         trade computation runs in its own process)."""
         try:
             import builder_forward
-            await asyncio.to_thread(builder_forward.run_pending_locked)
+            res = await asyncio.to_thread(builder_forward.run_pending_locked)
+            line, bad = builder_forward.summary(res or {})
+            (logger.error if bad else logger.info)("[builder] forward run: {}", line)
+            missing = await asyncio.to_thread(builder_forward.missing_plans)
+            if missing and not (res or {}).get("skipped"):
+                logger.error("[builder] forward run left no plan of today for {} (retry 08:00 / 08:35)",
+                             ", ".join(missing))
         except Exception as exc:
             logger.error("[platform] builder forward job failed: {}", exc)
+
+    async def _builder_forward_retry(self) -> None:
+        """08:00 / 08:35: run the forward job again only when a family's plan of today is missing."""
+        try:
+            import builder, builder_forward
+            if not builder.enabled():
+                return
+            missing = await asyncio.to_thread(builder_forward.missing_plans)
+        except Exception as exc:
+            logger.error("[platform] builder forward retry check failed: {}", exc)
+            return
+        if not missing:
+            return
+        logger.warning("[builder] forward plan of today missing for {}: running the forward job again",
+                       ", ".join(missing))
+        await self._builder_forward()
 
     async def _kite_login_at_startup(self) -> None:
         """Server (re)started on a trading day without a working token → log in now."""

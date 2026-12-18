@@ -620,10 +620,12 @@ def test_builder_promoted_agent_trades_the_registry_rules_with_their_own_exits()
         assert pos["AAA"].qty == int(500_000 // 103.0) and pos["BBB"].qty == int(500_000 // 95.0), "Rs 5 lakh (c10)"
         assert a.overnight_holdings()[("AAA", "MIS")] == -pos["AAA"].qty, "the square-off leaves them alone"
         assert asyncio.run(a.enter(day))["entered"] == [], "once a day"
+        assert asyncio.run(a.exit_due(day.replace(minute=18))) == [], "the 09:18 target bar has not completed yet"
         early = day.replace(minute=40)
-        assert asyncio.run(a.exit_due(early)) == [], "not before the rule's deadline (09:45)"
+        assert asyncio.run(a.exit_due(early)) == ["BBB"], "BBB's target (09:18) books live, before the 09:45 deadline"
+        assert [p.symbol for p in a.positions()] == ["AAA"], "AAA has no stop / target hit: it waits for its deadline"
         done = asyncio.run(a.exit_due(day.replace(minute=46)))
-        assert sorted(done) == ["AAA", "BBB"] and not a.positions()
+        assert done == ["AAA"] and not a.positions()
         rows = {r["symbol"]: r for r in a.ledger_rows()}
         assert rows["BBB"]["rule"] == "bldA" and rows["BBB"]["exit_reason"] == "target"
         assert rows["AAA"]["exit_reason"] == "time"

@@ -381,6 +381,36 @@ def _run_pending(root: Path, data_root, runner, today, watch: bool = False, benc
     return status
 
 
+def missing_plans(root=None, day: Optional[int] = None) -> list[str]:
+    """The forward families (forward / forward_watch / forward_bench) with a registered strategy but no plan file
+    work/forward_<day>.json.gz for `day` (default today) - what bld_promoted reads at the open. [] = all present."""
+    import builder
+    base = Path(root) if root is not None else builder.default_root()
+    day = int(day) if day else int(datetime.now().strftime("%Y%m%d"))
+    out = []
+    for d in ("forward", builder.WATCH_DIR, builder.BENCH_DIR):
+        fam = base / d
+        if (fam / "registry.jsonl").exists() and not (fam / "work" / f"forward_{day}.json.gz").exists():
+            out.append(d)
+    return out
+
+
+def summary(res: dict) -> tuple[str, bool]:
+    """One log line of a run_pending result and whether any family failed (status error / tamper)."""
+    fams = [("promoted", res)] + [(k, res.get(k)) for k in ("watchlist", "bench")]
+    parts, bad = [], False
+    for name, r in fams:
+        if not isinstance(r, dict):
+            continue
+        st = r.get("status") or ("skipped" if r.get("skipped") else "?")
+        if st in ("error", "tamper"):
+            bad = True
+            parts.append(f"{name} {st}: {str(r.get('error') or '')[-300:]}")
+        else:
+            parts.append(f"{name} {st} {r.get('processed') or ''}".strip())
+    return "; ".join(parts), bad
+
+
 def run_pending_locked(**kw) -> dict:
     """The scheduler's entry point (platform_scheduler job builder_forward, BUILDER_ENABLED, PAPER): run_pending holding
     the builder data layer's lock, so the data it reads are never half-written. Off -> returns at once."""

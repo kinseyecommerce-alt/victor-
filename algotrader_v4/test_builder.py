@@ -1066,6 +1066,43 @@ def test_regression_builder_forward_scheduled_without_forward_lab():
         assert "builder_forward" not in [c.kwargs.get("id") for c in ps._sched.add_job.call_args_list]
 
 
+def test_forward_plan_missing_is_logged_and_retried():
+    """18 Dec 2026: the 07:05 forward run left no plan of the day (nothing logged) and bld_promoted's swing / minute rules
+    traded nothing. Now: the run's result is logged (an ERROR for a failed family), missing_plans names a family whose
+    plan file is absent, and the 08:00 / 08:35 retry runs the job again only then."""
+    from unittest.mock import MagicMock
+    import asyncio
+    import platform_scheduler as PS
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        for d in ("forward", B.WATCH_DIR, B.BENCH_DIR):
+            (root / d / "work").mkdir(parents=True)
+            (root / d / "registry.jsonl").write_text("")
+        assert BF.missing_plans(root, 20261218) == ["forward", B.WATCH_DIR, B.BENCH_DIR]
+        (root / "forward" / "work" / "forward_20261218.json.gz").write_bytes(b"x")
+        (root / B.BENCH_DIR / "registry.jsonl").unlink()            # no strategy registered: nothing to miss
+        assert BF.missing_plans(root, 20261218) == [B.WATCH_DIR]
+    line, bad = BF.summary({"status": "error", "error": "Killed", "watchlist": {"status": "complete", "processed": [1]},
+                            "bench": {"skipped": "no builder strategy registered"}})
+    assert bad and "promoted error: Killed" in line and "watchlist complete" in line and "bench skipped" in line, line
+    assert BF.summary({"status": "complete", "processed": []})[1] is False
+    with patch.object(settings, "builder_enabled", True):
+        ps = PS.PlatformScheduler()
+        ps._sched = MagicMock()
+        ps.start()
+        job = [c for c in ps._sched.add_job.call_args_list if c.kwargs.get("id") == "builder_forward_retry"][0]
+        assert job.kwargs["hour"] == 8 and job.kwargs["minute"] == "0,35"
+        retry = job.args[0]
+        with patch.object(B, "enabled", return_value=True), patch.object(BF, "missing_plans", return_value=[]), \
+                patch.object(BF, "run_pending", return_value={"status": "complete"}) as rp:
+            asyncio.run(retry())
+        assert not rp.called, "every plan present: no second run"
+        with patch.object(B, "enabled", return_value=True), patch.object(BF, "missing_plans", return_value=["forward"]), \
+                patch.object(BF, "run_pending", return_value={"status": "complete"}) as rp:
+            asyncio.run(retry())
+        assert rp.called, "a missing plan: the forward job runs again"
+
+
 def test_regression_forward_registration_retried():
     """P2: a promotion whose forward registration failed is persisted as unregistered and registered on the next run
     (weekly or the daily forward step); idempotent."""
@@ -2806,6 +2843,50 @@ def test_live_time_and_vwap_exits_match_the_engine():
                     assert BP.exit_deadline_min(c) >= G.ENTRY_MIN[c.entry]
                     n += 1
     assert n >= 30, n
+
+
+def test_live_early_exit_equals_the_engines_walk():
+    """bld_promoted checks stop / target / trail / VWAP exits EVERY MINUTE (18 Dec 2026): early_exit on the completed
+    bars of the moment is either nothing yet or exactly the engine's whole-session exit (same price, same bar), never
+    before that bar has completed; at the end of the day it finds every non-time exit the engine books. 400 random
+    sessions x every exit kind x every minute."""
+    from datetime import date as _date
+    from agents import builder_promoted as BP
+    rng = np.random.default_rng(18122026)
+    day = _date(2026, 12, 18)
+    walks = [("bracket", 0.005, 2.0), ("bracket_min", 0.003, 3.0, 30), ("signal",), ("signal_min", 0, 30),
+             ("trail", 0.005), ("trail", 0.01), ("trail_be", 0.005), ("trail_min", 0.003, 30), ("trail_be_min", 0.005, 30)]
+    n_hit = n_chk = 0
+    for _ in range(400):
+        tt = np.arange(555, 930)
+        if rng.random() < 0.2:                               # a few missing minutes
+            tt = np.sort(rng.choice(tt, size=len(tt) - 5, replace=False))
+        c = 100 * np.exp(np.cumsum(rng.normal(0, 0.0015, len(tt))))
+        o = np.r_[100.0, c[:-1]] * np.exp(rng.normal(0, 0.0005, len(tt)))
+        h = np.maximum(o, c) * (1 + np.abs(rng.normal(0, 0.0008, len(tt))))
+        l = np.minimum(o, c) * (1 - np.abs(rng.normal(0, 0.0008, len(tt))))
+        v = rng.integers(100, 5000, len(tt)).astype(float)
+        bars = {"tt": tt, "o": o, "h": h, "l": l, "c": c, "v": v}
+        m0 = int(rng.choice([555, 560, 570, 585, 660, 870]))
+        for w in walks:
+            walk = (m0,) + w
+            side = int(rng.choice([1, -1]))
+            full = BE.walk_session(tt, o, h, l, c, v, side, walk, 20261218)
+            first = None
+            for now in range(m0, 931):
+                e = BP.early_exit(bars, walk, now, side, day)
+                if e is None:
+                    continue
+                assert full is not None and full[3] != "time" and e == full, (walk, side, now, e, full)
+                hh, mm = divmod(int(now), 60)
+                assert int(full[2].replace(":", "") if isinstance(full[2], str) else full[2]) < hh * 100 + mm, \
+                    (walk, now, full)                        # the exit bar completed before the check
+                first = now if first is None else first
+                n_chk += 1
+            if full is not None and full[3] != "time":
+                assert first is not None, (walk, side, full)
+                n_hit += 1
+    assert n_hit >= 500 and n_chk >= 5000, (n_hit, n_chk)
 
 
 def test_rule_v6_pinned_and_v5_unchanged():

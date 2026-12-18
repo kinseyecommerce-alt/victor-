@@ -255,6 +255,28 @@ def exit_deadline_min(c: G.Candidate) -> int:
     return min(d, BE.SQUARE_MIN)
 
 
+# exits whose stop / target / signal the walk decides bar by bar (causal: a result on the bars so far is the result on
+# the whole session); time_min exits only ever close at their deadline
+EARLY_EXIT_KINDS = ("bracket", "bracket_min", "signal", "signal_min") + tuple(G.TRAIL_KINDS) + tuple(G.ATR_KINDS)
+
+
+def early_exit(bars: Optional[dict], walk, now_min: int, side: int, day: date, index_tick: bool = False):
+    """The engine's walk on the COMPLETED bars of today (start minute < now_min): (px_in, px_out, hhmm, reason) when it
+    already exits by a stop / target / signal, else None (keep the position; "time" on cut bars is not an exit).
+    walk_session checks each bar before it moves the stop and fills a signal at the NEXT bar's open, so its result on
+    the bars so far equals its result on the full session: the live exit is the engine's exit, only booked earlier."""
+    if bars is None or walk is None:
+        return None
+    k = int(np.searchsorted(np.asarray(bars["tt"], np.int64), int(now_min)))
+    if k == 0:
+        return None
+    res = BE.walk_session(bars["tt"][:k], bars["o"][:k], bars["h"][:k], bars["l"][:k], bars["c"][:k], bars["v"][:k],
+                          side, walk, int(day.strftime("%Y%m%d")), index_tick=index_tick)
+    if res is None or res[3] == "time":
+        return None
+    return res
+
+
 def trade_qty(c: G.Candidate, side: int, price: float) -> int:
     """builder_engine.build_trades: max(1, notional of the size regime // entry price)."""
     return max(1, int(BE.trade_notional(c, BE.cost_kind(c, side)) // float(price)))
@@ -1047,17 +1069,21 @@ class BuilderPromotedAgent(ValidatedAgent):
             if not self._still_open(pos) or pos.meta.get("kind") in ("swing", "option"):
                 continue
             day = date.fromisoformat(pos.meta.get("day") or now.date().isoformat())
-            if day == now.date() and mins <= int(pos.meta.get("deadline_min", BE.SQUARE_MIN)):
-                continue
             c = G.Candidate.from_json(pos.meta["cand"])
+            if day == now.date() and mins <= int(pos.meta.get("deadline_min", BE.SQUARE_MIN)):
+                # before the deadline: a stop / target / signal exit the engine's walk has ALREADY reached on the
+                # completed bars closes now, at the engine's own price (live trailing stops, 18 Dec 2026)
+                if walk_of(c)[1] in EARLY_EXIT_KINDS:
+                    walk = await self._walk_for(pos, c, day, quiet=True)
+                    bars = await asyncio.to_thread(day_minutes, pos.symbol, day) if walk is not None else None
+                    res = early_exit(bars, walk, mins, pos.sign, day, bool(pos.meta.get("index")))
+                    if res is not None:
+                        self._book_exit(pos, res[1], res[3], "CLOSE")
+                        done.append(pos.symbol)
+                continue
             bars = await asyncio.to_thread(day_minutes, pos.symbol, day)
             res = None
-            walk = walk_of(c)
-            if walk[1] in G.ATR_KINDS:                # builder/v5: the distance from ATR(14) of the earlier sessions
-                prev = await asyncio.to_thread(prev_sessions_hlc, pos.symbol, day)
-                walk = BE.atr_walk(walk, prev)
-                if walk is None:
-                    self._deviation("no_atr_history", pos.symbol, "fewer than 15 earlier sessions: exit at the LTP")
+            walk = await self._walk_for(pos, c, day)
             if bars is not None and walk is not None:
                 res = BE.walk_session(bars["tt"], bars["o"], bars["h"], bars["l"], bars["c"], bars["v"], pos.sign,
                                       walk, int(day.strftime("%Y%m%d")), index_tick=bool(pos.meta.get("index")))
@@ -1069,15 +1095,36 @@ class BuilderPromotedAgent(ValidatedAgent):
             else:
                 _pin, px, _hm, reason = res
                 kind = "CLOSE"
-            pos.meta["exit_reason"] = reason
-            back = "SELL" if pos.side == "BUY" else "BUY"
-            _oid, fill = paper_fill_at(pos.symbol, "NSE", back, pos.qty, pos.product or "MIS", round(float(px), 2), TAG,
-                                       kind)
-            self._close(pos, fill, f"{pos.meta.get('rule')}: {reason}")
+            self._book_exit(pos, px, reason, kind)
             done.append(pos.symbol)
         if done:
             self._save_book()
         return done
+
+    def _book_exit(self, pos, px, reason: str, kind: str) -> None:
+        pos.meta["exit_reason"] = reason
+        back = "SELL" if pos.side == "BUY" else "BUY"
+        _oid, fill = paper_fill_at(pos.symbol, "NSE", back, pos.qty, pos.product or "MIS", round(float(px), 2), TAG,
+                                   kind)
+        self._close(pos, fill, f"{pos.meta.get('rule')}: {reason}")
+
+    async def _walk_for(self, pos, c: G.Candidate, day: date, quiet: bool = False):
+        """The rule's walk tuple for this position; an ATR trail (builder/v5) is resolved once from the ATR(14) of the
+        earlier sessions and kept in the position (meta "walk"), so the minute check does not refetch the history.
+        None = no ATR history (the deadline pass then exits at the LTP as a deviation)."""
+        walk = walk_of(c)
+        if walk[1] not in G.ATR_KINDS:
+            return walk
+        if pos.meta.get("walk"):
+            return tuple(pos.meta["walk"])
+        prev = await asyncio.to_thread(prev_sessions_hlc, pos.symbol, day)
+        walk = BE.atr_walk(walk, prev)
+        if walk is None:
+            if not quiet:
+                self._deviation("no_atr_history", pos.symbol, "fewer than 15 earlier sessions: exit at the LTP")
+            return None
+        pos.meta["walk"] = list(walk)
+        return walk
 
     def _close(self, pos, exit_px, note, kind="normal"):
         """The ledger cost of a position is its own booking: a swing / futures-agent short at FUTURES costs (the
