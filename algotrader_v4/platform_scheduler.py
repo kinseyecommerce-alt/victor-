@@ -47,7 +47,7 @@ from ist_clock import now_ist as _now_ist   # tz-aware IST: the container clock 
 
 OPTION_AGENTS = ("vrp_winged", "vrp_naked", "opt_ic2510", "opt_wcfri",
                  "opt_straddle_exp", "opt_straddle_cost", "opt_straddle_re", "opt_straddle_late",
-                 "opt_straddle_comb", "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
+                 "opt_straddle_comb", "opt_st30_sell", "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
 REG_0920 = ("opt_straddle_cost", "opt_straddle_re", "opt_straddle_comb")       # 09:20 expiry-day straddle entries
 REG_STRADDLES = REG_0920 + ("opt_straddle_late",)                              # their stops + exits (and 14:30 stl's)
 VALIDATED_DOW = "mon-sun"    # validated jobs gate on is_trading_day (weekend Budget sessions included)
@@ -119,6 +119,14 @@ class PlatformScheduler:
         # (stl) enters at 14:30 on an expiry day, its stops and 15:20 exit ride the stc/str stop and exit jobs
         self._sched.add_job(self._validated_stl_entry, "cron", hour=14, minute=30, second=0, day_of_week=VALIDATED_DOW,
                             id="validated_stl_entry", misfire_grace_time=50)
+        # SELL_ST_30 (REGULAR_OPTIONS.md section 5): a decision after every completed 30-minute NIFTY bar (09:45 ..
+        # 14:45), the 30 % stop every minute while a leg is open, the 15:15 exit
+        self._sched.add_job(self._validated_st30_decide, "cron", hour="9-14", minute="15,45", second=20,
+                            day_of_week=VALIDATED_DOW, id="validated_st30_decide", misfire_grace_time=60)
+        self._sched.add_job(self._validated_st30_stops, "cron", hour="9-15", minute="*", second=12,
+                            day_of_week=VALIDATED_DOW, id="validated_st30_stops", misfire_grace_time=40)
+        self._sched.add_job(self._validated_st30_exit, "cron", hour=15, minute="15,17,20,25", second=0,
+                            day_of_week=VALIDATED_DOW, id="validated_st30_exit", misfire_grace_time=120)
         # r3_options_wc_fri decides at 15:00 on the last session of the week (its own job; off unless enabled)
         self._sched.add_job(self._validated_wcfri_entry, "cron", hour=15, minute=0, second=0,
                             day_of_week=VALIDATED_DOW, id="validated_vrp_wcfri_entry", misfire_grace_time=50)
@@ -464,6 +472,20 @@ class PlatformScheduler:
     async def _validated_stl_entry(self) -> None:
         if _trading_today():
             await self._validated_call("opt_straddle_late", "decide_and_enter")
+
+    async def _validated_st30_decide(self) -> None:
+        if _trading_today():
+            await self._validated_call("opt_st30_sell", "decide")
+
+    async def _validated_st30_stops(self) -> None:
+        a = self._validated_agents().get("opt_st30_sell")
+        if a is not None and a.positions() and _trading_today():
+            await self._validated_call("opt_st30_sell", "check_stops")
+
+    async def _validated_st30_exit(self) -> None:
+        a = self._validated_agents().get("opt_st30_sell")
+        if a is not None and a.positions():
+            await self._validated_call("opt_st30_sell", "exit_due")
 
     async def _validated_str_reentry(self) -> None:
         if _trading_today():

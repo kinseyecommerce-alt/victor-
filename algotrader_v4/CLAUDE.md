@@ -226,6 +226,20 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   and `validated_stc_str_exit` (15:20 slot). Settings `VALIDATED_STRADDLE_LATE_ENABLED` (`_DD_KILL` 30,000) /
   `VALIDATED_STRADDLE_COMB_ENABLED` (`_DD_KILL` 60,000), default false. PAPER only.
 
+#### Candidate agent: 30-minute Supertrend option sell (`agents/candidate_supertrend.py`, key `opt_st30_sell`)
+
+- Added 18 Dec 2026 at the owner's request: SELL_ST_30, the only add of `stratlab/regular_intraday_tf.py` (92
+  indicator / timeframe variants, `REGULAR_OPTIONS.md` section 5; 351 trade days +Rs 2.23 L PF 1.22, FINAL PF 1.26,
+  first half ~Rs 7 k, DSR 0 -> NOT PROVEN). Every session: after each completed 30-minute NIFTY bar (09:45 .. 14:45;
+  bars from Kite 1-minute history of today + the previous session for warm-up) the pure `flip_at` (the study's
+  `tf_bars` / `raw_signal`, causal, = `events`) decides; at a flip the open leg is bought back and the ATM PE (flip
+  up) / CE (flip down) of the nearest listed expiry is sold (the 14:45 bar is the last that enters); 30 % stop every
+  minute (`candidate_straddle.stop_trigger` on completed bars + quote); 15:15 exit; size = the engine's units "sell"
+  (`sell_qty`). Parity `t_st30_equals_the_engine` (300 random sessions, the whole day's gross), live path
+  `t_st30_live_path`. Jobs `validated_st30_decide` (:15 / :45 at :20 s), `validated_st30_stops` (every minute :12),
+  `validated_st30_exit` 15:15-15:25. Settings `VALIDATED_ST30_SELL_ENABLED` (default false), `_DD_KILL` 150,000.
+  PAPER only.
+
 #### Candidate agent: the builder's promoted strategies (`agents/builder_promoted.py`, key `bld_promoted`)
 
 - Added 25 Nov 2026: reads `builder.Builder(...).state()["promoted"]` at run time and trades every promoted strategy

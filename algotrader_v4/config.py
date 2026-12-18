@@ -133,6 +133,9 @@ class Settings(BaseSettings):
     validated_straddle_late_dd_kill: float = 30_000.0    # ~10 x the study's worst day (-Rs 2.8 k)
     validated_straddle_comb_enabled: bool = False        # STRCOMBSL30-exp (09:20, combined 30 % stop, out 15:15)
     validated_straddle_comb_dd_kill: float = 60_000.0
+    # SELL_ST_30 (agents/candidate_supertrend.py, REGULAR_OPTIONS.md section 5): PAPER only, off by default
+    validated_st30_sell_enabled: bool = False           # sell the ATM option against each 30-min Supertrend flip
+    validated_st30_sell_dd_kill: float = 150_000.0      # ~1.5 x the study's worst year (2022 -Rs 1.0 L)
     # the builder's promoted strategies (agents/builder_promoted.py), off by default
     validated_builder_promoted_enabled: bool = False
     validated_builder_promoted_max_gross: float = 5_000_000.0   # all promoted strategies together, open at once
