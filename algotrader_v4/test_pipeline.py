@@ -5935,6 +5935,243 @@ run("regular straddles 2 LIVE PATH: 14:30 straddle with 40 % stops out 15:20; co
     t_reg2_straddles_live_path)
 
 
+import agents.candidate_supertrend as _STT
+from stratlab import regular_intraday_tf as _RIT
+
+
+def _st_day(r):
+    """A synthetic NIFTY session (and the previous one) with trending 1-minute index paths and a random option chain
+    on every strike the index can reach."""
+    import numpy as _np
+    def spot_path(s0):
+        drift = r.choice([-1, 1]) * r.uniform(0, 0.00025)
+        ret = _np.array([r.gauss(drift if m % 120 < 60 else -drift, 0.0009) for m in range(_ROE.NMIN)])
+        c = s0 * _np.exp(_np.cumsum(ret))
+        o = _np.concatenate([[s0], c[:-1]])
+        h = _np.maximum(o, c) * (1 + _np.abs(_np.array([r.gauss(0, 0.0003) for _ in range(_ROE.NMIN)])))
+        l = _np.minimum(o, c) * (1 - _np.abs(_np.array([r.gauss(0, 0.0003) for _ in range(_ROE.NMIN)])))
+        return {"o": o, "h": h, "l": l, "c": c}
+    prev = spot_path(25_000.0)
+    spot = spot_path(float(prev["c"][-1]))
+    lo, hi = int(min(spot["l"]) // 50 * 50) - 100, int(max(spot["h"]) // 50 * 50) + 150
+    chain = {}
+    for k in range(lo, hi, 50):
+        for typ in ("CE", "PE"):
+            p = r.uniform(60, 200) * _np.exp(_np.cumsum(_np.array([r.gauss(0, 0.012) for _ in range(_ROE.NMIN)])))
+            o = _np.concatenate([[p[0]], p[:-1]])
+            h = _np.maximum(o, p) * (1 + _np.abs(_np.array([r.gauss(0, 0.02) for _ in range(_ROE.NMIN)])))
+            l = _np.minimum(o, p) * (1 - _np.abs(_np.array([r.gauss(0, 0.02) for _ in range(_ROE.NMIN)])))
+            chain[(k, typ)] = {"o": _np.round(o, 2), "h": _np.round(h, 2), "l": _np.round(l, 2), "c": _np.round(p, 2)}
+    return _ROE.Day(sym="NIFTY", day="2026-01-07", expiry="2026-01-13", dte=6, spot=spot, chain=chain, prev_spot=prev)
+
+
+def _st_live_gross(d):
+    """The agent's decisions replayed minute by minute (flip_at at each 30-minute bar on the bars known then, the
+    30 % stop by stop_trigger on completed bars, 15:15 exit), priced with the engine's fill rules -> (gross per
+    unit x qty summed, entries)."""
+    gross, entries, pos = 0.0, [], None
+    def close_at(p, px):
+        return (p["fill"]) - (px + _ROE.haircut(px))
+    for n_done in range(1, 12):
+        m = n_done * 30
+        if pos is not None:                       # the stop between the entry and this bar
+            st = _STX.stop_trigger([(555 + x, float(pos["a"]["o"][x]), float(pos["a"]["h"][x]))
+                                    for x in range(pos["m"], m)], pos["level"], 0.0, 555 + pos["m"], 555 + m)
+            if st is not None:
+                x = st - 555
+                gross += close_at(pos, max(pos["level"], float(pos["a"]["o"][x]))) * pos["q"]
+                pos = None
+        cut = {k: v.copy() for k, v in d.spot.items()}
+        for k in cut:
+            cut[k][m:] = float("nan")
+        flip = _STT.flip_at(d.prev_spot, cut, n_done)
+        if not flip:
+            continue
+        if pos is not None:
+            gross += close_at(pos, float(pos["a"]["o"][m])) * pos["q"]
+            pos = None
+        if m > _RIT.ENTRY_LAST:
+            continue
+        k = _STX.atm_strike(_ROE.spot_at(d, m))
+        assert k == _ROE.atm(d, m)
+        typ = "PE" if flip > 0 else "CE"
+        a = d.leg(k, typ)
+        o = float(a["o"][m])
+        q = _STT.sell_qty(_ROE.spot_at(d, m), _ROE.lot_size("NIFTY", date(2026, 1, 7)))
+        pos = {"m": m, "a": a, "fill": o - _ROE.haircut(o), "level": _STX.stop_level(o, _STT.STOP), "q": q}
+        entries.append((m, typ, k))
+    if pos is not None:
+        st = _STX.stop_trigger([(555 + x, float(pos["a"]["o"][x]), float(pos["a"]["h"][x]))
+                                for x in range(pos["m"], 360)], pos["level"], 0.0, 555 + pos["m"], 555 + 360)
+        px = max(pos["level"], float(pos["a"]["o"][st - 555])) if st is not None else float(pos["a"]["o"][360])
+        gross += close_at(pos, px) * pos["q"]
+    return gross, entries
+
+
+def t_st30_equals_the_engine():
+    """SELL_ST_30: the live flip (on the bars known at each 30-minute close) equals regular_intraday_tf.events, and
+    the agent's whole day (entries, 30 % stops, flip exits, 15:15) equals trade_day's gross on 300 random sessions."""
+    import random as _rnd
+    assert (_STT.SIG, _STT.TF, _STT.MODE, _STT.STOP) == ("ST", 30, "sell", 0.30)
+    r = _rnd.Random(31)
+    n_days = n_trades = 0
+    for _ in range(300):
+        d = _st_day(r)
+        ev = [(m, dr) for m, dr, _a in _RIT.events(d, "ST", 30)]
+        live = []
+        for n_done in range(1, 12):
+            cut = {k: v.copy() for k, v in d.spot.items()}
+            for k in cut:
+                cut[k][n_done * 30:] = float("nan")
+            f = _STT.flip_at(d.prev_spot, cut, n_done)
+            if f:
+                live.append((n_done * 30, f))
+        assert live == ev, (live, ev)
+        eng = _RIT.trade_day(d, "ST", 30, "sell")
+        g, entries = _st_live_gross(d)
+        if eng is None:
+            assert not entries, entries
+            continue
+        assert abs(g - eng["gross"]) < 0.5, (g, eng["gross"], entries, eng.get("reason"))
+        n_days += 1
+        n_trades += len(entries)
+    assert n_days > 60 and n_trades > n_days, (n_days, n_trades)
+    # sizing = the engine's units "sell" for one short leg
+    plan = _ROE.Plan(30, 360, [_ROE.Leg(25_000, "PE", -1, stop=0.3)])
+    d = _st_day(_rnd.Random(1))
+    assert _STT.sell_qty(_ROE.spot_at(d, 30), 65) == _ROE.units(_ROE.Day(**{**d.__dict__, "day": "2026-01-07"}),
+                                                                plan, [100.0])
+
+
+run("Supertrend 30-min option sell (SELL_ST_30): live flips and the whole day == regular_intraday_tf, 300 days",
+    t_st30_equals_the_engine)
+
+
+@_ctx_va.contextmanager
+def _st30_env(now, flips):
+    """The Supertrend agent on _STX_DAY with a fixed list of flips per 30-minute bar (flip_at is parity-tested above)."""
+    import numpy as _np
+    from agents.strategy_agents import ALL_AGENTS as _ALL
+    clk, qfn, bars = [now], [_stx_quotes()], {}
+    p, _ = _fresh_perf()
+    a = _STT.SupertrendSellAgent()
+    a.state.running = True
+    prev = {k: getattr(settings, k) for k in ("trading_mode", "paper_data_source", "validated_only",
+                                              "validated_st30_sell_enabled")}
+    prev_en = _bs_va.is_agent_enabled(a.name)
+    mins = {k: _np.full(_ROE.NMIN, 25_000.0) for k in "ohlc"}
+    with _pb_isolated():
+        prev_agent = _ALL.get(a.name)
+        _ALL[a.name] = a
+        settings.trading_mode, settings.paper_data_source = "PAPER", "KITE"
+        settings.validated_only = True
+        settings.validated_st30_sell_enabled = True
+        _bs_va._agent_enabled[a.name] = True
+        try:
+            with _patch.object(_STT, "now_ist", side_effect=lambda: clk[0]), \
+                 _patch.object(_perf_mod, "now_ist", side_effect=lambda: clk[0]), \
+                 _patch.object(_pb, "now_ist", side_effect=lambda: clk[0]), \
+                 _patch.object(_perf_mod, "performance", p), \
+                 _patch.object(_STX.VD, "quotes", side_effect=lambda ins: qfn[0](ins)), \
+                 _patch.object(_ORS_vs, "_instruments", side_effect=lambda: _vs_instruments(exp=_STX_DAY)), \
+                 _patch.object(_STX, "leg_bars", side_effect=lambda sym, d, *_: list(bars.get(sym, []))), \
+                 _patch.object(_STT, "nifty_minutes", side_effect=lambda d, upto=375: mins), \
+                 _patch.object(_STT, "flip_at", side_effect=lambda pv, sp, n: flips.get(n, 0)), \
+                 _patch.object(_sebi_x, "pre_order_check", return_value=(True, "ALGO-ST30-020", "ok")):
+                yield a, clk, p, qfn, bars
+        finally:
+            _ALL[a.name] = prev_agent
+            for k, v in prev.items():
+                setattr(settings, k, v)
+            _bs_va._agent_enabled[a.name] = prev_en
+
+
+def t_st30_live_path():
+    """09:45 flip up: sell the ATM PE (2 lots at NIFTY 25,000 = Rs 5 L margin at 12 %); its 30 % stop buys it back;
+    10:15 flip down: sell the CE; 11:15 flip up: the CE is bought back, the PE sold; 15:15 exit. One decision per
+    bar; nothing before 09:45; the last entry on the 14:45 bar; off by default; LIVE refused."""
+    ce, pe = _vs_tsym("CE", 25_000, _STX_DAY), _vs_tsym("PE", 25_000, _STX_DAY)
+    assert settings.validated_st30_sell_enabled is False
+    with _st30_env(_vs_at(_STX_DAY, 9, 15, 20), {1: 1, 2: -1, 4: 1, 11: -1}) as (a, clk, p, qfn, bars):
+        assert asyncio.run(a.decide())["opened"] == []                     # before the first 30-minute close
+        clk[0] = _vs_at(_STX_DAY, 9, 45, 20)
+        out = asyncio.run(a.decide())
+        assert out["flip"] == 1 and out["opened"] == [pe], out
+        leg = a.positions()[0]
+        assert leg.qty == 130 and leg.side == "SELL" and leg.meta["stop_px"] == 130.0 and leg.meta["stop_from"] == 585
+        assert len(_vs_orders("VAL-ST30-S")) == 1
+        assert asyncio.run(a.decide())["reason"] == "already_decided"
+        clk[0] = _vs_at(_STX_DAY, 10, 0, 12)
+        bars[pe] = [(584, 100.0, 140.0), (590, 120.0, 131.0)]                # 09:44 bar: before the entry
+        assert asyncio.run(a.check_stops()) == [pe] and not a.positions()
+        clk[0] = _vs_at(_STX_DAY, 10, 15, 20)
+        assert asyncio.run(a.decide())["opened"] == [ce]
+        clk[0] = _vs_at(_STX_DAY, 10, 45, 20)
+        assert asyncio.run(a.decide())["flip"] == 0 and len(a.positions()) == 1
+        clk[0] = _vs_at(_STX_DAY, 11, 15, 20)
+        out = asyncio.run(a.decide())
+        assert out["closed"] == [ce] and out["opened"] == [pe], out
+        clk[0] = _vs_at(_STX_DAY, 15, 15, 0)
+        assert asyncio.run(a.exit_due()) == [pe] and not a.positions()
+        rows = [t for t in p.trades if t["strategy"] == "opt_st30_sell"]
+        assert len(rows) == 3, rows
+    # the 14:45 bar is the last that enters (the study: no entry AFTER 14:45); nothing decides at 15:15
+    with _st30_env(_vs_at(_STX_DAY, 14, 15, 20), {10: 1, 11: -1, 12: 1}) as (a, clk, p, qfn, bars):
+        assert asyncio.run(a.decide())["opened"] == [pe]
+        clk[0] = _vs_at(_STX_DAY, 14, 45, 20)
+        out = asyncio.run(a.decide())
+        assert out["closed"] == [pe] and out["opened"] == [ce], out
+        clk[0] = _vs_at(_STX_DAY, 15, 15, 20)
+        assert asyncio.run(a.decide())["opened"] == [] and len(a.positions()) == 1
+        assert asyncio.run(a.exit_due()) == [ce]
+    # a flip exit whose buy-back fails (no quote) is retried by the stops job every minute (Codex P2, PR #76)
+    with _st30_env(_vs_at(_STX_DAY, 9, 45, 20), {1: 1, 2: -1}) as (a, clk, p, qfn, bars):
+        assert asyncio.run(a.decide())["opened"] == [pe]
+        good = qfn[0]
+        qfn[0] = lambda ins: {k: v for k, v in good(ins).items() if k != pe}   # the PE has no quote at 10:15
+        clk[0] = _vs_at(_STX_DAY, 10, 15, 20)
+        out = asyncio.run(a.decide())
+        assert out["closed"] == [] and out["reason"] == "position_open", out
+        leg = a.positions()[0]
+        assert leg.symbol == pe and leg.meta["flip_exit"] == "Supertrend flip down"
+        clk[0] = _vs_at(_STX_DAY, 10, 16, 12)
+        assert asyncio.run(a.check_stops()) == [], "still no quote: kept, retried next minute"
+        qfn[0] = good
+        clk[0] = _vs_at(_STX_DAY, 10, 17, 12)
+        assert asyncio.run(a.check_stops()) == [pe] and not a.positions(), "the retry buys it back"
+        rows = [t for t in p.trades if t["strategy"] == "opt_st30_sell"]
+        assert len(rows) == 1 and "retried" in str(rows[0]), rows
+    # the previous session's warm-up failed (Kite returned nothing): not cached, not decided; the :46 retry decides
+    # once Kite answers (Codex P2, PR #76: a cached all-NaN warm-up silenced every flip of the day)
+    with _st30_env(_vs_at(_STX_DAY, 9, 45, 20), {1: 1}) as (a, clk, p, qfn, bars):
+        import numpy as _np
+        full = {k: _np.full(_ROE.NMIN, 25_000.0) for k in "ohlc"}
+        empty = {k: _np.full(_ROE.NMIN, _np.nan) for k in "ohlc"}
+        kite_ok = [False]
+        with _patch.object(_STT, "nifty_minutes",
+                           side_effect=lambda d, upto=375: full if (d == _STX_DAY or kite_ok[0]) else empty):
+            out = asyncio.run(a.decide())
+            assert out["reason"] == "no_data:prev_session" and not a.positions(), out
+            assert a._prev == {} or _STX_DAY.isoformat() not in a._prev, "a failed warm-up is never cached"
+            kite_ok[0] = True
+            clk[0] = _vs_at(_STX_DAY, 9, 46, 20)
+            out = asyncio.run(a.decide())
+            assert out["flip"] == 1 and out["opened"] == [pe], out
+            assert asyncio.run(a.decide())["reason"] == "already_decided"
+    # LIVE refused: no order
+    with _st30_env(_vs_at(_STX_DAY, 9, 45, 20), {1: 1}) as (a, clk, p, qfn, bars):
+        settings.trading_mode = "LIVE"
+        try:
+            out = asyncio.run(a.decide())
+        finally:
+            settings.trading_mode = "PAPER"
+        assert out["opened"] == [] and not a.positions(), out
+
+
+run("Supertrend 30-min option sell LIVE PATH: flip entries, 30 % stop, flip exit, 15:15 exit, LIVE refused",
+    t_st30_live_path)
+
+
 def t_bld_one_position_per_stock():
     """Owner's request 17 Dec 2026: one open builder position per stock. Extra copies (several rules in the same
     stock, either side) close at the open, the keeper being the best tier, then the oldest, then the higher rank;

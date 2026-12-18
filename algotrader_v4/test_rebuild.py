@@ -180,7 +180,8 @@ def test_agent_enables_with_legacy_keys_load_and_survive_a_save():
                                             "vrp_naked": True, "opt_ic2510": True, "opt_wcfri": True,
                                             "bld_promoted": True, "opt_straddle_exp": True,
                                             "opt_straddle_cost": True, "opt_straddle_re": True,
-                                            "opt_straddle_late": True, "opt_straddle_comb": True}
+                                            "opt_straddle_late": True, "opt_straddle_comb": True,
+                                            "opt_st30_sell": True}
         assert not bot_state.is_agent_enabled("auc_fade")
         bot_state.set_agent_enabled("vrp_winged", False)
         on_disk = json.loads(f.read_text())
@@ -619,10 +620,12 @@ def test_builder_promoted_agent_trades_the_registry_rules_with_their_own_exits()
         assert pos["AAA"].qty == int(500_000 // 103.0) and pos["BBB"].qty == int(500_000 // 95.0), "Rs 5 lakh (c10)"
         assert a.overnight_holdings()[("AAA", "MIS")] == -pos["AAA"].qty, "the square-off leaves them alone"
         assert asyncio.run(a.enter(day))["entered"] == [], "once a day"
+        assert asyncio.run(a.exit_due(day.replace(minute=18))) == [], "the 09:18 target bar has not completed yet"
         early = day.replace(minute=40)
-        assert asyncio.run(a.exit_due(early)) == [], "not before the rule's deadline (09:45)"
+        assert asyncio.run(a.exit_due(early)) == ["BBB"], "BBB's target (09:18) books live, before the 09:45 deadline"
+        assert [p.symbol for p in a.positions()] == ["AAA"], "AAA has no stop / target hit: it waits for its deadline"
         done = asyncio.run(a.exit_due(day.replace(minute=46)))
-        assert sorted(done) == ["AAA", "BBB"] and not a.positions()
+        assert done == ["AAA"] and not a.positions()
         rows = {r["symbol"]: r for r in a.ledger_rows()}
         assert rows["BBB"]["rule"] == "bldA" and rows["BBB"]["exit_reason"] == "target"
         assert rows["AAA"]["exit_reason"] == "time"
@@ -1365,7 +1368,7 @@ def test_v2_read_endpoints_respond_and_are_json():
         assert [x["name"] for x in cards] == ["auc_fade", "attn_on", "vrp_winged", "pead_h60", "vrp_naked",
                                               "opt_ic2510", "opt_wcfri", "bld_promoted", "opt_straddle_exp",
                                               "opt_straddle_cost", "opt_straddle_re", "opt_straddle_late",
-                                              "opt_straddle_comb"]
+                                              "opt_straddle_comb", "opt_st30_sell"]
         assert {x["name"]: x["status"] for x in cards} == {n: "candidate" for n in ALL_AGENTS}, \
             "one strict definition of proven (22 Nov 2026): none of the four qualifies"
         assert all(x["why_not_proven"] for x in cards)

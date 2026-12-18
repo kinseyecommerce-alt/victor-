@@ -26,6 +26,7 @@ Jobs (IST):
                           other until 06:45 / BUILDER_NIGHT_BATCHES / the grammar is exhausted (BUILDER_ENABLED); the
                           02:30 start is skipped while the 17:30 run is still going
   07:05                   builder/v1 forward family: pending sessions of promoted builder strategies (BUILDER_ENABLED)
+  08:00 / 08:35           builder forward retry, only when a plan of today is missing
   every minute            portfolio drawdown brake (risk_budget.py)
 
 Validated jobs run every day of the week and gate on ist_clock.is_trading_day (weekend Budget sessions included).
@@ -47,7 +48,7 @@ from ist_clock import now_ist as _now_ist   # tz-aware IST: the container clock 
 
 OPTION_AGENTS = ("vrp_winged", "vrp_naked", "opt_ic2510", "opt_wcfri",
                  "opt_straddle_exp", "opt_straddle_cost", "opt_straddle_re", "opt_straddle_late",
-                 "opt_straddle_comb", "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
+                 "opt_straddle_comb", "opt_st30_sell", "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
 REG_0920 = ("opt_straddle_cost", "opt_straddle_re", "opt_straddle_comb")       # 09:20 expiry-day straddle entries
 REG_STRADDLES = REG_0920 + ("opt_straddle_late",)                              # their stops + exits (and 14:30 stl's)
 VALIDATED_DOW = "mon-sun"    # validated jobs gate on is_trading_day (weekend Budget sessions included)
@@ -119,6 +120,16 @@ class PlatformScheduler:
         # (stl) enters at 14:30 on an expiry day, its stops and 15:20 exit ride the stc/str stop and exit jobs
         self._sched.add_job(self._validated_stl_entry, "cron", hour=14, minute=30, second=0, day_of_week=VALIDATED_DOW,
                             id="validated_stl_entry", misfire_grace_time=50)
+        # SELL_ST_30 (REGULAR_OPTIONS.md section 5): a decision after every completed 30-minute NIFTY bar (09:45 ..
+        # 14:45), the 30 % stop every minute while a leg is open, the 15:15 exit
+        # (:16 / :46 retry a decision the :15 / :45 run could not take - no warm-up / index minutes yet; once
+        # decided a bar is never decided again)
+        self._sched.add_job(self._validated_st30_decide, "cron", hour="9-14", minute="15,16,45,46", second=20,
+                            day_of_week=VALIDATED_DOW, id="validated_st30_decide", misfire_grace_time=60)
+        self._sched.add_job(self._validated_st30_stops, "cron", hour="9-15", minute="*", second=12,
+                            day_of_week=VALIDATED_DOW, id="validated_st30_stops", misfire_grace_time=40)
+        self._sched.add_job(self._validated_st30_exit, "cron", hour=15, minute="15,17,20,25", second=0,
+                            day_of_week=VALIDATED_DOW, id="validated_st30_exit", misfire_grace_time=120)
         # r3_options_wc_fri decides at 15:00 on the last session of the week (its own job; off unless enabled)
         self._sched.add_job(self._validated_wcfri_entry, "cron", hour=15, minute=0, second=0,
                             day_of_week=VALIDATED_DOW, id="validated_vrp_wcfri_entry", misfire_grace_time=50)
@@ -191,6 +202,10 @@ class PlatformScheduler:
             # is complete in both; holds the data layer's lock; also registers promotions whose registration failed
             self._sched.add_job(self._builder_forward, "cron", hour=7, minute=5, id="builder_forward",
                                 misfire_grace_time=6 * 3600, max_instances=1, coalesce=True)
+            # retries before the open (18 Dec 2026: the 07:05 run left no plan and nothing traded the plan's swing /
+            # minute rules): only when a family's plan of today is still missing; never inside market hours
+            self._sched.add_job(self._builder_forward_retry, "cron", hour=8, minute="0,35", id="builder_forward_retry",
+                                misfire_grace_time=600, max_instances=1, coalesce=True)
         # engine upgrades: drawdown brake (every minute), drift monitor (after the last settlement retry)
         if self._alerts_on():
             self._sched.add_job(self._alert_morning, "cron", hour=8, minute=58, day_of_week=VALIDATED_DOW,
@@ -465,6 +480,20 @@ class PlatformScheduler:
         if _trading_today():
             await self._validated_call("opt_straddle_late", "decide_and_enter")
 
+    async def _validated_st30_decide(self) -> None:
+        if _trading_today():
+            await self._validated_call("opt_st30_sell", "decide")
+
+    async def _validated_st30_stops(self) -> None:
+        a = self._validated_agents().get("opt_st30_sell")
+        if a is not None and a.positions() and _trading_today():
+            await self._validated_call("opt_st30_sell", "check_stops")
+
+    async def _validated_st30_exit(self) -> None:
+        a = self._validated_agents().get("opt_st30_sell")
+        if a is not None and a.positions():
+            await self._validated_call("opt_st30_sell", "exit_due")
+
     async def _validated_str_reentry(self) -> None:
         if _trading_today():
             await self._validated_call("opt_straddle_re", "reenter")
@@ -661,9 +690,31 @@ class PlatformScheduler:
         trade computation runs in its own process)."""
         try:
             import builder_forward
-            await asyncio.to_thread(builder_forward.run_pending_locked)
+            res = await asyncio.to_thread(builder_forward.run_pending_locked)
+            line, bad = builder_forward.summary(res or {})
+            (logger.error if bad else logger.info)("[builder] forward run: {}", line)
+            missing = await asyncio.to_thread(builder_forward.missing_plans)
+            if missing and not (res or {}).get("skipped"):
+                logger.error("[builder] forward run left no plan of today for {} (retry 08:00 / 08:35)",
+                             ", ".join(missing))
         except Exception as exc:
             logger.error("[platform] builder forward job failed: {}", exc)
+
+    async def _builder_forward_retry(self) -> None:
+        """08:00 / 08:35: run the forward job again only when a family's plan of today is missing."""
+        try:
+            import builder, builder_forward
+            if not builder.enabled():
+                return
+            missing = await asyncio.to_thread(builder_forward.missing_plans)
+        except Exception as exc:
+            logger.error("[platform] builder forward retry check failed: {}", exc)
+            return
+        if not missing:
+            return
+        logger.warning("[builder] forward plan of today missing for {}: running the forward job again",
+                       ", ".join(missing))
+        await self._builder_forward()
 
     async def _kite_login_at_startup(self) -> None:
         """Server (re)started on a trading day without a working token → log in now."""
