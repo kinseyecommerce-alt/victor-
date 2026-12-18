@@ -27,17 +27,21 @@ LABELS = {"auc_fade": "Opening-auction fade", "attn_on": "Attention overnight lo
           "opt_wcfri": "NIFTY Friday condor (15:00)", "bld_promoted": "Builder strategies (opening-gap fades)",
           "opt_straddle_exp": "NIFTY expiry-day 09:20 straddle (50 % leg stop)",
           "opt_straddle_cost": "NIFTY expiry-day straddle (50 % stop, then stop to cost)",
-          "opt_straddle_re": "NIFTY expiry-day straddle (25 % stops, 12:30 re-entry)"}
+          "opt_straddle_re": "NIFTY expiry-day straddle (25 % stops, 12:30 re-entry)",
+          "opt_straddle_late": "NIFTY expiry-day 14:30 straddle (40 % leg stop, out 15:20)",
+          "opt_straddle_comb": "NIFTY expiry-day straddle (combined 30 % stop)"}
 READINESS_TARGET = {"auc_fade": 150, "attn_on": 100, "vrp_winged": 26, "pead_h60": None, "vrp_naked": 26,
                     "opt_ic2510": 26, "opt_wcfri": 26, "bld_promoted": 100, "opt_straddle_exp": 26,
-                    "opt_straddle_cost": 26, "opt_straddle_re": 26}
+                    "opt_straddle_cost": 26, "opt_straddle_re": 26, "opt_straddle_late": 26,
+                    "opt_straddle_comb": 26}
 JOB_PREFIX = {"auc_fade": ("validated_open", "validated_auc_exit", "validated_store", "forward_"),
               "attn_on": ("validated_attn_entry", "validated_open", "validated_store"),
               "vrp_winged": ("validated_vrp_",), "pead_h60": ("validated_pead_",), "vrp_naked": ("validated_vrp_",),
               "opt_ic2510": ("validated_vrp_",), "opt_wcfri": ("validated_vrp_",),
               "bld_promoted": ("validated_open", "validated_bld_exit"),
               "opt_straddle_exp": ("validated_stx_",), "opt_straddle_cost": ("validated_stc_",),
-              "opt_straddle_re": ("validated_str_",)}
+              "opt_straddle_re": ("validated_str_",), "opt_straddle_late": ("validated_stl_",),
+              "opt_straddle_comb": ("validated_stc_",)}
 
 
 def _agents() -> dict:

@@ -213,6 +213,19 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   15:06-15:25. Settings `VALIDATED_STRADDLE_COST_ENABLED` / `VALIDATED_STRADDLE_RE_ENABLED` (default false),
   `_DD_KILL` 60,000. Same expiry day and strike as `opt_straddle_exp` (three bets on one effect). PAPER only.
 
+#### Candidate agents: second regular set (`agents/candidate_straddle.py`, keys `opt_straddle_late`, `opt_straddle_comb`)
+
+- Added 18 Dec 2026 at the owner's request ("create more like these regular strategies"): `stratlab/regular_options2.py`
+  (28 pre-registered variants, `REGULAR_OPTIONS.md` section 4) passers that are NOT the same bet (daily-net
+  correlation < 0.70 with both `opt_straddle_cost` and `opt_straddle_re`); DSR ~0 -> NOT PROVEN.
+  `LateStraddleAgent` = STR1430_SL40-exp (ATM straddle sold at 14:30 on a NIFTY expiry day, 40 % per-leg stops, out
+  15:20; +Rs 55.5 k PF 1.48, FINAL PF 1.95, corr ~0). `CombStopStraddleAgent` = STRCOMBSL30-exp (09:20 ATM straddle,
+  NO leg stop; every leg out once the legs' summed 1-minute close >= 1.3 x the summed entry, pure `comb_trigger`;
+  out 15:15; +Rs 1.06 L PF 1.23, FINAL PF 1.31, corr 0.31 / 0.14). Parity `t_reg2_straddles_equal_the_engine`.
+  Jobs: `validated_stl_entry` 14:30:00; stm enters with `validated_stc_str_entry`; both ride `validated_stc_str_stops`
+  and `validated_stc_str_exit` (15:20 slot). Settings `VALIDATED_STRADDLE_LATE_ENABLED` (`_DD_KILL` 30,000) /
+  `VALIDATED_STRADDLE_COMB_ENABLED` (`_DD_KILL` 60,000), default false. PAPER only.
+
 #### Candidate agent: the builder's promoted strategies (`agents/builder_promoted.py`, key `bld_promoted`)
 
 - Added 25 Nov 2026: reads `builder.Builder(...).state()["promoted"]` at run time and trades every promoted strategy

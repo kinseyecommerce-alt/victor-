@@ -124,8 +124,29 @@ def stop_events(legs: list[dict], end: int, now_m: int, sl_to_cost: bool) -> lis
     return out
 
 
-def leg_bars(symbol: str, day: date) -> list[tuple[int, float, float]]:
-    """Today's completed 1-minute bars of an NFO leg as (minute of day, open, high); [] if unavailable."""
+def comb_trigger(closes: list[list[tuple[int, float]]], refs: list[float], x: float, start: int, end: int,
+                 quote_sum: float = 0.0) -> Optional[int]:
+    """Combined stop of a short straddle (regular_opt_engine.simulate comb_stop): the first completed bar minute m
+    (start <= m < end) at whose close the legs' summed price (each leg's last close, the entry price before its first
+    bar) is >= (1 + x) x the summed entry prices -> m; -1 when only the live LTP sum is; else None. The engine then
+    closes every leg at the next bar's open."""
+    level = (1.0 + float(x)) * sum(float(r) for r in refs)
+    maps = [dict(cs) for cs in closes]
+    last = [float(r) for r in refs]
+    for m in sorted({m for mp in maps for m in mp if start <= m < end}):
+        for i, mp in enumerate(maps):
+            if float(mp.get(m) or 0) > 0:
+                last[i] = float(mp[m])
+        if sum(last) >= level:
+            return int(m)
+    if quote_sum and float(quote_sum) >= level:
+        return -1
+    return None
+
+
+def leg_bars(symbol: str, day: date, end_t: dtime = EXIT_T, closes: bool = False) -> list[tuple]:
+    """Today's completed 1-minute bars of an NFO leg as (minute of day, open, high) (closes=True: (minute, close));
+    [] if unavailable."""
     from kite_client import kite_client
     try:
         tok = int(kite_client.get_instrument_tokens([symbol], "NFO").get(symbol) or 0)
@@ -134,7 +155,7 @@ def leg_bars(symbol: str, day: date) -> list[tuple[int, float, float]]:
     if not tok:
         return []
     now = now_ist()
-    rows = kite_client.historical_data(tok, datetime.combine(day, ENTRY_T), datetime.combine(day, EXIT_T),
+    rows = kite_client.historical_data(tok, datetime.combine(day, ENTRY_T), datetime.combine(day, end_t),
                                        "minute") or []
     out = []
     for r in rows:
@@ -144,7 +165,8 @@ def leg_bars(symbol: str, day: date) -> list[tuple[int, float, float]]:
         m = ts.hour * 60 + ts.minute
         if now.date() == day and m >= now.hour * 60 + now.minute:
             continue                                  # the bar still forming
-        out.append((m, float(r.get("open") or 0), float(r.get("high") or 0)))
+        out.append((m, float(r.get("close") or 0)) if closes else
+                   (m, float(r.get("open") or 0), float(r.get("high") or 0)))
     return out
 
 
@@ -306,12 +328,13 @@ class ExpiryStraddleAgent(ValidatedAgent):
                               entry_t=entry_t.strftime("%H:%M"), exit_t=self.EXIT_T.strftime("%H:%M"), key=k)
             filled.append(self._open(pt, "NRML", "NFO", fill, oid, overnight=True, group=gid,
                                      meta={"opt": opt, "strike": k, "expiry": today.isoformat(), "spot": spot,
-                                           "stop_px": stop_level(ref, self.STOP), "stop_from": entry_m}))
+                                           "stop_px": stop_level(ref, self.STOP) if self.STOP is not None else None,
+                                           "stop_from": entry_m}))
         self.structures[gid]["status"] = "open"
         out["opened"] = [p.symbol for p in filled]
         out["gid"] = gid
         logger.info("[{}] {} sold ATM {} straddle x{} (spot {:.2f}): {}", self.name, gid, k, qty, spot,
-                    ", ".join(f"{p.symbol} @ {p.entry_px:.2f} stop {p.meta['stop_px']}" for p in filled))
+                    ", ".join(f"{p.symbol} @ {p.entry_px:.2f} stop {p.meta.get('stop_px')}" for p in filled))
         return ""
 
     def _buy_back(self, pos: ValidatedPosition, quote: dict, note: str, kind: str = "normal") -> Optional[float]:
@@ -344,7 +367,7 @@ class ExpiryStraddleAgent(ValidatedAgent):
         now = self._now()
         today, t = now.date(), now.time().replace(tzinfo=None)
         legs = [p for p in self.positions() if p.meta.get("expiry") == today.isoformat()]
-        if not legs or t >= self.EXIT_T or t < ENTRY_DEADLINE:
+        if not legs or t >= self.EXIT_T or t < self.ENTRY_DEADLINE:
             return []
         now_m = now.hour * 60 + now.minute
         end = self.EXIT_T.hour * 60 + self.EXIT_T.minute
@@ -352,7 +375,7 @@ class ExpiryStraddleAgent(ValidatedAgent):
         bars: dict[str, list] = {}
         for p in legs:
             try:
-                bars[p.symbol] = await asyncio.to_thread(leg_bars, p.symbol, today)
+                bars[p.symbol] = await asyncio.to_thread(leg_bars, p.symbol, today, self.EXIT_T)
             except Exception as exc:
                 self._error(f"bars {p.symbol}", exc)
                 bars[p.symbol] = []
@@ -512,7 +535,7 @@ class ExpiryStraddleAgent(ValidatedAgent):
             out["entry"] = await self.decide_and_enter(late=True)
         if self.EXIT_T <= t < CLOSE_T:
             out["exit"] = await self.exit_due()
-        elif t >= ENTRY_DEADLINE:
+        elif t >= self.ENTRY_DEADLINE:
             out["stops"] = await self.check_stops()
             if self.REENTRY_T is not None and self.REENTRY_T <= t < self.REENTRY_DEADLINE:
                 out["reentry"] = await self.reenter(late=True)
@@ -615,3 +638,116 @@ class ReentryStraddleAgent(ExpiryStraddleAgent):
         "live_only_guards": ExpiryStraddleAgent.LAB_EXPECTATION["live_only_guards"]
                             + ["the 12:30 re-entry is decided at 12:30:20, after that minute's stop check"],
     }
+
+
+# ── second regular set (stratlab/regular_options2.py, REGULAR_OPTIONS.md section 4, 18 Dec 2026) ─────────────────────
+# Owner's request 18 Dec 2026 ("create more like these regular strategies"): of 28 new variants, these two passed the
+# screen, their FINAL look and the pre-registered "not the same bet" rule (daily-net correlation < 0.70 with both
+# straddle agents above). DSR ~0 at the lab's N (176,028): NOT PROVEN — PAPER candidates, off by default.
+from stratlab import regular_options2 as RO2          # noqa: E402
+
+REG2_FINGERPRINT = fingerprint(ROE.simulate, ROE.units, ROE.haircut, ROE.atm, RO.straddle, RO2.s_strcombsl30,
+                               RO2.s_str,
+                               consts={"SELL_MARGIN_RS": ROE.SELL_MARGIN_RS,
+                                       "NAKED_MARGIN_PCT": ROE.NAKED_MARGIN_PCT,
+                                       "MAX_UNITS": ROE.MAX_UNITS["NIFTY"], "STEP": ROE.STEP["NIFTY"]})
+
+
+class LateStraddleAgent(ExpiryStraddleAgent):
+    """STR1430_SL40-exp: on a NIFTY expiry day sell the ATM straddle at 14:30, 40 % per-leg stop, every open leg
+    bought back at 15:20."""
+    name = "opt_straddle_late"
+    SETTING = "straddle_late"
+    LAB_ID = "STR1430_SL40-exp"
+    VERSION = "STR1430_SL40-exp/v1"
+    LAB_FINGERPRINT = REG2_FINGERPRINT
+    TAG = "VAL-STL"
+    GID_PREFIX = "STL"
+    ENTRY_T = dtime(14, 30)
+    ENTRY_DEADLINE = dtime(14, 31)
+    STOP = 0.40
+    EXIT_T = dtime(15, 20)
+    WHY_NOT = "passed the screen, FINAL and the same-bet rule on real 1-minute prices but DSR ~0 at the lab's N; " \
+              "paper measurement only"
+    NEXT_JOBS = {"entry": "14:30:00 on a NIFTY weekly expiry day", "stops": "every minute 14:31-15:19",
+                 "exit": "15:20:00", "settle": "after 15:30 only if a leg is still open"}
+    LAB_EXPECTATION = {
+        "ALL": {"n": 259, "net": 55513, "pf": 1.48, "worst_day": -2784},
+        "FINAL": {"net": 26231, "pf": 1.95},
+        "corr_with": {"opt_straddle_cost": -0.019, "opt_straddle_re": 0.023},
+        "dsr": 0.0, "proven": False,
+        "study": "stratlab/regular_options2.py STR1430_SL40-exp, stratlab/REGULAR_OPTIONS.md section 4",
+        "data": "Hugging Face thetrademarkk/india-index-options-1m, 2021-05..2026-07 (CC-BY-NC, research only)",
+        "live_only_guards": ["spot = NIFTY 50 quote at 14:30 (lab: the 14:29 bar close)",
+                             "entry at the bid (lab: 14:30 bar open less max(0.05, 1 %))",
+                             "stop checked once a minute; filled at the current ask (lab: max(level, bar open))",
+                             "a leg left open past 15:30 settles at intrinsic (missed_exit)"],
+    }
+
+
+class CombStopStraddleAgent(ExpiryStraddleAgent):
+    """STRCOMBSL30-exp: the 09:20 expiry-day ATM straddle with NO per-leg stop; every leg is bought back once the
+    legs' summed price closes a minute at >= 1.3 x the summed entry prices (a combined loss of 30 % of the credit),
+    else at 15:15."""
+    name = "opt_straddle_comb"
+    SETTING = "straddle_comb"
+    LAB_ID = "STRCOMBSL30-exp"
+    VERSION = "STRCOMBSL30-exp/v1"
+    LAB_FINGERPRINT = REG2_FINGERPRINT
+    TAG = "VAL-STM"
+    GID_PREFIX = "STM"
+    STOP = None
+    COMB_STOP = 0.30
+    EXIT_T = dtime(15, 15)
+    WHY_NOT = "passed the screen, FINAL and the same-bet rule on real 1-minute prices but DSR ~0 at the lab's N; " \
+              "paper measurement only"
+    NEXT_JOBS = {"entry": "09:20:00 on a NIFTY weekly expiry day",
+                 "stops": "every minute 09:21-15:14 (combined: legs' summed close >= 1.3 x entry)",
+                 "exit": "15:15:00", "settle": "after 15:30 only if a leg is still open"}
+    LAB_EXPECTATION = {
+        "ALL": {"n": 259, "net": 106467, "pf": 1.23, "worst_day": -7475},
+        "FINAL": {"net": 40726, "pf": 1.31},
+        "corr_with": {"opt_straddle_cost": 0.313, "opt_straddle_re": 0.141},
+        "dsr": 0.0, "proven": False,
+        "study": "stratlab/regular_options2.py STRCOMBSL30-exp, stratlab/REGULAR_OPTIONS.md section 4",
+        "data": "Hugging Face thetrademarkk/india-index-options-1m, 2021-05..2026-07 (CC-BY-NC, research only)",
+        "live_only_guards": ExpiryStraddleAgent.LAB_EXPECTATION["live_only_guards"][:2]
+                            + ["the combined stop is checked once a minute on completed 1-minute closes (and the live "
+                               "LTP sum); every leg is bought at the current ask (lab: the next bar's open)",
+                               "a leg left open past 15:30 settles at intrinsic (missed_exit)"],
+    }
+
+    @serialized
+    async def check_stops(self) -> list[str]:
+        now = self._now()
+        today, t = now.date(), now.time().replace(tzinfo=None)
+        legs = [p for p in self.positions() if p.meta.get("expiry") == today.isoformat()]
+        if not legs or t >= self.EXIT_T or t < self.ENTRY_DEADLINE:
+            return []
+        now_m = now.hour * 60 + now.minute
+        end = self.EXIT_T.hour * 60 + self.EXIT_T.minute
+        start = min(int(p.meta.get("stop_from") or ROE.mins("09:20")) for p in legs)
+        q = await asyncio.to_thread(VD.quotes, [f"NFO:{p.symbol}" for p in legs])
+        closes = []
+        for p in legs:
+            try:
+                closes.append(await asyncio.to_thread(leg_bars, p.symbol, today, self.EXIT_T, True))
+            except Exception as exc:
+                self._error(f"bars {p.symbol}", exc)
+                closes.append([])
+        ltps = [float(((q or {}).get(p.symbol) or {}).get("ltp") or 0) for p in legs]
+        m = comb_trigger(closes, [float(p.entry_ref) for p in legs], self.COMB_STOP, start, end,
+                         sum(ltps) if all(x > 0 for x in ltps) else 0.0)
+        if m is None:
+            return []
+        if m >= 0 and now_m - m > 1:
+            self._deviation("stop_fill_lag", "*", f"{now_m - m} min after the triggering bar")
+        hit = []
+        for p in legs:
+            x = (q or {}).get(p.symbol) or {}
+            if not (float(x.get("ask") or 0) > 0 or float(x.get("ltp") or 0) > 0):
+                self._skip(p.symbol, "no_data:stop_quote", stage="exit")
+                continue
+            if self._buy_back(p, x, f"combined stop {self.COMB_STOP:.0%} of the credit") is not None:
+                hit.append(p.symbol)
+        return hit

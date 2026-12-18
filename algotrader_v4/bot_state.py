@@ -13,12 +13,14 @@ from pathlib import Path
 
 _DEFAULTS = {"auc_fade": True, "attn_on": True, "vrp_winged": True, "pead_h60": True, "vrp_naked": True,
              "opt_ic2510": True, "opt_wcfri": True, "bld_promoted": True,
-             "opt_straddle_exp": True, "opt_straddle_cost": True, "opt_straddle_re": True}
+             "opt_straddle_exp": True, "opt_straddle_cost": True, "opt_straddle_re": True,
+             "opt_straddle_late": True, "opt_straddle_comb": True}
 # removed in the core rebuild; their keys in an existing agent_enables.json are kept on disk untouched but ignored
 LEGACY_AGENTS = ("intraday", "scalping", "swing", "fno")
 # lab-protocol agents (pre-registered DISCOVERY H1/H2 screen + one FINAL look), driven by platform_scheduler jobs
 VALIDATED_AGENTS = ("auc_fade", "attn_on", "vrp_winged", "pead_h60", "vrp_naked", "opt_ic2510", "opt_wcfri",
-                    "bld_promoted", "opt_straddle_exp", "opt_straddle_cost", "opt_straddle_re")   # candidates have master flags
+                    "bld_promoted", "opt_straddle_exp", "opt_straddle_cost", "opt_straddle_re",
+                    "opt_straddle_late", "opt_straddle_comb")   # candidates have master flags
 _FILE = Path(os.getenv("AGENT_ENABLES_FILE")
              or Path(os.getenv("PERFORMANCE_FILE") or Path(__file__).resolve().parent / "data" / "performance.json")
              .with_name("agent_enables.json"))

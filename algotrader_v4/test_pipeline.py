@@ -5594,7 +5594,7 @@ def _stx_env(now, quotes=None, bars=None, settle=None, cls=None):
                  _patch.object(_perf_mod, "performance", p), \
                  _patch.object(_STX.VD, "quotes", side_effect=lambda ins: qfn[0](ins)), \
                  _patch.object(_ORS_vs, "_instruments", side_effect=lambda: _vs_instruments(exp=_STX_DAY)), \
-                 _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: list(bars.get(sym, []))), \
+                 _patch.object(_STX, "leg_bars", side_effect=lambda sym, d, *_: list(bars.get(sym, []))), \
                  _patch.object(_STX, "nifty_settle_close", side_effect=lambda d: settle), \
                  _patch.object(_sebi_x, "pre_order_check", return_value=(True, "ALGO-STX-015", "ok")):
                 yield a, clk, p, qfn
@@ -5623,7 +5623,7 @@ def t_stx_live_path():
         # 10:05: the CE's 10:02 bar reached 151 -> bought back; the PE stays
         clk[0] = _vs_at(_STX_DAY, 10, 5, 15)
         a_bars = {ce: [(600, 120.0, 130.0), (602, 140.0, 151.0)], pe: [(600, 90.0, 95.0)]}
-        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: a_bars.get(sym, [])):
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d, *_: a_bars.get(sym, [])):
             hit = asyncio.run(a.check_stops())
         assert hit == [ce] and [x.symbol for x in a.positions()] == [pe], hit
         assert a.deviations.get("stop_fill_lag") == 1
@@ -5771,13 +5771,13 @@ def t_reg_straddles_live_path():
         clk[0] = _vs_at(_STX_DAY, 10, 0, 15)
         qfn[0] = _stx_quotes(legs={ce: 160.0, pe: 98.0})          # the PE trades below its entry (100) now
         b = {ce: [(600, 120.0, 151.0)], pe: [(600, 99.0, 100.5), (601, 98.0, 99.0)]}
-        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: b.get(sym, [])):
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d, *_: b.get(sym, [])):
             hit = asyncio.run(a.check_stops())
         # the PE's 10:00 bar (100.5) is the SAME bar as the CE's stop: not yet at cost; 10:01 stayed under 100
         assert hit == [ce] and legs[pe].meta["stop_px"] == 100.0 and legs[pe].meta["stop_from"] == 601, legs[pe].meta
         clk[0] = _vs_at(_STX_DAY, 10, 3, 15)
         b[pe].append((602, 99.5, 100.2))
-        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: b.get(sym, [])):
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d, *_: b.get(sym, [])):
             assert asyncio.run(a.check_stops()) == [pe] and not a.positions()
         assert a.structures[f"STC-{_STX_DAY:%Y%m%d}"]["status"] == "closed"
         rows = [t for t in p.trades if t["strategy"] == "opt_straddle_cost"]
@@ -5788,7 +5788,7 @@ def t_reg_straddles_live_path():
         assert legs[ce].meta["stop_px"] == 125.0
         clk[0] = _vs_at(_STX_DAY, 11, 0, 15)
         b = {ce: [(640, 110.0, 126.0)], pe: [(650, 110.0, 125.5)]}
-        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: b.get(sym, [])):
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d, *_: b.get(sym, [])):
             assert sorted(asyncio.run(a.check_stops())) == sorted([ce, pe])
         clk[0] = _vs_at(_STX_DAY, 12, 0)
         assert asyncio.run(a.reenter())["opened"] == [] and not a.done_today("reentry")   # before 12:30
@@ -5816,14 +5816,14 @@ def t_reg_straddles_live_path():
         clk[0] = _vs_at(_STX_DAY, 10, 5, 15)
         qfn[0] = _stx_quotes(legs={pe: 105.0})
         b = {ce: [(600, 120.0, 160.0)], pe: [(602, 104.0, 110.0)]}
-        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: b.get(sym, [])):
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d, *_: b.get(sym, [])):
             assert asyncio.run(a.check_stops()) == []
         assert len(a.positions()) == 2 and legs[pe].meta["stop_px"] == 150.0 and not legs[pe].meta.get("cost_stop")
     # only one leg stopped before 12:30: no re-entry
     with _stx_env(_vs_at(_STX_DAY, 9, 20, 2), cls=_STX.ReentryStraddleAgent) as (a, clk, p, qfn):
         asyncio.run(a.decide_and_enter())
         clk[0] = _vs_at(_STX_DAY, 11, 0, 15)
-        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d: {ce: [(640, 110.0, 126.0)]}.get(sym, [])):
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d, *_: {ce: [(640, 110.0, 126.0)]}.get(sym, [])):
             assert asyncio.run(a.check_stops()) == [ce]
         clk[0] = _vs_at(_STX_DAY, 12, 30, 20)
         assert asyncio.run(a.reenter())["opened"] == [] and a.done_today("reentry")
@@ -5837,6 +5837,102 @@ run("regular straddles (STRCOST_SL50-exp, STRRE1230-exp): live stop / cost / re-
     t_reg_straddles_equal_the_engine)
 run("regular straddles LIVE PATH: stop moves to cost after the first stop; 12:30 re-entry after both stops; 15:06 exit",
     t_reg_straddles_live_path)
+
+
+from stratlab import regular_options2 as _RO2
+
+
+def _reg2_live_comb(day, m0, m1, x):
+    """The combined-stop agent's decision checked EVERY minute on the completed closes as live -> trigger minute
+    (engine minute) or None."""
+    refs = [float(day.leg(25_000, t)["o"][m0]) for t in ("CE", "PE")]
+    allc = [[(555 + m, float(day.leg(25_000, t)["c"][m])) for m in range(_ROE.NMIN)] for t in ("CE", "PE")]
+    for now in range(555 + m0 + 1, 555 + m1 + 1):
+        m = _STX.comb_trigger([[b for b in cs if b[0] < now] for cs in allc], refs, x, 555 + m0, 555 + m1)
+        if m is not None:
+            return m - 555
+    return None
+
+
+def t_reg2_straddles_equal_the_engine():
+    """STR1430_SL40-exp and STRCOMBSL30-exp: the agents' decisions, checked minute by minute as live, give the
+    regular_opt_engine's result on 400 random sessions."""
+    import random as _rnd
+    L, C = _STX.LateStraddleAgent, _STX.CombStopStraddleAgent
+    assert (L.ENTRY_T, L.ENTRY_DEADLINE, L.STOP, L.EXIT_T, L.SL_TO_COST) == (
+        _ortime(14, 30), _ortime(14, 31), 0.40, _ortime(15, 20), False)
+    assert (C.ENTRY_T, C.STOP, C.COMB_STOP, C.EXIT_T, C.SL_TO_COST) == (_ortime(9, 20), None, 0.30, _ortime(15, 15),
+                                                                          False)
+    M = _ROE.mins
+    r = _rnd.Random(23)
+    n_late = n_comb = 0
+    for _ in range(400):
+        d = _reg_day(r)
+        eng = _RO2.s_str("14:30", 0.40, "15:20")(d)
+        st = _reg_live_stops(d, M("14:30"), M("15:20"), 0.40, False)
+        assert abs(_reg_gross(d, M("14:30"), M("15:20"), st) * eng["qty"] - eng["gross"]) < 0.05, (st, eng)
+        n_late += bool(st)
+        eng = _RO2.s_strcombsl30(d)
+        m0, m1 = M("09:20"), M("15:15")
+        m = _reg2_live_comb(d, m0, m1, 0.30)
+        assert (m is not None) == (eng["reason"] == "comb_stop"), (m, eng["reason"])
+        ex = m1 if m is None else m + 1
+        assert ex == eng["exit_m"], (m, eng["exit_m"])
+        g = 0.0
+        for typ in ("CE", "PE"):
+            a = d.leg(25_000, typ)
+            o, px = float(a["o"][m0]), float(a["o"][ex])
+            g += (o - _ROE.haircut(o)) - (px + _ROE.haircut(px))
+        assert abs(g * eng["qty"] - eng["gross"]) < 0.05, (m, eng)
+        n_comb += m is not None
+    assert n_late > 40 and n_comb > 40, (n_late, n_comb)
+
+
+def t_reg2_straddles_live_path():
+    """Late agent: nothing at 09:20, sells the ATM straddle at 14:30 (40 % stops), a stopped leg is bought back, the
+    other at 15:20. Combined agent: no leg stop; both legs bought back once the summed close >= 1.3 x the entry."""
+    ce, pe = _vs_tsym("CE", 25_000, _STX_DAY), _vs_tsym("PE", 25_000, _STX_DAY)
+    with _stx_env(_vs_at(_STX_DAY, 9, 20, 2), cls=_STX.LateStraddleAgent) as (a, clk, p, qfn):
+        assert asyncio.run(a.decide_and_enter())["opened"] == [] and not a.done_today("entry")
+        clk[0] = _vs_at(_STX_DAY, 14, 30, 0)
+        assert sorted(asyncio.run(a.decide_and_enter())["opened"]) == sorted([ce, pe])
+        assert len(_vs_orders("VAL-STL-S")) == 2
+        legs = {x.symbol: x for x in a.positions()}
+        assert legs[ce].meta["stop_px"] == 140.0 and legs[ce].meta["stop_from"] == 870
+        clk[0] = _vs_at(_STX_DAY, 14, 30, 15)
+        assert asyncio.run(a.check_stops()) == []                 # before the 14:31 deadline: no check
+        clk[0] = _vs_at(_STX_DAY, 14, 40, 15)
+        b = {ce: [(869, 100.0, 150.0), (875, 120.0, 141.0)], pe: [(875, 90.0, 101.0)]}   # 14:29 bar: before entry
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d, *_: b.get(sym, [])):
+            assert asyncio.run(a.check_stops()) == [ce]
+        clk[0] = _vs_at(_STX_DAY, 15, 15, 0)
+        assert asyncio.run(a.exit_due()) == []                    # its exit is 15:20
+        clk[0] = _vs_at(_STX_DAY, 15, 20, 0)
+        assert asyncio.run(a.exit_due()) == [pe] and not a.positions()
+        assert len([t for t in p.trades if t["strategy"] == "opt_straddle_late"]) == 2
+    with _stx_env(_vs_at(_STX_DAY, 9, 20, 2), cls=_STX.CombStopStraddleAgent) as (a, clk, p, qfn):
+        assert sorted(asyncio.run(a.decide_and_enter())["opened"]) == sorted([ce, pe])
+        assert all(x.meta["stop_px"] is None for x in a.positions())
+        c = {ce: [(600, 160.0)], pe: [(600, 99.0)]}               # 259 < 1.3 x 200
+        clk[0] = _vs_at(_STX_DAY, 10, 1, 15)
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d, *_: c.get(sym, [])):
+            assert asyncio.run(a.check_stops()) == [] and len(a.positions()) == 2
+            c[pe].append((601, 101.0))                            # 160 + 101 = 261 >= 260
+            clk[0] = _vs_at(_STX_DAY, 10, 2, 15)
+            assert sorted(asyncio.run(a.check_stops())) == sorted([ce, pe]) and not a.positions()
+        assert len([t for t in p.trades if t["strategy"] == "opt_straddle_comb"]) == 2
+    # a live LTP sum at the level triggers without a completed bar
+    with _stx_env(_vs_at(_STX_DAY, 9, 20, 2), cls=_STX.CombStopStraddleAgent) as (a, clk, p, qfn):
+        asyncio.run(a.decide_and_enter())
+        clk[0] = _vs_at(_STX_DAY, 11, 0, 15)
+        qfn[0] = _stx_quotes(legs={ce: 200.0, pe: 61.0})
+        assert sorted(asyncio.run(a.check_stops())) == sorted([ce, pe])
+
+
+run("regular straddles 2 (STR1430_SL40-exp, STRCOMBSL30-exp): live decisions == regular_opt_engine, 400 days",
+    t_reg2_straddles_equal_the_engine)
+run("regular straddles 2 LIVE PATH: 14:30 straddle with 40 % stops out 15:20; combined 30 % stop closes both legs",
+    t_reg2_straddles_live_path)
 
 
 def t_bld_one_position_per_stock():

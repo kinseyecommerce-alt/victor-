@@ -196,6 +196,8 @@ def _hard_caps(a) -> dict:
              "opt_straddle_exp": {"dd_kill": settings.validated_straddle_exp_dd_kill},
              "opt_straddle_cost": {"dd_kill": settings.validated_straddle_cost_dd_kill},
              "opt_straddle_re": {"dd_kill": settings.validated_straddle_re_dd_kill},
+             "opt_straddle_late": {"dd_kill": settings.validated_straddle_late_dd_kill},
+             "opt_straddle_comb": {"dd_kill": settings.validated_straddle_comb_dd_kill},
              "pead_h60": {"max_gross": settings.validated_pead_max_gross,
                           "max_positions": settings.validated_pead_max_positions}}.get(n, {})
     return {**st, **extra}

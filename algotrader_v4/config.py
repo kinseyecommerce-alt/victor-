@@ -128,6 +128,11 @@ class Settings(BaseSettings):
     validated_straddle_cost_dd_kill: float = 60_000.0
     validated_straddle_re_enabled: bool = False          # STRRE1230-exp (25 % leg stop, 12:30 re-entry, out 15:06)
     validated_straddle_re_dd_kill: float = 60_000.0
+    # second regular set (stratlab/regular_options2.py, REGULAR_OPTIONS.md section 4): PAPER only, off by default
+    validated_straddle_late_enabled: bool = False        # STR1430_SL40-exp (14:30 straddle, 40 % leg stop, out 15:20)
+    validated_straddle_late_dd_kill: float = 30_000.0    # ~10 x the study's worst day (-Rs 2.8 k)
+    validated_straddle_comb_enabled: bool = False        # STRCOMBSL30-exp (09:20, combined 30 % stop, out 15:15)
+    validated_straddle_comb_dd_kill: float = 60_000.0
     # the builder's promoted strategies (agents/builder_promoted.py), off by default
     validated_builder_promoted_enabled: bool = False
     validated_builder_promoted_max_gross: float = 5_000_000.0   # all promoted strategies together, open at once
