@@ -45,6 +45,8 @@ STRATEGY_LABELS = {
     "opt_straddle_exp": "NIFTY expiry-day straddle (candidate)",
     "opt_straddle_cost": "NIFTY expiry-day straddle, stop to cost (candidate)",
     "opt_straddle_re": "NIFTY expiry-day straddle, 12:30 re-entry (candidate)",
+    "opt_straddle_late": "NIFTY expiry-day 14:30 straddle (candidate)",
+    "opt_straddle_comb": "NIFTY expiry-day straddle, combined stop (candidate)",
     "pead_h60": "Post-earnings drift 60d (candidate)",
 }
 

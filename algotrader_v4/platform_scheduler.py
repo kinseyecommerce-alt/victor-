@@ -46,7 +46,10 @@ from kite_client import kite_client  # noqa: F401  (tests patch it here)
 from ist_clock import now_ist as _now_ist   # tz-aware IST: the container clock is UTC
 
 OPTION_AGENTS = ("vrp_winged", "vrp_naked", "opt_ic2510", "opt_wcfri",
-                 "opt_straddle_exp", "opt_straddle_cost", "opt_straddle_re", "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
+                 "opt_straddle_exp", "opt_straddle_cost", "opt_straddle_re", "opt_straddle_late",
+                 "opt_straddle_comb", "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
+REG_0920 = ("opt_straddle_cost", "opt_straddle_re", "opt_straddle_comb")       # 09:20 expiry-day straddle entries
+REG_STRADDLES = REG_0920 + ("opt_straddle_late",)                              # their stops + exits (and 14:30 stl's)
 VALIDATED_DOW = "mon-sun"    # validated jobs gate on is_trading_day (weekend Budget sessions included)
 
 
@@ -110,8 +113,12 @@ class PlatformScheduler:
                             day_of_week=VALIDATED_DOW, id="validated_stc_str_stops", misfire_grace_time=40)
         self._sched.add_job(self._validated_str_reentry, "cron", hour=12, minute=30, second=20,
                             day_of_week=VALIDATED_DOW, id="validated_str_reentry", misfire_grace_time=60)
-        self._sched.add_job(self._validated_reg_exit, "cron", hour=15, minute="6,8,11,15,17,20,25", second=0,
+        self._sched.add_job(self._validated_reg_exit, "cron", hour=15, minute="6,8,11,15,17,20,22,25", second=0,
                             day_of_week=VALIDATED_DOW, id="validated_stc_str_exit", misfire_grace_time=120)
+        # second regular set (REGULAR_OPTIONS.md section 4): STRCOMBSL30-exp (stm) rides the jobs above; STR1430_SL40-exp
+        # (stl) enters at 14:30 on an expiry day, its stops and 15:20 exit ride the stc/str stop and exit jobs
+        self._sched.add_job(self._validated_stl_entry, "cron", hour=14, minute=30, second=0, day_of_week=VALIDATED_DOW,
+                            id="validated_stl_entry", misfire_grace_time=50)
         # r3_options_wc_fri decides at 15:00 on the last session of the week (its own job; off unless enabled)
         self._sched.add_job(self._validated_wcfri_entry, "cron", hour=15, minute=0, second=0,
                             day_of_week=VALIDATED_DOW, id="validated_vrp_wcfri_entry", misfire_grace_time=50)
@@ -171,6 +178,14 @@ class PlatformScheduler:
             # The two starts never overlap (_builder_busy): 02:30 is skipped while the 17:30 run is still going
             self._sched.add_job(self._builder_nightly, "cron", hour=17, minute=30, id="builder_evening",
                                 misfire_grace_time=3600, max_instances=1, coalesce=True)
+            # resume after a restart (owner's request 18 Dec 2026): a deploy / restart inside the night window used to
+            # leave the builder idle until the next 17:30 / 02:30 start (17 Dec: stopped 17:41, idle until 02:30).
+            # Started inside the window (BUILDER_RESUME_ON_START, default on), a one-shot run begins 3 minutes later;
+            # nightly_job resumes the unfinished batch first; _builder_busy keeps it from overlapping a cron start
+            if self.builder_resume_due(_now_ist()):
+                self._sched.add_job(self._builder_nightly, "date", id="builder_resume",
+                                    run_date=_now_ist() + timedelta(minutes=3), misfire_grace_time=600)
+                logger.info("[builder] started inside the night window: the run resumes in 3 minutes")
             # the builder/v1 forward family on its own flag (independent of FORWARD_LAB_ENABLED): every morning at
             # 07:05 IST, after the data layer's overnight NSE (05:30) and Kite (23:45) runs, so the previous session
             # is complete in both; holds the data layer's lock; also registers promotions whose registration failed
@@ -435,23 +450,27 @@ class PlatformScheduler:
 
     async def _validated_reg_entry(self) -> None:
         if _trading_today():
-            for n in ("opt_straddle_cost", "opt_straddle_re"):
+            for n in REG_0920:
                 await self._validated_call(n, "decide_and_enter")
 
     async def _validated_reg_stops(self) -> None:
         if not _trading_today():
             return
-        for n in ("opt_straddle_cost", "opt_straddle_re"):
+        for n in REG_STRADDLES:
             a = self._validated_agents().get(n)
             if a is not None and a.positions():
                 await self._validated_call(n, "check_stops")
+
+    async def _validated_stl_entry(self) -> None:
+        if _trading_today():
+            await self._validated_call("opt_straddle_late", "decide_and_enter")
 
     async def _validated_str_reentry(self) -> None:
         if _trading_today():
             await self._validated_call("opt_straddle_re", "reenter")
 
     async def _validated_reg_exit(self) -> None:
-        for n in ("opt_straddle_cost", "opt_straddle_re"):
+        for n in REG_STRADDLES:
             a = self._validated_agents().get(n)
             if a is not None and a.positions():
                 await self._validated_call(n, "exit_due")
@@ -588,6 +607,20 @@ class PlatformScheduler:
         try:
             import builder
             return builder.enabled()
+        except Exception:
+            return False
+
+    @staticmethod
+    def builder_resume_due(now) -> bool:
+        """A start at `now` resumes the builder night: BUILDER_RESUME_ON_START on and `now` inside the night window
+        (builder.night_window_open: 17:30 .. 06:45 IST, never market hours), and not past 06:30 (no time left for a
+        batch)."""
+        if not bool(getattr(settings, "builder_resume_on_start", True)):
+            return False
+        try:
+            import builder
+            m = now.hour * 60 + now.minute
+            return bool(builder.night_window_open(now)) and not (6 * 60 + 30 <= m < 17 * 60 + 30)
         except Exception:
             return False
 
