@@ -211,7 +211,10 @@ def trade_day(day, sig, tf, mode):
         if m > ENTRY_LAST or m < flat_from:
             continue
         ex = ev[j + 1][0] if j + 1 < len(ev) else EXIT_T
-        k = E.atm(day, m)
+        try:
+            k = E.atm(day, m)                        # a missing index minute = no trade (as the other studies)
+        except (ValueError, IndexError):
+            continue
         if mode == "buy":
             s_in = E.spot_at(day, m)
             lv = (s_in - dr * at, s_in + dr * 1000 * at) if at == at and at > 0 else None
