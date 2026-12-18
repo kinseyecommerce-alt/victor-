@@ -179,7 +179,8 @@ def test_agent_enables_with_legacy_keys_load_and_survive_a_save():
         assert bot_state._agent_enabled == {"auc_fade": False, "attn_on": True, "vrp_winged": True, "pead_h60": True,
                                             "vrp_naked": True, "opt_ic2510": True, "opt_wcfri": True,
                                             "bld_promoted": True, "opt_straddle_exp": True,
-                                            "opt_straddle_cost": True, "opt_straddle_re": True}
+                                            "opt_straddle_cost": True, "opt_straddle_re": True,
+                                            "opt_straddle_late": True, "opt_straddle_comb": True}
         assert not bot_state.is_agent_enabled("auc_fade")
         bot_state.set_agent_enabled("vrp_winged", False)
         on_disk = json.loads(f.read_text())
@@ -1363,7 +1364,8 @@ def test_v2_read_endpoints_respond_and_are_json():
         cards = c.get("/api/v2/strategies").json()["strategies"]
         assert [x["name"] for x in cards] == ["auc_fade", "attn_on", "vrp_winged", "pead_h60", "vrp_naked",
                                               "opt_ic2510", "opt_wcfri", "bld_promoted", "opt_straddle_exp",
-                                              "opt_straddle_cost", "opt_straddle_re"]
+                                              "opt_straddle_cost", "opt_straddle_re", "opt_straddle_late",
+                                              "opt_straddle_comb"]
         assert {x["name"]: x["status"] for x in cards} == {n: "candidate" for n in ALL_AGENTS}, \
             "one strict definition of proven (22 Nov 2026): none of the four qualifies"
         assert all(x["why_not_proven"] for x in cards)
