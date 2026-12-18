@@ -72,3 +72,32 @@ The breakout that works on the S&P 500 ETF does not work on the Indian indices 2
 
 Conclusion (sections 2 and 3): none of the 12 adaptive mechanisms tested improves the regular option strategies
 out of sample; nothing is proven; nothing is added to the agents.
+
+## 4. Second regular set: expiry day and the session before (`stratlab/regular_options2.py`, pre-registered in afa4e9f)
+
+14 variants per index (28 trials, N = 176,028), real 1-minute option prices, same engine, fills and costs as section 1.
+Add rule (fixed before the run): screen + FINAL, and daily-net correlation < 0.70 with BOTH straddle agents already
+trading (STRCOST_SL50-exp, STRRE1230-exp). NIFTY 1,250 sessions (259 expiry days), BANKNIFTY 1,130 (61 expiry days).
+
+| NIFTY variant | trades | net | PF | disc h1 / h2 | FINAL net, PF | corr with the two agents | result |
+|---|---|---|---|---|---|---|---|
+| STR1430_SL40-exp (14:30 straddle, 40 % stops) | 259 | +Rs 55.5 k | 1.48 | +13.5 k / +15.8 k | +26.2 k, 1.95 | -0.02 / 0.02 | ADD |
+| STRCOMBSL30-exp (09:20, combined 30 % stop) | 259 | +Rs 1.06 L | 1.23 | +55.2 k / +10.5 k | +40.7 k, 1.31 | 0.31 / 0.14 | ADD |
+| STR0916_SL30-exp (09:16, 30 % stops) | 259 | +Rs 1.19 L | 1.34 | +73.7 k / +1.4 k | +43.6 k, 1.41 | 0.69 / 0.66 | ADD (borderline: h2 ~0, corr just under 0.70) |
+| STRANGLE1PCT-t1 (day before expiry, 1 % strangle) | 259 | +Rs 44.1 k | 1.56 | +31.8 k / +8.1 k | +4.2 k, 1.14 | -0.01 / -0.01 | ADD (weak FINAL) |
+| STRTGT50-exp (50 % profit target) | 259 | +Rs 1.30 L | 1.43 | +83.8 k / +6.4 k | +40.1 k, 1.44 | 0.67 / 0.89 | same bet |
+| STRPLOCK-exp (profit-lock trail) | 259 | +Rs 1.20 L | 1.40 | +70.4 k / +10.6 k | +38.5 k, 1.44 | 0.71 / 0.84 | same bet |
+| STR1330_SL30-exp | 259 | +Rs 31.6 k | 1.17 | +30.7 k / +0.1 k | +0.8 k, 1.02 | 0.06 / 0.12 | FINAL fail |
+| STRANGLE1PCT-exp | 259 | +Rs 35.1 k | 1.85 | +15.9 k / -1.8 k | - | | screen fail |
+| IC_EXP-exp (iron condor) | 258 | +Rs 1.47 L | 1.14 | +85.2 k / -80.1 k | - | | screen fail (worst day -Rs 58 k) |
+| STRSPOT06-exp | 259 | +Rs 24.7 k | 1.05 | +49.4 k / -42.9 k | - | | screen fail |
+| GAMMA_BLAST-exp (afternoon range-break buy) | 247 | -Rs 15.8 L | 0.74 | | - | | loses |
+| STR0920_SL30-t1 / STRCOST_SL50-t1 / STRTGT50-t1 | 259 | +8 k / -40 k / +9 k | ~1 | | - | | screen fail |
+
+BANKNIFTY: no variant reaches 150 trades (61 monthly expiries), so none can pass the screen. The best on its few
+days were STR0920_SL30-t1 (+Rs 63.5 k, PF 1.87, 60 trades) and STR1330_SL30-exp (+Rs 39.7 k, PF 1.77); too few
+trades to tell from luck. GAMMA_BLAST loses on both indices.
+
+DSR is ~0 for every variant at N = 176,028: nothing here is PROVEN. The four ADD variants qualify as PAPER
+candidates under the pre-registered rule only; STR1430_SL40-exp (steady both halves, best FINAL, uncorrelated) is the
+strongest, STR0916_SL30-exp is nearly the same bet as the agents already trading.
