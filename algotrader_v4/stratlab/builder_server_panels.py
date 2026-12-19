@@ -613,13 +613,20 @@ def make_synthetic_tree(root: str, start: int = 20210104, end: int = 20261109, n
             if rng.random() < 0.03:
                 fh.write(f"{_iso(d)},{stocks[int(rng.integers(0, n_stocks))]}\n")
     with gzip.open(os.path.join(root, "nse", "participant_oi.csv.gz"), "wt") as fh:
-        cols = ["fut_idx_long", "fut_idx_short", "fut_stk_long", "fut_stk_short"]
+        cols = ["fut_idx_long", "fut_idx_short", "fut_stk_long", "fut_stk_short", "opt_idx_call_long",
+                "opt_idx_put_long", "opt_idx_call_short", "opt_idx_put_short"]
         fh.write("date,client_type," + ",".join(cols) + "\n")
         L = {w: 100000.0 for w in ("Client", "FII", "DII", "Pro")}
+        # bg28: stock futures and index options from their OWN generator, so the index-futures columns (and every
+        # later draw of `rng`) are exactly the earlier synthetic data
+        rng2 = np.random.default_rng(seed + 28)
+        X = {w: [100000.0] * 6 for w in L}
         for d in days:
             for w in L:
                 L[w] *= float(np.exp(rng.normal(0, 0.04)))
-                fh.write(f"{_iso(d)},{w},{L[w]:.0f},{L[w] * float(np.exp(rng.normal(0, 0.2))):.0f},1000,1000\n")
+                X[w] = [x * float(np.exp(rng2.normal(0, 0.05))) for x in X[w]]
+                fh.write(f"{_iso(d)},{w},{L[w]:.0f},{L[w] * float(np.exp(rng.normal(0, 0.2))):.0f},"
+                         + ",".join(f"{x:.0f}" for x in X[w]) + "\n")
     os.makedirs(os.path.join(root, "flow", "deals"), exist_ok=True)
     os.makedirs(os.path.join(root, "flow", "corpactions"), exist_ok=True)
     os.makedirs(os.path.join(root, "events"), exist_ok=True)

@@ -92,11 +92,12 @@ GRAMMAR_V24 = "bg24"
 GRAMMAR_V25 = "bg25"
 GRAMMAR_V26 = "bg26"
 GRAMMAR_V27 = "bg27"
+GRAMMAR_V28 = "bg28"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
             GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14, GRAMMAR_V15,
             GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18, GRAMMAR_V19, GRAMMAR_V20, GRAMMAR_V21, GRAMMAR_V22, GRAMMAR_V23,
-            GRAMMAR_V24, GRAMMAR_V25, GRAMMAR_V26, GRAMMAR_V27)
-GRAMMAR_VERSION = GRAMMAR_V27             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V24, GRAMMAR_V25, GRAMMAR_V26, GRAMMAR_V27, GRAMMAR_V28)
+GRAMMAR_VERSION = GRAMMAR_V28             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -129,7 +130,7 @@ AGENTS_V1 = AGENTS[:5]          # the agents of bg1 .. bg26 (their grammars, fin
 
 
 def agents_of(version: str | None = None) -> tuple:
-    """The agents a grammar version has: bg1 .. bg26 the first five, bg27 on adds the BANKNIFTY agent."""
+    """The agents a grammar version has: bg1 .. bg26 the first five, bg27 on (bg28 too) adds the BANKNIFTY agent."""
     version = version or GRAMMAR_VERSION
     return AGENTS if VERSIONS.index(version) >= VERSIONS.index(GRAMMAR_V27) else AGENTS_V1
 
@@ -886,6 +887,46 @@ BLOCKS_BN_MIN = [
 BN_BLOCKS = frozenset(b.name for b in BLOCKS_BN_DAILY + BLOCKS_BN_MIN)
 BLOCK.update({b.name: b for b in BLOCKS_BN_DAILY + BLOCKS_BN_MIN})
 BLOCK.update({b.name: b for b in BLOCKS_BG23 + BLOCKS_BG23_IDX})
+
+# builder/v31 (bg28, 19 Dec 2026): PARTICIPANT positioning beyond FII / Client index futures (FII long share, FII index
+# options, FII stock futures, Pro index futures; stratlab/part_extra.py reads the same participant-wise OI files as
+# datagen_features.build_participant, which stays pinned) and two daily stock blocks on data the bundle already holds
+# (delivery % with stock-futures OI; institutional bulk / block deal streaks). Decided in the evening of t from
+# end-of-day data dated <= t, entered at the next open. Kept out of every earlier block list.
+S_PART = ("NSE's participant-wise open interest splits every derivative position by client class: FIIs are the large "
+          "informed players, proprietary desks (Pro) are fast flow, and FIIs' index-option and stock-futures books show "
+          "their hedging and risk appetite; a large daily shift or an extreme long share tells the index's next move "
+          "(or, for a crowded extreme, its reversal).")
+S_DELOI = ("A delivery-heavy move on which stock-futures open interest also jumps is new informed money on both the "
+           "cash and the derivatives side: it continues.")
+S_INST = ("Institutions buying (selling) on several of the last sessions in bulk / block deals are accumulating "
+          "(distributing) over days, not trading one block: the flow continues.")
+BLOCKS_BG28_IDX = [   # index (market-wide participant data): options, NIFTY / BANKNIFTY futures, the BANKNIFTY agent
+    _b("fii_long_share", "idx_daily", "be:r_fii_long_share", {"q": (0.1, 0.2), "mode": ("with", "against")}, "",
+       "mode", S_PART, "the FII index-futures long share L / (L + S) enters the top / bottom {q:%} of its previous 250 "
+       "sessions ({mode} the FIIs: with = long at the top, short at the bottom)"),
+    _b("fii_opt_bias", "idx_daily", "be:r_fii_opt_bias", {"z": (1.0, 1.5)}, "", "with", S_PART,
+       "the FII index-options net bullish position (call long - call short) - (put long - put short) changes by >= "
+       "{z} standard deviations of its previous 250 daily changes (with the FIIs)"),
+    _b("fii_stk_fut", "idx_daily", "be:r_fii_stk_fut", {"z": (1.0, 1.5)}, "", "with", S_PART,
+       "the FII stock-futures net position (long - short) changes by >= {z} standard deviations of its previous 250 "
+       "daily changes (risk appetite: trade the index with it)"),
+    _b("pro_flow", "idx_daily", "be:r_pro_flow", {"z": (1.0, 1.5), "mode": ("with", "against")}, "", "mode", S_PART,
+       "the Pro (proprietary) index-futures net position changes by >= {z} standard deviations of its previous 250 "
+       "daily changes ({mode} it)"),
+]
+BLOCKS_BG28 = [   # daily stock: swing, futures (both sides), intraday next morning
+    _b("deliv_oi_up", "daily", "be:r_deliv_oi", {"pp": (10.0, 15.0), "day": ("up",)}, "", "long", S_DELOI,
+       "delivery % >= its 20-day mean + {pp:g} points, stock-futures OI up >= 10 % and a >= 2 % up day"),
+    _b("deliv_oi_down", "daily", "be:r_deliv_oi", {"pp": (10.0, 15.0), "day": ("down",)}, "", "short", S_DELOI,
+       "delivery % >= its 20-day mean + {pp:g} points, stock-futures OI up >= 10 % and a >= 2 % down day"),
+    _b("inst_accum", "daily", "be:r_inst_streak", {"k": (2, 3), "mode": ("accum",)}, "", "long", S_INST,
+       "institutions net-bought in bulk / block deals on >= {k} of the last 5 sessions, 5-session net >= Rs 20 crore"),
+    _b("inst_distrib", "daily", "be:r_inst_streak", {"k": (2, 3), "mode": ("distrib",)}, "", "short", S_INST,
+       "institutions net-sold in bulk / block deals on >= {k} of the last 5 sessions, 5-session net <= -Rs 20 crore"),
+]
+BG28_BLOCKS = frozenset(b.name for b in BLOCKS_BG28 + BLOCKS_BG28_IDX)
+BLOCK.update({b.name: b for b in BLOCKS_BG28 + BLOCKS_BG28_IDX})
 # builder/v11 (bg11): the futures agent's BUY side. Until bg10 the futures agent took only the sell / against / day
 # side of the daily stock blocks; every long-only daily stock block (bg1 .. bg10; scheduled-event blocks excluded:
 # a stock future carries no dividend and the event exits are CNC-specific) is added as a stock-FUTURES long.
@@ -973,6 +1014,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.block in BG28_BLOCKS:
+            return GRAMMAR_V28                # a bg28 block exists only in bg28 (every agent): always a new candidate
         if self.agent == AGENT_BN:
             return GRAMMAR_V27                # the BANKNIFTY agent exists only from bg27: always new
         st = self.structure.split(":")[0]
@@ -1047,7 +1090,7 @@ class Candidate:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
         if self.structure.split(":")[0] in OPTION_STRUCTURES_BG24 + OPTION_STRUCTURES_BG25 or \
-                self.version in (GRAMMAR_V26, GRAMMAR_V27):
+                self.version in (GRAMMAR_V26, GRAMMAR_V27, GRAMMAR_V28):
             return None                      # bg24 OTM option buying is new: no twin in bg1 / bg2
         if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS | BG17_BLOCKS | BG18_BLOCKS | BG19_BLOCKS | BG20_BLOCKS | BG21_BLOCKS | BG22_BLOCKS | BG23_BLOCKS or (
                 self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
@@ -1187,6 +1230,8 @@ def grammar(agent: str, version: str | None = None) -> list:
     version = version or GRAMMAR_VERSION
     if agent == AGENT_BN:
         return _grammar_bn(version)
+    if version == GRAMMAR_V28:
+        return _grammar_bg28(agent)
     if version == GRAMMAR_V27:
         return grammar(agent, GRAMMAR_V26)        # bg27 adds only the BANKNIFTY agent: the five others are bg26's
     if version == GRAMMAR_V1:
@@ -1364,6 +1409,8 @@ def _grammar_bn(version: str) -> list:
                bg26's BLOCKS_BG26_IDXMIN x the scalping exits (bg26's own index-minute exits stay the futures agent's)"""
     if VERSIONS.index(version) < VERSIONS.index(GRAMMAR_V27):
         return []
+    if VERSIONS.index(version) >= VERSIONS.index(GRAMMAR_V28):
+        return _grammar_bn(GRAMMAR_V27) + _grammar_bn_bg28()
     fut, opt, mins = [], [], []
     direc = OPTION_STRUCTURES["directional"] + OPTION_STRUCTURES_BG24 + OPTION_STRUCTURES_BG25
     neutral = OPTION_STRUCTURES["neutral"] + OPTION_STRUCTURES_BG26
@@ -1388,6 +1435,71 @@ def _grammar_bn(version: str) -> list:
             for ex in scalp:
                 mins.append(("BANKNIFTY", "fut", b.name, p, b.ready, ex, "", "INDEX", SIZE_LEGACY))
     return fut + opt + mins
+
+
+BG28_DIRECTIONAL = OPTION_STRUCTURES["directional"] + OPTION_STRUCTURES_BG24 + OPTION_STRUCTURES_BG25
+
+
+def _bg28_idx_rows(agent: str, instruments: tuple) -> list:
+    """BLOCKS_BG28_IDX as index futures (every futures exit, next open) and as options (the directional structures
+    long ATM / debit spread / long OTM / credit spread / short OTM x weekly / monthly x every options exit), 7-tuples."""
+    rows = []
+    for b in BLOCKS_BG28_IDX:
+        for inst in instruments:
+            for p in b.combos():
+                if agent in ("futures", AGENT_BN):
+                    for ex in _exits("futures"):
+                        rows.append((inst, "fut", b.name, p, "next_open", ex, ""))
+                if agent in ("options", AGENT_BN):
+                    for st in BG28_DIRECTIONAL:
+                        for exp in OPTION_EXPIRY:
+                            for ex in _exits("options"):
+                                rows.append((inst, "opt", b.name, p, "close", ex, f"{st}:{exp}"))
+    return rows
+
+
+def _grammar_bn_bg28() -> list:
+    """The BANKNIFTY agent's bg28 sentences: BLOCKS_BG28_IDX (market-wide participant signals) on BANKNIFTY futures (1
+    lot) and options (c10), universe INDEX."""
+    return [row + ("INDEX", SIZE_C10 if row[1] == "opt" else SIZE_LEGACY)
+            for row in _bg28_idx_rows(AGENT_BN, ("BANKNIFTY",))]
+
+
+def _grammar_bg28(agent: str) -> list:
+    """bg27 byte for byte, then (builder/v31) participant positioning and delivery / deal-streak rules:
+      swing      BLOCKS_BG28 under bg1's daily rules (both sides, every exit)
+      futures    BLOCKS_BG28 sell side under bg1's rules + buy side as stock-futures longs, and BLOCKS_BG28_IDX as
+                 NIFTY / BANKNIFTY futures (every futures exit, 1 real lot)
+      intraday   BLOCKS_BG28 the next morning (09:15 / 09:20, every intraday exit)
+      options    BLOCKS_BG28_IDX on NIFTY / BANKNIFTY, the directional structures, weekly / monthly, every exit
+      scalping   nothing
+    (the BANKNIFTY agent: _grammar_bn_bg28)"""
+    base = grammar(agent, GRAMMAR_V27)
+    rows = []
+    if agent in ("swing", "futures"):
+        rows += _grammar_bg1(agent, BLOCKS_BG28)
+    if agent == "futures":
+        for b in BLOCKS_BG28:
+            if b.side != "long":
+                continue
+            for p in b.combos():
+                for ex in _exits(agent):
+                    rows.append(("STOCKS", "fut", b.name, p, "next_open", ex, ""))
+    if agent in ("futures", "options"):
+        rows += _bg28_idx_rows(agent, ("NIFTY", "BANKNIFTY"))
+    if agent == "intraday":
+        for b in BLOCKS_BG28:
+            for p in b.combos():
+                for en in ("o0915", "o0920"):
+                    for ex in _exits(agent):
+                        if ex[0] == "time" and ENTRY_MIN[ex[1]] <= ENTRY_MIN[en] + 30:
+                            continue
+                        rows.append(("STOCKS", "mis", b.name, p, en, ex, ""))
+    extra = []
+    for row in rows:
+        for u in universes_for(agent, row[2], row[0]):
+            extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
 
 
 def _grammar_bg26(agent: str) -> list:

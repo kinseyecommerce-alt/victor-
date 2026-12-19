@@ -94,6 +94,8 @@ def write_bundle(src, dest: str, log=None) -> dict:
         arr["f_bm_" + k] = _BE.bm_next_kind(ctx, k)
     for k, v in _BE.opt_sent(ctx).items():              # bg23: option-chain sentiment (PCR, OI walls)
         arr["f_os_" + k] = v
+    for k, v in _BE.part_extra(ctx).items():            # bg28: participant OI beyond FII / Client index futures
+        arr["f_px_" + k] = np.asarray(v, float)
     arr["f_exp"] = json.dumps(ctx.m("exp"))
     nd = src.nifty_daily()
     if nd is not None:
@@ -200,6 +202,11 @@ class BundleSource:
             if "f_os_idx_pcr" in z.files:                  # bundles frozen before bg23 have none (never needed)
                 ctx._c["d:opt_sent"] = {k: z["f_os_" + k]
                                         for k in ("idx_pcr", "idx_cw", "idx_pw", "stk_pcr", "stk_cw", "stk_pw")}
+            # bg28: participant OI extras; a bundle frozen before bg28 has none: all NaN = no signal (never a read of
+            # the live files, which would break the bundle's immutability)
+            from . import part_extra as PX
+            ctx._c["d:part_x"] = {k: (np.asarray(z["f_px_" + k], float) if "f_px_" + k in z.files
+                                      else np.full(len(P.cal), np.nan)) for k in PX.PART_X_KEYS}
             ctx._c["m:exp"] = json.loads(str(z["f_exp"]))
             self._nd = ({k: z["nd_" + k] for k in ("date", "o", "h", "l", "c")} if "nd_date" in z.files else None)
             self._ul = json.loads(str(z["universe"])) if "universe" in z.files else None
