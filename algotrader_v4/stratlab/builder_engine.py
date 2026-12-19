@@ -2302,6 +2302,122 @@ r_idx_min_rel_open = _on_index(r_rel_open)
 r_idx_min_rel_open30 = _on_index(r_rel_open30)
 
 
+
+# ── builder/v31 (bg28): participant-wise OI beyond FII / Client index futures; deliveries with OI; deal streaks ──
+def part_extra(ctx) -> dict:
+    """{key: [T]} the stratlab/part_extra.PART_X_KEYS (FII / Pro index futures, stock futures and index options long /
+    short, contracts) per session from the participant-wise OI files (datagen_features.build_participant's files and
+    eras; build_participant itself is pinned and reads only FII / Client index futures). Read once per data state
+    (cached on disk by the files' size / mtime and the calendar), frozen in the batch bundle as f_px_<key>; a missing
+    file / column = NaN = no signal; any read error -> all NaN, never a failed freeze."""
+    from . import part_extra as PX
+    key = "d:part_x"
+    if key in ctx._c:
+        return ctx._c[key]
+    P = ctx.daily
+    T = len(P.cal)
+    try:
+        import hashlib
+        import json
+        h = hashlib.sha1(json.dumps([[int(x) for x in P.cal], "px1"]).encode())
+        for path, lo, hi in PX.files():
+            st = os.stat(path) if os.path.exists(path) else None
+            h.update(f"{path}:{lo}:{hi}:{st.st_size if st else -1}:{int(st.st_mtime) if st else -1}".encode())
+        cpath = F._cache(f"part_x_{h.hexdigest()[:16]}.npz")
+        if os.path.exists(cpath):
+            z = np.load(cpath)
+            out = {k: np.asarray(z[k], float) for k in PX.PART_X_KEYS}
+        else:
+            out = PX.build_participant_extra(P)
+            try:
+                np.savez_compressed(cpath, **out)
+            except OSError:
+                pass                               # no cache: the next freeze reads the files again
+    except Exception:  # noqa: BLE001 - research input: no signal rather than a failed freeze
+        out = PX.empty(T)
+    ctx._c[key] = out
+    return out
+
+
+def _part_z(net, z: float):
+    """|1-day change of net| >= z standard deviations of the previous 250 changes (>= 200): (trigger, sign, |z|)."""
+    net = np.asarray(net, float)
+    dn = net - F.lag(net[None, :], 1)[0]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        zz = dn / F.trailing_std(dn[None, :], 250, 200)[0]
+        ok = np.isfinite(zz) & (np.abs(zz) >= z - 1e-12)
+    return ok, np.sign(np.nan_to_num(zz)), np.abs(zz)
+
+
+def r_fii_long_share(ctx, q: float, mode: str):
+    """FII index-futures long share L / (L + S) ENTERING the top / bottom q of its previous 250 sessions (>= 200):
+    with = long at the top, short at the bottom (follow the FIIs); against = the reverse. Trades the index."""
+    px = part_extra(ctx)
+    L, S = px["fii_fut_idx_long"], px["fii_fut_idx_short"]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        pct = F.trailing_rank_pct(L / (L + S), 250, 200)
+        top, bot = _fresh(pct >= 1.0 - q - 1e-12), _fresh(pct <= q + 1e-12)
+    sd = np.where(top, 1, np.where(bot, -1, 0)) * (1 if mode == "with" else -1)
+    rk = np.where(top, pct, 1.0 - pct)
+    return F._out(_row(top | bot) > 0, _row(sd).astype(np.int8), _row(_fin(rk)))
+
+
+def r_fii_opt_bias(ctx, z: float):
+    """FII index-options net bullish position (call long - call short) - (put long - put short) changes by >= z
+    standard deviations (previous 250 daily changes) in a day: trade the index with the FIIs."""
+    px = part_extra(ctx)
+    net = (px["fii_opt_idx_call_long"] - px["fii_opt_idx_call_short"]) - \
+        (px["fii_opt_idx_put_long"] - px["fii_opt_idx_put_short"])
+    ok, sg, az = _part_z(net, z)
+    return F._out(_row(ok) > 0, _row(np.where(ok, sg, 0)).astype(np.int8), _row(az))
+
+
+def r_fii_stk_fut(ctx, z: float):
+    """FII stock-futures net position (long - short) changes by >= z standard deviations in a day (market risk
+    appetite): trade the index with it."""
+    px = part_extra(ctx)
+    ok, sg, az = _part_z(px["fii_fut_stk_long"] - px["fii_fut_stk_short"], z)
+    return F._out(_row(ok) > 0, _row(np.where(ok, sg, 0)).astype(np.int8), _row(az))
+
+
+def r_pro_flow(ctx, z: float, mode: str):
+    """Pro (proprietary traders') index-futures net position changes by >= z standard deviations in a day: with = the
+    direction of the change, against = the reverse."""
+    px = part_extra(ctx)
+    ok, sg, az = _part_z(px["pro_fut_idx_long"] - px["pro_fut_idx_short"], z)
+    sd = np.where(ok, sg, 0) * (1 if mode == "with" else -1)
+    return F._out(_row(ok) > 0, _row(sd).astype(np.int8), _row(az))
+
+
+def r_deliv_oi(ctx, pp: float, day: str):
+    """Delivery % >= its 20-session mean + pp points AND stock-futures OI up >= 10 % on the day AND a >= 2 % up (long)
+    / down (short) day: informed buying / selling with new futures positions (F&O names: no OI change otherwise);
+    ca_clean over the day's return."""
+    P = ctx.daily
+    ds, doi, r1 = ctx.d("dp_shock"), ctx.d("doi"), ctx.d("ret1")
+    with np.errstate(invalid="ignore"):
+        base = ca_clean(P, 2) & (ds >= pp - 1e-12) & (doi >= 0.10 - 1e-12)
+        if day == "up":
+            return F._out(base & (r1 >= 0.02), 1, ds)
+        return F._out(base & (r1 <= -0.02), -1, ds)
+
+
+def r_inst_streak(ctx, k: int, mode: str):
+    """Institutions net-bought (accum, long) / net-sold (distrib, short) the stock in bulk / block deals on >= k of
+    the last 5 sessions (today included) with a 5-session net >= Rs 20 crore (accum) / <= -Rs 20 crore (distrib)."""
+    x = np.nan_to_num(np.asarray(ctx.d("deals")["inst"], float), nan=0.0)
+
+    def roll5(a):
+        cs = np.cumsum(a, axis=1)
+        w = cs.copy()
+        w[:, 5:] -= cs[:, :-5]
+        return w
+    net5 = roll5(x)
+    if mode == "accum":
+        return F._out((roll5((x > 0).astype(float)) >= k - 1e-9) & (net5 >= 20.0 - 1e-9), 1, np.abs(net5))
+    return F._out((roll5((x < 0).astype(float)) >= k - 1e-9) & (net5 <= -20.0 + 1e-9), -1, np.abs(net5))
+
+
 EXTRA = {**BANK_EXTRA, "r_bn_rel": r_bn_rel, "r_idx_min_rel_open": r_idx_min_rel_open,
          "r_idx_min_rel_open30": r_idx_min_rel_open30, "r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
@@ -2337,7 +2453,9 @@ EXTRA = {**BANK_EXTRA, "r_bn_rel": r_bn_rel, "r_idx_min_rel_open": r_idx_min_rel
          "r_stk_pcr": r_stk_pcr, "r_stk_oi_wall": r_stk_oi_wall,
          "r_idx_min_halfhour": r_idx_min_halfhour, "r_idx_min_orb": r_idx_min_orb,
          "r_idx_min_open15": r_idx_min_open15, "r_idx_min_ohl": r_idx_min_ohl,
-         "r_idx_min_candle2": r_idx_min_candle2, "r_idx_min_aft_trend": r_idx_min_aft_trend}
+         "r_idx_min_candle2": r_idx_min_candle2, "r_idx_min_aft_trend": r_idx_min_aft_trend,
+         "r_fii_long_share": r_fii_long_share, "r_fii_opt_bias": r_fii_opt_bias, "r_fii_stk_fut": r_fii_stk_fut,
+         "r_pro_flow": r_pro_flow, "r_deliv_oi": r_deliv_oi, "r_inst_streak": r_inst_streak}
 
 
 def block_fn(name: str):
