@@ -318,6 +318,8 @@ RULE_FILE_V28 = HERE / "builder_rule_v28.json"
 RULE_SHA256_V28 = "8d6f2b860af87442ecc04367a7b72c994515d04debd18b0e369948f78d504dc3"
 RULE_FILE_V29 = HERE / "builder_rule_v29.json"
 RULE_SHA256_V29 = "2d1b8da89df2da48d42c5be9fe18326c2f98d4828ed31f632d51cc30d03c2f8c"
+RULE_FILE_V30 = HERE / "builder_rule_v30.json"
+RULE_SHA256_V30 = "9d55f4c01101fae81a4cbfaa39daa1fe02c41c45a49ad12f37380fbe78d99c29"
 # the pinned versions in order: a registry may only move forward along this chain (record "rule_upgrade")
 RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RULE_SHA256_V2),
          ("builder/v3", RULE_FILE_V3, RULE_SHA256_V3), ("builder/v4", RULE_FILE_V4, RULE_SHA256_V4),
@@ -343,7 +345,8 @@ RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RU
          ("builder/v26", RULE_FILE_V26, RULE_SHA256_V26),
          ("builder/v27", RULE_FILE_V27, RULE_SHA256_V27),
          ("builder/v28", RULE_FILE_V28, RULE_SHA256_V28),
-         ("builder/v29", RULE_FILE_V29, RULE_SHA256_V29))
+         ("builder/v29", RULE_FILE_V29, RULE_SHA256_V29),
+         ("builder/v30", RULE_FILE_V30, RULE_SHA256_V30))
 CURRENT_RULE_FILE, CURRENT_RULE_SHA256 = RULES[-1][1], RULES[-1][2]
 DEFAULT_MAX_MB = 400.0
 MAX_ATTEMPTS = 3            # failed evaluation runs of one batch before it is recorded `failed` (bookkeeping, not a gate)
@@ -1545,18 +1548,29 @@ def nse_archive_status(now: Optional[datetime] = None, root=None) -> dict:
     return out
 
 
+def _trading_day(d) -> bool:
+    import ist_clock
+    return bool(ist_clock.is_trading_day(d))
+
+
 def night_window_open(now: datetime) -> bool:
     """May a batch START now? builder/v28: from 17:30 IST until 06:45 IST, so never inside market hours (v3-v27:
-    02:30 until 05:15)."""
+    02:30 until 05:15). builder/v30: on a day that is not a trading day (weekend, exchange holiday) at any hour."""
     m = now.hour * 60 + now.minute
-    return m >= NIGHT_START_MIN_V28 or m < NIGHT_STOP_MIN_V28
+    return m >= NIGHT_START_MIN_V28 or m < NIGHT_STOP_MIN_V28 or not _trading_day(now.date())
 
 
 def eval_end(t: datetime) -> datetime:
-    """The next 08:30 IST at or after `t`: an evaluation started at t must be over by then (the 09:00 market-hours
-    guard follows)."""
+    """The next 08:30 IST at or after `t` that falls on a trading day (builder/v30; v28-v29: the next 08:30): an
+    evaluation started at t must be over by then (the 09:00 market-hours guard follows)."""
     end = t.replace(hour=EVAL_END_MIN // 60, minute=EVAL_END_MIN % 60, second=0, microsecond=0)
-    return end if t < end else end + timedelta(days=1)
+    if t >= end:
+        end += timedelta(days=1)
+    for _ in range(14):
+        if _trading_day(end.date()):
+            break
+        end += timedelta(days=1)
+    return end
 
 
 def nightly_job(now: Optional[datetime] = None, root=None, source: str = "server", runner=None, snapshot_fn=None,
@@ -1585,8 +1599,8 @@ def nightly_job(now: Optional[datetime] = None, root=None, source: str = "server
             night["stopped"] = f"night budget ({budget} batches)"
             break
         if not night_window_open(t):
-            night["stopped"] = ("night window closed (no batch is started from 06:45 IST until 17:30 IST, never "
-                                "inside market hours)")
+            night["stopped"] = ("night window closed (no batch is started from 06:45 IST until 17:30 IST on a "
+                                "trading day, never inside market hours)")
             break
         # an evaluation must be over before the 09:00 market-hours guard: its wall-clock limit ends at the next 08:30
         limit = int((eval_end(t) - t).total_seconds())
@@ -1594,8 +1608,8 @@ def nightly_job(now: Optional[datetime] = None, root=None, source: str = "server
             time.sleep(pause_s)          # outside the lock: a waiting data-layer / forward job takes it first
             t = clock()
             if not night_window_open(t):
-                night["stopped"] = ("night window closed (no batch is started from 06:45 IST until 17:30 IST, never "
-                                    "inside market hours)")
+                night["stopped"] = ("night window closed (no batch is started from 06:45 IST until 17:30 IST on a "
+                                    "trading day, never inside market hours)")
                 break
             limit = int((eval_end(t) - t).total_seconds())
         kw = dict(now=t, root=root, source=source, runner=runner, snapshot_fn=snapshot_fn,

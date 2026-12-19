@@ -189,6 +189,11 @@ class PlatformScheduler:
             # The two starts never overlap (_builder_busy): 02:30 is skipped while the 17:30 run is still going
             self._sched.add_job(self._builder_nightly, "cron", hour=17, minute=30, id="builder_evening",
                                 misfire_grace_time=3600, max_instances=1, coalesce=True)
+            # builder/v30 (owner's request 19 Dec 2026: the market is closed for two days, use them for testing): on
+            # a day that is not a trading day the window is open all day; a start every hour at :10 keeps the run
+            # going (a run that stopped at its BUILDER_NIGHT_BATCHES budget continues; a running one is left alone)
+            self._sched.add_job(self._builder_holiday, "cron", minute=10, id="builder_holiday",
+                                misfire_grace_time=1800, max_instances=1, coalesce=True)
             # resume after a restart (owner's request 18 Dec 2026): a deploy / restart inside the night window used to
             # leave the builder idle until the next 17:30 / 02:30 start (17 Dec: stopped 17:41, idle until 02:30).
             # Started inside the window (BUILDER_RESUME_ON_START, default on), a one-shot run begins 3 minutes later;
@@ -649,9 +654,22 @@ class PlatformScheduler:
         try:
             import builder
             m = now.hour * 60 + now.minute
+            if not builder._trading_day(now.date()):          # builder/v30: a non-trading day has no window
+                return bool(builder.night_window_open(now))
             return bool(builder.night_window_open(now)) and not (6 * 60 + 30 <= m < 17 * 60 + 30)
         except Exception:
             return False
+
+    async def _builder_holiday(self) -> None:
+        """builder/v30: the hourly start on a non-trading day (weekend, exchange holiday). Nothing on a trading day
+        (its 17:30 / 02:30 starts cover the night) or while a run is going (quietly: no log line every hour)."""
+        try:
+            import builder
+            if builder._trading_day(_now_ist().date()) or getattr(self, "_builder_busy", False):
+                return
+        except Exception:
+            return
+        await self._builder_nightly()
 
     async def _builder_nightly(self) -> None:
         """Strategy builder nightly batches (builder.nightly_job; every batch = builder.weekly_job, which re-checks
