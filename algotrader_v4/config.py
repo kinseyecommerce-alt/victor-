@@ -189,6 +189,8 @@ class Settings(BaseSettings):
     builder_time_limit_s: int = 7200           # wall-clock limit of one batch evaluation (resumable)
     builder_mem_mb: int = 4096                 # address-space limit per evaluation process
     builder_snapshot_mem_mb: int = 6144        # address-space limit of the snapshot process (full daily panel)
+    builder_forward_mem_mb: int = 6144         # address-space limit of each 07:05 forward-run process (one per family;
+    #                                            the bench family's ATR over all its universes outgrew 3,584 MB on 19 Dec)
     builder_night_batches: int = 12            # batches ONE run (17:30 or 02:30 IST, builder/v28) may run (one after
     #                                            the other; none is started from 06:45 to 17:30 IST: never in market hours)
     builder_resume_on_start: bool = True        # a start inside the 17:30-06:45 night window resumes the builder

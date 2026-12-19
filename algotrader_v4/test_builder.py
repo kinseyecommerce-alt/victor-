@@ -1103,6 +1103,46 @@ def test_forward_plan_missing_is_logged_and_retried():
         assert rp.called, "a missing plan: the forward job runs again"
 
 
+def test_forward_run_process_gets_its_own_memory_limit():
+    """19 Dec 2026: the bench family's forward run died with MemoryError in the ATR under builder_run's default
+    3,584 MB; the forward process now takes BUILDER_FORWARD_MEM_MB (6,144) and the single-threaded PROCESS_ENV."""
+    import subprocess
+    assert settings.builder_forward_mem_mb == 6144 and BF.forward_mem_mb() == 6144
+    seen = {}
+
+    class P:
+        returncode, stderr = 1, "MemoryError: Unable to allocate"
+
+    class FakeReg:
+        def verify(self):
+            return {"ok": True}
+
+    class FakeBF:
+        def __init__(self, root):
+            self.registry = FakeReg()
+
+        def state(self):
+            return {"strategies": {"x": {"registered_on": 20261201}}, "runs": []}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"], seen["env"] = cmd, kw["env"]
+        return P()
+    real, old = subprocess.run, settings.builder_forward_mem_mb
+    with tempfile.TemporaryDirectory() as td, patch.object(BF, "BuilderForward", FakeBF):
+        fam = Path(td) / B.BENCH_DIR
+        fam.mkdir()
+        (fam / "registry.jsonl").write_text("")
+        subprocess.run = fake_run
+        try:
+            settings.builder_forward_mem_mb = 5000
+            out = BF._run_pending(fam, None, None, 20261219, bench=True)
+        finally:
+            subprocess.run, settings.builder_forward_mem_mb = real, old
+    assert out["status"] == "error" and "MemoryError" in out["error"]
+    assert seen["cmd"][seen["cmd"].index("--mem-mb") + 1] == "5000"
+    assert all(seen["env"][k] == v for k, v in B.PROCESS_ENV.items())
+
+
 def test_regression_forward_registration_retried():
     """P2: a promotion whose forward registration failed is persisted as unregistered and registered on the next run
     (weekly or the daily forward step); idempotent."""
