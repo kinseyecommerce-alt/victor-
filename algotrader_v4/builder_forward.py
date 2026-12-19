@@ -305,6 +305,13 @@ def forward_trades(root: str, data_root: Optional[str], day: int, source: str = 
             "trades": {k: [list(t) for t in v["trades"]] for k, v in res.items()}}
 
 
+def forward_mem_mb() -> int:
+    """Address-space limit (MB) of one forward-run process: BUILDER_FORWARD_MEM_MB (6,144). Until 19 Dec 2026 the
+    process ran under builder_run's default 3,584 MB, which the bench family outgrew (MemoryError in the ATR)."""
+    import builder
+    return int(getattr(builder._settings(), "builder_forward_mem_mb", 6144))
+
+
 def run_pending(root=None, data_root: Optional[str] = None, runner=None, today: Optional[int] = None) -> dict:
     """Process the pending complete sessions of the builder/v1 family. No-op without a registered strategy or with
     BUILDER_ENABLED off."""
@@ -355,11 +362,12 @@ def _run_pending(root: Path, data_root, runner, today, watch: bool = False, benc
         work = root / "work"
         work.mkdir(parents=True, exist_ok=True)
         cmd = [sys.executable, "-m", "builder_run", "--forward", "--root", str(root), "--day", str(day),
-               "--source", "server"] + (["--data-root", str(data_root)] if data_root else [])
+               "--source", "server", "--mem-mb", str(forward_mem_mb())] + \
+              (["--data-root", str(data_root)] if data_root else [])
         s = builder._settings()
         p = subprocess.run(cmd, cwd=str(HERE), timeout=int(getattr(s, "builder_time_limit_s", 14400)),
-                           env=dict(os.environ, BUILDER_CACHE_DIR=str(builder.cache_dir())), capture_output=True,
-                           text=True, start_new_session=True)
+                           env=dict(os.environ, BUILDER_CACHE_DIR=str(builder.cache_dir()), **builder.PROCESS_ENV),
+                           capture_output=True, text=True, start_new_session=True)
         if p.returncode != 0:
             return {"status": "error", "error": (p.stderr or "")[-400:]}
         with gzip.open(work / f"forward_{day}.json.gz", "rt") as fh:

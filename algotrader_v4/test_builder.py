@@ -1103,6 +1103,46 @@ def test_forward_plan_missing_is_logged_and_retried():
         assert rp.called, "a missing plan: the forward job runs again"
 
 
+def test_forward_run_process_gets_its_own_memory_limit():
+    """19 Dec 2026: the bench family's forward run died with MemoryError in the ATR under builder_run's default
+    3,584 MB; the forward process now takes BUILDER_FORWARD_MEM_MB (6,144) and the single-threaded PROCESS_ENV."""
+    import subprocess
+    assert settings.builder_forward_mem_mb == 6144 and BF.forward_mem_mb() == 6144
+    seen = {}
+
+    class P:
+        returncode, stderr = 1, "MemoryError: Unable to allocate"
+
+    class FakeReg:
+        def verify(self):
+            return {"ok": True}
+
+    class FakeBF:
+        def __init__(self, root):
+            self.registry = FakeReg()
+
+        def state(self):
+            return {"strategies": {"x": {"registered_on": 20261201}}, "runs": []}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"], seen["env"] = cmd, kw["env"]
+        return P()
+    real, old = subprocess.run, settings.builder_forward_mem_mb
+    with tempfile.TemporaryDirectory() as td, patch.object(BF, "BuilderForward", FakeBF):
+        fam = Path(td) / B.BENCH_DIR
+        fam.mkdir()
+        (fam / "registry.jsonl").write_text("")
+        subprocess.run = fake_run
+        try:
+            settings.builder_forward_mem_mb = 5000
+            out = BF._run_pending(fam, None, None, 20261219, bench=True)
+        finally:
+            subprocess.run, settings.builder_forward_mem_mb = real, old
+    assert out["status"] == "error" and "MemoryError" in out["error"]
+    assert seen["cmd"][seen["cmd"].index("--mem-mb") + 1] == "5000"
+    assert all(seen["env"][k] == v for k, v in B.PROCESS_ENV.items())
+
+
 def test_regression_forward_registration_retried():
     """P2: a promotion whose forward registration failed is persisted as unregistered and registered on the next run
     (weekly or the daily forward step); idempotent."""
@@ -4919,13 +4959,73 @@ def test_rule_v27_pinned_and_v26_unchanged():
             assert r.get(k) == r26[k], k
 
 
+def test_rule_v30_pinned_non_trading_days_test_all_day():
+    """builder/v30 (owner's request 19 Dec 2026: two days without a market, use them for testing) changes ONLY the
+    schedule's window: a non-trading day has no window (hourly start at :10), trading days keep 17:30 - 06:45 and the
+    market-hours guard, evaluations end by the next TRADING day's 08:30; everything else is builder/v29's."""
+    from datetime import datetime
+    import asyncio
+    import platform_scheduler as PS
+    r = B.load_rule(B.RULE_FILE_V30)
+    assert r["_sha256"] == B.RULE_SHA256_V30 == hashlib.sha256((HERE / "builder_rule_v30.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v30" and r["supersedes"]["sha256"] == B.RULE_SHA256_V29
+    assert B.RULES[-1][0] == "builder/v30" and B.CURRENT_RULE_SHA256 == B.RULE_SHA256_V30
+    r29 = B.load_rule(B.RULE_FILE_V29)
+    assert r["grammar"] == r29["grammar"] and r["grammar"]["version"] == "bg27" == G.GRAMMAR_VERSION
+    for k in set(r) | set(r29):
+        if k not in ("version", "written", "supersedes", "schedule", "schedule_note_v30", "_sha256"):
+            assert r.get(k) == r29.get(k), k
+    for k in set(r["schedule"]) | set(r29["schedule"]):
+        if k not in ("when", "night"):
+            assert r["schedule"].get(k) == r29["schedule"].get(k), k
+    night = r["schedule"]["night"]
+    assert {k: v for k, v in night.items() if k not in ("non_trading_day", "eval_end")} == r29["schedule"]["night"]
+    assert "not a trading day" in r["schedule"]["when"] and "every hour at :10" in r["schedule"]["when"]
+    sat, sun, mon, fri = (datetime(2026, 12, 19, 10, 0), datetime(2026, 12, 20, 16, 0), datetime(2026, 12, 21, 10, 0),
+                          datetime(2026, 12, 18, 10, 0))
+    assert B.night_window_open(sat) and B.night_window_open(sun) and B.night_window_open(datetime(2026, 12, 20, 23, 0))
+    assert not B.night_window_open(mon) and not B.night_window_open(fri)          # trading days keep their window
+    assert not B.night_window_open(datetime(2026, 12, 21, 6, 45)) and B.night_window_open(datetime(2026, 12, 21, 6, 44))
+    assert B.eval_end(sat) == datetime(2026, 12, 21, 8, 30) == B.eval_end(datetime(2026, 12, 19, 8, 0))
+    assert B.eval_end(datetime(2026, 12, 18, 20, 0)) == datetime(2026, 12, 21, 8, 30)    # Fri night -> Monday 08:30
+    assert B.eval_end(datetime(2026, 12, 17, 20, 0)) == datetime(2026, 12, 18, 8, 30)    # a weekday night: unchanged
+    # the night loop runs on through a Saturday afternoon (v29 stopped: "night window closed")
+    seen = []
+
+    def one(**kw):
+        seen.append(kw)
+        return {"status": "complete", "batch": f"b{len(seen)}"}
+    with patch.object(settings, "builder_enabled", True), patch.object(B, "weekly_job", one):
+        n = B.nightly_job(now=datetime(2026, 12, 19, 14, 0), root=os.path.join(_TMP, "night_v30"), max_batches=3)["night"]
+        assert n["batches"] == ["b1", "b2", "b3"] and "budget" in n["stopped"], n
+        assert seen[0]["time_limit_s"] == int((datetime(2026, 12, 21, 8, 30) - datetime(2026, 12, 19, 14, 0)).total_seconds())
+        n = B.nightly_job(now=mon, root=os.path.join(_TMP, "night_v30b"), max_batches=3)["night"]
+        assert n["batches"] == [] and "night window closed" in n["stopped"]
+    # scheduler: resume on a restart during a weekend day; hourly :10 start only on a non-trading day, never while busy
+    assert PS.PlatformScheduler.builder_resume_due(sat) and not PS.PlatformScheduler.builder_resume_due(fri)
+    ps = PS.PlatformScheduler()
+    with patch.object(B, "nightly_job_locked", return_value={"night": {}}) as m:
+        with patch.object(PS, "_now_ist", return_value=fri):
+            asyncio.run(ps._builder_holiday())
+        assert m.call_count == 0
+        with patch.object(PS, "_now_ist", return_value=sat):
+            ps._builder_busy = True
+            asyncio.run(ps._builder_holiday())
+            assert m.call_count == 0
+            ps._builder_busy = False
+            asyncio.run(ps._builder_holiday())
+        assert m.call_count == 1
+    src = (HERE / "platform_scheduler.py").read_text()
+    assert 'self._builder_holiday, "cron", minute=10, id="builder_holiday"' in src
+
+
 def test_rule_v29_pinned_schedule_only_failed_batch_is_skipped():
     """builder/v29 (owner's request 16 Dec 2026: skip a failed batch and continue testing) changes ONLY the schedule's
     stop condition; grammar bg27, gates, costs, DSR, night window ... are builder/v28's word for word."""
     r = B.load_rule(B.RULE_FILE_V29)
     assert r["_sha256"] == B.RULE_SHA256_V29 == hashlib.sha256((HERE / "builder_rule_v29.json").read_bytes()).hexdigest()
     assert r["version"] == "builder/v29" and r["supersedes"]["sha256"] == B.RULE_SHA256_V28
-    assert B.RULES[-1][0] == "builder/v29" and B.CURRENT_RULE_SHA256 == B.RULE_SHA256_V29
+    assert ("builder/v29", B.RULE_FILE_V29, B.RULE_SHA256_V29) in B.RULES     # pinned and valid (v30 is current)
     r28 = B.load_rule(B.RULE_FILE_V28)
     assert r["grammar"] == r28["grammar"] and r["grammar"]["version"] == "bg27" == G.GRAMMAR_VERSION
     for k in set(r) | set(r28):
