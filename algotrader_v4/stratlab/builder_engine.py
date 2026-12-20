@@ -2418,6 +2418,341 @@ def r_inst_streak(ctx, k: int, mode: str):
     return F._out((roll5((x < 0).astype(float)) >= k - 1e-9) & (net5 <= -20.0 + 1e-9), -1, np.abs(net5))
 
 
+# ── builder/v32 (bg29): multi-day price patterns, volatility-regime and relative-strength filters, the monthly expiry,
+# and intraday variations around the opening (gap with the trend, relative strength vs NIFTY 50, a narrow opening range).
+# Daily blocks use closes / highs / lows / volumes / India VIX dated <= t (decided in the evening of t); minute blocks
+# read only the minute fields of EARLIER sessions and fields of today known before their entry minute, so the live
+# panel (builder_live.minute_signal: the last HIST sessions + today's column cut at the entry minute) decides the same.
+TREND_MAX = 0.5          # |a 5 / 10-session move| above 50 % on the minute grid = a corporate action / bad link: no signal
+
+
+def r_pullback3(ctx, x: float, mode: str):
+    """Three-session pullback inside an established trend: close > SMA(50) > SMA(200) and the 3-session return <= -x
+    (up: long, buy the dip) / close < SMA(50) < SMA(200) and the 3-session return >= x (down: short, sell the rally)."""
+    P = ctx.daily
+    c = np.asarray(P.c, float)
+    s50, s200 = _roll(c, 50, "mean", 45), _roll(c, 200, "mean", 180)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r3 = c / F.lag(c, 3) - 1.0
+        ok = ca_clean(P, 201) & np.isfinite(r3) & np.isfinite(s50) & np.isfinite(s200)
+        if mode == "up":
+            return F._out(ok & (c > s50) & (s50 > s200) & (r3 <= -x + 1e-12), 1, _fin(-r3))
+        return F._out(ok & (c < s50) & (s50 < s200) & (r3 >= x - 1e-12), -1, _fin(r3))
+
+
+def r_nr_break(ctx, n: int, mode: str):
+    """Narrow-range breakout (Crabel): yesterday's high - low range was the narrowest of the last n sessions (NR4 /
+    NR7) and today closes above yesterday's high (up: long) / below yesterday's low (down: short)."""
+    P = ctx.daily
+    n = int(n)
+    rng = np.asarray(P.h - P.l, float)
+    mn = _roll(rng, n, "min", n)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        nr = ((rng <= mn + 1e-12) & (rng > 0)).astype(float)
+        nr1 = F.lag(nr, 1) > 0
+        h1, l1, c = F.lag(P.h, 1), F.lag(P.l, 1), np.asarray(P.c, float)
+        ok = ca_clean(P, n + 2) & nr1 & np.isfinite(h1) & np.isfinite(l1) & np.isfinite(c)
+        if mode == "up":
+            return F._out(ok & (c > h1), 1, _fin(c / h1 - 1.0))
+        return F._out(ok & (c < l1), -1, _fin(1.0 - c / l1))
+
+
+def r_gap_unfilled(ctx, g: float, mode: str):
+    """Breakaway gap: yesterday opened >= g above (up) / below (down) the close before it, neither yesterday's nor
+    today's low (high) reached that close (the gap is still open after two sessions) and today closes at / beyond
+    yesterday's close: with the gap (up: long, down: short)."""
+    P = ctx.daily
+    c, h, l = (np.asarray(a, float) for a in (P.c, P.h, P.l))
+    c2, o1, h1, l1, c1 = F.lag(c, 2), F.lag(P.o, 1), F.lag(h, 1), F.lag(l, 1), F.lag(c, 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        gap = o1 / c2 - 1.0
+        ok = ca_clean(P, 3) & np.isfinite(gap) & np.isfinite(c) & (np.abs(gap) <= 0.20)
+        if mode == "up":
+            return F._out(ok & (gap >= g - 1e-12) & (l1 > c2) & (l > c2) & (c >= c1), 1, _fin(gap))
+        return F._out(ok & (gap <= -g + 1e-12) & (h1 < c2) & (h < c2) & (c <= c1), -1, _fin(-gap))
+
+
+XS_MIN = 20             # a cross-sectional rank needs >= 20 ranked names that session
+
+
+def _xs_pct(x, ok) -> np.ndarray:
+    """Cross-sectional percentile (0..1) of each cell among the ok cells of its session (ok cells strictly below it /
+    (ok cells - 1): the lowest 0, the highest 1); NaN outside ok or on a session with < XS_MIN ok cells."""
+    x = np.asarray(x, float)
+    out = np.full(x.shape, np.nan)
+    for t in range(x.shape[1]):
+        k = ok[:, t] & np.isfinite(x[:, t])
+        m = int(k.sum())
+        if m < XS_MIN:
+            continue
+        v = x[k, t]
+        out[k, t] = np.searchsorted(np.sort(v), v, side="left") / float(m - 1)
+    return out
+
+
+def r_rs_rank(ctx, n: int, q: float, mode: str):
+    """Cross-sectional relative strength: the stock's n-session return minus NIFTY 50's ENTERS the top q of all
+    point-in-time members today (up: long, while its own n-session return is > 0) / the bottom q (down: short, own
+    return < 0). Fresh entries only (not in that tail yesterday)."""
+    P = ctx.daily
+    n = int(n)
+    c = np.asarray(P.c, float)
+    _o, nc = _nifty(ctx)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        own = c / F.lag(c, n) - 1.0
+        rel = own - (nc / F.lag(nc[None, :], n)[0] - 1.0)[None, :]
+    ok = ca_clean(P, n + 1) & np.asarray(P.member, bool) & np.isfinite(rel)
+    pct = _xs_pct(rel, ok)
+    with np.errstate(invalid="ignore"):
+        if mode == "up":
+            tail = np.isfinite(pct) & (pct >= 1.0 - q - 1e-12)
+            return F._out(_fresh(tail) & (own > 0), 1, _fin(pct))
+        tail = np.isfinite(pct) & (pct <= q + 1e-12)
+        return F._out(_fresh(tail) & (own < 0), -1, _fin(1.0 - pct))
+
+
+def _vix_calm_fall(ctx):
+    """(calm & falling, fearful & rising) per session: India VIX at / below (at / above) the median of its previous
+    252 sessions and below (above) its close 5 sessions earlier."""
+    P = ctx.daily
+    vp = np.asarray(ctx.d("vix_pct"), float)
+    vc = np.asarray(P.vix["c"], float)
+    v5 = F.lag(vc[None, :], 5)[0]
+    with np.errstate(invalid="ignore"):
+        calm = np.isfinite(vp) & np.isfinite(v5) & (vp <= 0.5 + 1e-12) & (vc < v5)
+        fear = np.isfinite(vp) & np.isfinite(v5) & (vp >= 0.5 - 1e-12) & (vc > v5)
+    return calm, fear
+
+
+def r_brk_vix(ctx, n: int, mode: str):
+    """A breakout in the volatility regime that favours it: the close above the highest close of the previous n
+    sessions while India VIX is calm and falling (up: long) / below the lowest close of the previous n while VIX is
+    elevated and rising (down: short)."""
+    P = ctx.daily
+    n = int(n)
+    c = np.asarray(P.c, float)
+    calm, fear = _vix_calm_fall(ctx)
+    ok = ca_clean(P, n + 1) & np.isfinite(c)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "up":
+            hi = _roll(c, n, "max", int(0.9 * n), include_current=False)
+            return F._out(ok & (c > hi) & calm[None, :], 1, _fin(c / hi - 1.0))
+        lo = _roll(c, n, "min", int(0.9 * n), include_current=False)
+        return F._out(ok & (c < lo) & fear[None, :], -1, _fin(1.0 - c / lo))
+
+
+def r_idx_pullback3(ctx, x: float, mode: str):
+    """r_pullback3 on the index close (NIFTY 50; BANK NIFTY through _on_bank): up = close > SMA(50) > SMA(200) and a
+    3-session fall >= x (long); down = close < SMA(50) < SMA(200) and a 3-session rise >= x (short)."""
+    _o, c = _nifty(ctx)
+    c2 = c[None, :]
+    s50, s200 = _roll(c2, 50, "mean", 45)[0], _roll(c2, 200, "mean", 180)[0]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r3 = c / F.lag(c2, 3)[0] - 1.0
+        ok = np.isfinite(r3) & np.isfinite(s50) & np.isfinite(s200)
+        if mode == "up":
+            return F._out(_row(ok & (c > s50) & (s50 > s200) & (r3 <= -x + 1e-12)) > 0, 1, _row(_fin(-r3)))
+        return F._out(_row(ok & (c < s50) & (s50 < s200) & (r3 >= x - 1e-12)) > 0, -1, _row(_fin(r3)))
+
+
+def r_idx_brk_vix(ctx, n: int, mode: str):
+    """r_brk_vix on the index close: above the highest close of the previous n with VIX calm and falling (up: long) /
+    below the lowest close with VIX elevated and rising (down: short)."""
+    _o, c = _nifty(ctx)
+    c2 = c[None, :]
+    n = int(n)
+    calm, fear = _vix_calm_fall(ctx)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "up":
+            hi = _roll(c2, n, "max", int(0.9 * n), include_current=False)[0]
+            return F._out(_row(np.isfinite(c) & (c > hi) & calm) > 0, 1, _row(_fin(c / hi - 1.0)))
+        lo = _roll(c2, n, "min", int(0.9 * n), include_current=False)[0]
+        return F._out(_row(np.isfinite(c) & (c < lo) & fear) > 0, -1, _row(_fin(1.0 - c / lo)))
+
+
+def r_idx_post_expiry(ctx, x: float, mode: str):
+    """Monthly expiry settlement: today IS the nominal monthly expiry (monthly_expiry: last Thursday, last Tuesday from
+    Sep 2025; a month whose expiry was moved for a holiday has no signal, so nothing reads the calendar ahead) and the
+    index moved >= x over its last 5 sessions (the expiry week): with that move (cont: hedges released, the roll carries
+    it on) / against it (fade: the pinning / unwinding pressure is gone) from the next open."""
+    cal = np.asarray(ctx.daily.cal, np.int64)
+    _o, c = _nifty(ctx)
+    is_exp = np.array([monthly_expiry(int(d) // 100) == int(d) for d in cal], bool)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r5 = c / F.lag(c[None, :], 5)[0] - 1.0
+        ok = is_exp & np.isfinite(r5) & (np.abs(r5) >= x - 1e-12)
+    sd = np.sign(np.nan_to_num(r5)) * (1 if mode == "cont" else -1)
+    return F._out(_row(ok) > 0, _row(np.where(ok, sd, 0)).astype(np.int8), _row(np.abs(r5)))
+
+
+def r_vix_peak(ctx, q: float, x: float):
+    """Fear peaking: India VIX was in the top q of its previous 252 sessions yesterday and falls >= x today: long the
+    index from the next open (the de-risking is over; the fear premium is paid back)."""
+    vp = np.asarray(ctx.d("vix_pct"), float)
+    vc = np.asarray(ctx.d("vix_chg"), float)
+    vp1 = np.r_[np.nan, vp[:-1]]
+    with np.errstate(invalid="ignore"):
+        ok = np.isfinite(vp1) & np.isfinite(vc) & (vp1 >= 1.0 - q - 1e-12) & (vc <= -x + 1e-12)
+    return F._out(_row(ok) > 0, 1, _row(np.abs(vc)))
+
+
+r_bn_idx_pullback3 = _on_bank(r_idx_pullback3)
+r_bn_idx_brk_vix = _on_bank(r_idx_brk_vix)
+r_bn_idx_post_expiry = _on_bank(r_idx_post_expiry)
+
+
+def _no_signal(M):
+    z = np.zeros(M.shape, bool)
+    return F._out(z, 0, np.zeros(M.shape))
+
+
+def r_gap_trend(ctx, g: float, n: int, mode: str):
+    """Gap and the multi-day trend: the previous close is >= 2g away from the close n sessions before it (the trend)
+    and today's opening gap is >= g in size, WITH the trend (mode with) or AGAINST it (mode against), and the first
+    five minutes (09:15 open -> 09:19 close) move in the trend's direction: trade with the trend from 09:20 (a gap
+    with the trend that holds is information; a gap against it that is already being reclaimed is noise)."""
+    M = ctx.minute
+    pc, o, c5 = _mfield(M, "pc"), _mfield(M, "o0915"), _mfield(M, "c0919")
+    n = int(n)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        gap = o / pc - 1.0
+        tr = pc / F.lag(pc, n) - 1.0
+        r5 = c5 / o - 1.0
+        ok = (np.isfinite(gap) & np.isfinite(tr) & np.isfinite(r5) & (np.abs(gap) >= g - 1e-12)
+              & (np.abs(gap) <= F.MAX_GAP) & (np.abs(tr) >= 2.0 * g - 1e-12) & (np.abs(tr) <= TREND_MAX)
+              & ctx.m("prev_ok"))
+    st = F._sgn(tr)
+    if mode == "with":
+        ok = ok & (F._sgn(gap) == st) & (F._sgn(r5) == st)
+    else:
+        ok = ok & (F._sgn(gap) == -st) & (F._sgn(r5) == st)
+    return F._out(F._stock_rows(M, ok), st, np.abs(tr))
+
+
+def r_orb_rs(ctx, x: float, mode: str):
+    """Opening-range breakout confirmed by relative strength: the 09:44 close is above the 09:15-09:29 high and the
+    stock's 09:15 -> 09:44 return beats NIFTY 50's by >= x (up) / below the low and lags by >= x (down): with the break
+    (cont) / against it (fade) from 09:45."""
+    M = ctx.minute
+    o, hi, lo, c3, pc = (_mfield(M, k) for k in ("o0915", "h0929", "l0929", "c0944", "pc"))
+    if hi is None or lo is None or c3 is None:
+        return _no_signal(M)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = c3 / o - 1.0
+        rel = r - r[M.six["_NIFTY50_min"]][None, :]
+        mv = np.abs(c3 / pc - 1.0)
+        ok = np.isfinite(rel) & np.isfinite(hi) & np.isfinite(lo) & (mv <= F.MAX_GAP) & ctx.m("prev_ok")
+        up = ok & (c3 > hi) & (rel >= x - 1e-12)
+        dn = ok & (c3 < lo) & (rel <= -x + 1e-12)
+    dirn = np.where(up, 1, np.where(dn, -1, 0))
+    return F._out(F._stock_rows(M, up | dn), dirn if mode == "cont" else -dirn, np.abs(rel))
+
+
+def r_open_idx(ctx, x: float, idx: str, mode: str):
+    """The opening drive and the market: the stock's 09:15 -> 09:44 move is >= x in size while NIFTY 50's own move
+    over the same minutes is >= 0.2 % in the SAME direction (idx aligned: the market carries it) or the OPPOSITE one
+    (idx divergent: the stock moves against the market, stock-specific flow): with the stock's move (cont) / against it
+    (fade) from 09:45."""
+    M = ctx.minute
+    o, c3 = _mfield(M, "o0915"), _mfield(M, "c0944")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = c3 / o - 1.0
+        nr = r[M.six["_NIFTY50_min"]][None, :]
+        ok = (np.isfinite(r) & np.isfinite(nr) & (np.abs(r) >= x - 1e-12) & (np.abs(r) <= F.MAX_GAP)
+              & (np.abs(nr) >= 0.002 - 1e-12) & ctx.m("prev_ok"))
+    s, sn = F._sgn(r), F._sgn(nr)
+    ok = ok & ((s == sn) if idx == "aligned" else (s == -sn))
+    return F._out(F._stock_rows(M, ok), s if mode == "cont" else -s, np.abs(r))
+
+
+def r_orb_narrow(ctx, k: float, mode: str):
+    """Narrow opening range breakout: today's 09:15-09:44 range (high - low) / open is <= k x its mean over the previous
+    20 sessions (>= 15; a coiled open) and the 10:59 close is beyond that range: with the break (cont) / against it
+    (fade) from 11:00."""
+    M = ctx.minute
+    hi, lo, o, c, pc = (_mfield(M, f) for f in ("h0944", "l0944", "o0915", "c1059", "pc"))
+    if hi is None or lo is None or c is None:
+        return _no_signal(M)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rng = (hi - lo) / o
+        avg = F.trailing_mean(rng, 20, 15)
+        mv = np.abs(c / pc - 1.0)
+        ok = (np.isfinite(rng) & np.isfinite(avg) & (rng > 0) & (rng <= k * avg + 1e-12) & np.isfinite(c)
+              & (mv <= F.MAX_GAP) & ctx.m("prev_ok"))
+        up = ok & (c > hi)
+        dn = ok & (c < lo)
+        dist = np.where(up, c / hi - 1.0, np.where(dn, 1.0 - c / lo, np.nan))
+    dirn = np.where(up, 1, np.where(dn, -1, 0))
+    return F._out(F._stock_rows(M, up | dn), dirn if mode == "cont" else -dirn, dist)
+
+
+def r_rs_open_lead(ctx, x: float, mode: str):
+    """Leaders keep leading: the stock's last-5-session return (previous closes) beats NIFTY 50's by >= x and its
+    09:15 -> 09:29 return beats NIFTY 50's as well (long) / lags by >= x and lags again this morning (short): with it
+    (cont) / against it (fade) from 09:30."""
+    M = ctx.minute
+    pc, o, c2 = _mfield(M, "pc"), _mfield(M, "o0915"), _mfield(M, "c0929")
+    ni = M.six["_NIFTY50_min"]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        own5 = pc / F.lag(pc, 5) - 1.0
+        rs5 = own5 - own5[ni][None, :]
+        r15 = c2 / o - 1.0
+        rel15 = r15 - r15[ni][None, :]
+        ok = (np.isfinite(rs5) & np.isfinite(rel15) & (np.abs(own5) <= TREND_MAX) & (np.abs(r15) <= F.MAX_GAP)
+              & ctx.m("prev_ok"))
+        lead = ok & (rs5 >= x - 1e-12) & (rel15 > 0)
+        lagg = ok & (rs5 <= -x + 1e-12) & (rel15 < 0)
+    dirn = np.where(lead, 1, np.where(lagg, -1, 0))
+    return F._out(F._stock_rows(M, lead | lagg), dirn if mode == "cont" else -dirn, np.abs(rs5))
+
+
+def r_lasthour_gap(ctx, x: float, mode: str):
+    """Closing-hour flow carried overnight: yesterday's last hour (14:30 open -> 15:20 close) moved >= x, today opens
+    >= 0.25 % away from the previous close in the same direction and the first five minutes keep that direction: with
+    it (cont) / against it (fade) from 09:20."""
+    M = ctx.minute
+    o14, c15, pc, o, c5 = (_mfield(M, f) for f in ("o1430", "c1520", "pc", "o0915", "c0919"))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rl = F.lag(c15 / o14 - 1.0, 1)
+        gap = o / pc - 1.0
+        r5 = c5 / o - 1.0
+        ok = (np.isfinite(rl) & np.isfinite(gap) & np.isfinite(r5) & (np.abs(rl) >= x - 1e-12)
+              & (np.abs(rl) <= F.MAX_GAP) & (np.abs(gap) >= 0.0025 - 1e-12) & (np.abs(gap) <= F.MAX_GAP)
+              & ctx.m("prev_ok"))
+    s = F._sgn(rl)
+    ok = ok & (F._sgn(gap) == s) & (F._sgn(r5) == s)
+    return F._out(F._stock_rows(M, ok), s if mode == "cont" else -s, np.abs(rl))
+
+
+def r_open_dip_trend(ctx, x: float, mode: str):
+    """The opening dip in a trend: the previous close is >= x above the close 10 sessions before it, today opens below
+    the previous close and by 09:44 trades back above it (long; the mirror in a 10-session down-trend: short): with
+    the trend (cont) / against it (fade) from 09:45."""
+    M = ctx.minute
+    pc, o, c3 = _mfield(M, "pc"), _mfield(M, "o0915"), _mfield(M, "c0944")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        tr = pc / F.lag(pc, 10) - 1.0
+        gap = o / pc - 1.0
+        ok = (np.isfinite(tr) & np.isfinite(gap) & np.isfinite(c3) & (np.abs(tr) <= TREND_MAX)
+              & (np.abs(gap) <= F.MAX_GAP) & ctx.m("prev_ok"))
+        up = ok & (tr >= x - 1e-12) & (gap < 0) & (c3 > pc)
+        dn = ok & (tr <= -x + 1e-12) & (gap > 0) & (c3 < pc)
+    dirn = np.where(up, 1, np.where(dn, -1, 0))
+    return F._out(F._stock_rows(M, up | dn), dirn if mode == "cont" else -dirn, np.abs(tr))
+
+
+r_idx_min_gap_trend = _on_index(r_gap_trend)
+r_idx_min_orb_narrow = _on_index(r_orb_narrow)
+r_idx_min_lasthour_gap = _on_index(r_lasthour_gap)
+r_idx_min_open_dip_trend = _on_index(r_open_dip_trend)
+
+BG29_EXTRA = {f.__name__: f for f in (
+    r_pullback3, r_nr_break, r_gap_unfilled, r_rs_rank, r_brk_vix, r_idx_pullback3, r_idx_brk_vix, r_idx_post_expiry,
+    r_vix_peak, r_bn_idx_pullback3, r_bn_idx_brk_vix, r_bn_idx_post_expiry, r_gap_trend, r_orb_rs, r_open_idx,
+    r_orb_narrow, r_rs_open_lead, r_lasthour_gap, r_open_dip_trend, r_idx_min_gap_trend, r_idx_min_orb_narrow,
+    r_idx_min_lasthour_gap, r_idx_min_open_dip_trend)}
+
+
 EXTRA = {**BANK_EXTRA, "r_bn_rel": r_bn_rel, "r_idx_min_rel_open": r_idx_min_rel_open,
          "r_idx_min_rel_open30": r_idx_min_rel_open30, "r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
@@ -2455,7 +2790,7 @@ EXTRA = {**BANK_EXTRA, "r_bn_rel": r_bn_rel, "r_idx_min_rel_open": r_idx_min_rel
          "r_idx_min_open15": r_idx_min_open15, "r_idx_min_ohl": r_idx_min_ohl,
          "r_idx_min_candle2": r_idx_min_candle2, "r_idx_min_aft_trend": r_idx_min_aft_trend,
          "r_fii_long_share": r_fii_long_share, "r_fii_opt_bias": r_fii_opt_bias, "r_fii_stk_fut": r_fii_stk_fut,
-         "r_pro_flow": r_pro_flow, "r_deliv_oi": r_deliv_oi, "r_inst_streak": r_inst_streak}
+         "r_pro_flow": r_pro_flow, "r_deliv_oi": r_deliv_oi, "r_inst_streak": r_inst_streak, **BG29_EXTRA}
 
 
 def block_fn(name: str):
