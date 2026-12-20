@@ -4959,6 +4959,254 @@ def test_rule_v27_pinned_and_v26_unchanged():
             assert r.get(k) == r26[k], k
 
 
+def test_bg28_participant_inputs_and_signals():
+    """stratlab/part_extra reads the participant-wise OI files the way datagen_features.build_participant does (old
+    era <= OLD_END from OLD_VIEW, new era after it from NSE_NEW; FII / Pro rows; a missing column or file = NaN), and
+    each bg28 block function decides as written on injected series."""
+    from stratlab import datagen_features as F
+    from stratlab import part_extra as PX
+    d_old, d_new = os.path.join(_TMP, "px_old"), os.path.join(_TMP, "px_new")
+    for d in (d_old, d_new):
+        os.makedirs(d, exist_ok=True)
+    o_day, n_day = F.OLD_END, F.OLD_END + 1
+    with gzip.open(os.path.join(d_old, "participant_oi.csv.gz"), "wt") as fh:   # an older file: no option columns
+        fh.write("date,client_type,fut_idx_long,fut_idx_short,fut_stk_long,fut_stk_short\n")
+        fh.write(f"{o_day},FII,100,50,7,3\n{o_day},Pro,10,20,1,1\n{o_day},Client,9,9,9,9\n{n_day},FII,1,1,1,1\n")
+    iso = f"{str(n_day)[:4]}-{str(n_day)[4:6]}-{str(n_day)[6:]}"
+    with gzip.open(os.path.join(d_new, "participant_oi.csv.gz"), "wt") as fh:
+        fh.write("date,client_type,fut_idx_long,fut_idx_short,fut_stk_long,fut_stk_short,opt_idx_call_long,"
+                 "opt_idx_put_long,opt_idx_call_short,opt_idx_put_short\n")
+        fh.write(f"{iso},FII,300,100,40,20,11,12,13,14\n{iso},Pro ,5,6,7,8,1,2,3,4\n{o_day},FII,999,999,9,9,9,9,9,9\n")
+    P = _P6([np.full(3, 100.0)])
+    P.cal = np.asarray([o_day, n_day, n_day + 1], np.int64)
+    P.tix = {int(x): i for i, x in enumerate(P.cal)}
+    old = (F.NSE_NEW, F.OLD_VIEW)
+    try:
+        F.NSE_NEW, F.OLD_VIEW = d_new, d_old
+        x = PX.build_participant_extra(P)
+        F.NSE_NEW = os.path.join(_TMP, "px_missing")              # a missing era: its sessions are NaN, no error
+        y = PX.build_participant_extra(P)
+    finally:
+        F.NSE_NEW, F.OLD_VIEW = old
+    assert set(x) == set(PX.PART_X_KEYS) and len(PX.PART_X_KEYS) == 16
+    assert x["fii_fut_idx_long"][0] == 100 and x["fii_fut_idx_short"][0] == 50, "old era from OLD_VIEW only"
+    assert x["fii_fut_idx_long"][1] == 300 and x["fii_fut_stk_short"][1] == 20, "new era from NSE_NEW only"
+    assert np.isnan(x["fii_opt_idx_call_long"][0]) and x["fii_opt_idx_put_short"][1] == 14, "missing column = NaN"
+    assert x["pro_fut_idx_short"][0] == 20 and x["pro_opt_idx_put_long"][1] == 2 and np.isnan(x["pro_fut_idx_long"][2])
+    assert y["fii_fut_idx_long"][0] == 100 and np.isnan(y["fii_fut_idx_long"][1])
+    # signals on injected series
+    T = 400
+    rng = np.random.default_rng(3)
+    C = _C6(_P6([np.full(T, 100.0)]))
+    px = {k: np.full(T, 1000.0) for k in PX.PART_X_KEYS}
+    share = 0.5 + 0.01 * rng.standard_normal(T)
+    share[300], share[301], share[350] = 0.9, 0.9, 0.1
+    px["fii_fut_idx_long"], px["fii_fut_idx_short"] = 1000.0 * share, 1000.0 * (1 - share)
+    walk = np.cumsum(rng.standard_normal(T))
+    px["fii_opt_idx_call_long"] = 1000.0 + walk
+    px["fii_opt_idx_call_long"][320:] += 50.0                     # a +50 step in the bullish options position
+    px["fii_fut_stk_short"] = 1000.0 + walk
+    px["fii_fut_stk_short"][330:] += 50.0                         # FIIs add stock-futures shorts: net falls
+    px["pro_fut_idx_long"] = 1000.0 + walk
+    px["pro_fut_idx_long"][340:] += 50.0
+    C._c["d:part_x"] = px
+    t, s, _r, _h = BE.r_fii_long_share(C, 0.1, "with")
+    assert t[0, 300] and s[0, 300] == 1 and not t[0, 301], "entering the top decile, first day only"
+    assert t[0, 350] and s[0, 350] == -1
+    assert BE.r_fii_long_share(C, 0.1, "against")[1][0, 300] == -1
+    t, s, _r, _h = BE.r_fii_opt_bias(C, 1.5)
+    assert t[0, 320] and s[0, 320] == 1 and not t[0, :200].any(), "200 earlier changes needed"
+    t, s, _r, _h = BE.r_fii_stk_fut(C, 1.5)
+    assert t[0, 330] and s[0, 330] == -1
+    t, s, _r, _h = BE.r_pro_flow(C, 1.5, "with")
+    assert t[0, 340] and s[0, 340] == 1 and BE.r_pro_flow(C, 1.5, "against")[1][0, 340] == -1
+    C._c["d:part_x"] = {k: np.full(T, np.nan) for k in PX.PART_X_KEYS}     # no data: no signal
+    assert not any(BE.block_fn(b.fn)(C, **dict(next(iter(b.combos()))))[0].any() for b in G.BLOCKS_BG28_IDX)
+    # stock blocks: delivery % with OI, institutional deal streaks
+    c = np.full((2, 30), 100.0)
+    c[0, 25:], c[1, 25:] = 103.0, 97.0
+    C = _C6(_P6(c))
+    C._c["d:ret1"] = C.daily.c / F.lag(C.daily.c, 1) - 1.0
+    C._c["d:dp_shock"] = np.full((2, 30), 12.0)
+    doi = np.full((2, 30), 0.12)
+    doi[1, 25] = 0.05
+    C._c["d:doi"] = doi
+    t, s, _r, _h = BE.r_deliv_oi(C, 10.0, "up")
+    assert list(zip(*np.nonzero(t))) == [(0, 25)] and s[0, 25] == 1
+    assert not BE.r_deliv_oi(C, 15.0, "up")[0].any(), "delivery shock 12 < 15 points"
+    assert not BE.r_deliv_oi(C, 10.0, "down")[0].any(), "OI up only 5 % on the down day"
+    C.daily.excl = {0: np.asarray([C.daily.cal[25]])}
+    assert not BE.r_deliv_oi(C, 10.0, "up")[0].any(), "ca_clean"
+    inst = np.zeros((2, 30))
+    inst[0, [10, 12]] = 12.0                                     # 2 buy days in 5, net 24 crore
+    inst[1, [20, 21, 22]] = -8.0                                 # 3 sell days, net -24 crore
+    C._c["d:deals"] = {"inst": inst, "other": np.zeros((2, 30))}
+    t, s, r, _h = BE.r_inst_streak(C, 2, "accum")
+    assert list(zip(*np.nonzero(t))) == [(0, 12), (0, 13), (0, 14)] and r[0, 12] == 24.0
+    assert not BE.r_inst_streak(C, 3, "accum")[0].any()
+    t, s, _r, _h = BE.r_inst_streak(C, 3, "distrib")
+    assert list(zip(*np.nonzero(t))) == [(1, 22), (1, 23), (1, 24)] and (s[t] == -1).all()
+    inst[1, 22] = -3.0                                           # net -19 crore: under Rs 20 crore
+    assert not BE.r_inst_streak(C, 2, "distrib")[0].any()
+
+
+def test_bg28_adds_participant_rules():
+    want = {"intraday": 384, "scalping": 0, "swing": 480, "options": 1440, "futures": 480, G.AGENT_BN: 840}
+    assert G.agents_of("bg28") == G.AGENTS and len(G.AGENTS) == 6
+    for a in G.AGENTS:
+        g27, g28 = G.grammar(a, "bg27"), G.grammar(a, "bg28")
+        assert g28[:len(g27)] == g27, a
+        assert len(g28) - len(g27) == want[a], (a, len(g28) - len(g27))
+        assert all(r[2] in G.BG28_BLOCKS for r in g28[len(g27):]), a
+    assert G.grammar_sha256("bg27") == B.load_rule(B.RULE_FILE_V30)["grammar"]["sha256"], "bg27 unchanged"
+    assert 4 * sum(G.grammar_sizes("bg28").values()) == 254188 == 239692 + 4 * sum(want.values())
+    c28 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg28") if c.version == "bg28"]
+    assert len(c28) == 14496 == len({c.key for c in c28}) == 4 * sum(want.values())
+    assert all(json.loads(c.key)[0] == "bg28" and c.v1_key is None for c in c28)
+    old = {c.key for a in G.AGENTS for c in G.cell_grammar(a, "RISING", "bg27")}
+    assert not old & {c.key for c in c28}
+    assert {c.block for c in c28 if c.agent in ("options", G.AGENT_BN)} == {b.name for b in G.BLOCKS_BG28_IDX}
+    assert {c.instrument for c in c28 if c.agent == G.AGENT_BN} == {"BANKNIFTY"}
+    assert {c.structure.split(":")[0] for c in c28 if G.is_opt(c)} == set(G.BG28_DIRECTIONAL)
+    assert all(c.size == "c10" for c in c28 if G.is_opt(c) or c.instrument == "STOCKS" and c.agent != "swing")
+    assert all(c.size == "" for c in c28 if c.product == "fut" and c.instrument != "STOCKS")
+    assert {c.block for c in c28 if c.agent == "intraday"} == {b.name for b in G.BLOCKS_BG28}
+    assert {c.grid for c in c28 if c.agent == "intraday"} == {"prev_eod"}
+    fut_long = {c.block for c in c28 if c.agent == "futures" and c.instrument == "STOCKS"}
+    assert fut_long == {b.name for b in G.BLOCKS_BG28}, "futures: both sides"
+    assert all(BE.EXTRA[G.BLOCK[b].fn.split(":", 1)[1]] for b in G.BG28_BLOCKS)
+    for v in G.VERSIONS[:G.VERSIONS.index("bg28")]:
+        assert not any(r[2] in G.BG28_BLOCKS for a in G.agents_of(v) for r in G.grammar(a, v)), v
+    d28 = G.draw_batch("9999", [], version="bg28")
+    assert len(d28) == 480 and sum(c.agent == G.AGENT_BN for c in d28) == 80
+
+
+def test_bg28_signals_use_no_future_data():
+    """Every bg28 block on the synthetic server data: the signal at t computed on data CUT at t equals the signal at t
+    on the full data (decided in the evening of t from data dated <= t); the participant fields are read from the
+    synthetic participant_oi file (FII / Pro, index + stock futures + index options)."""
+    E = engine()
+    px = BE.part_extra(E.ctx)
+    assert all(np.isfinite(px[k]).sum() > 1000 for k in px), {k: int(np.isfinite(v).sum()) for k, v in px.items()}
+    full, days = {}, set()
+    for b in G.BLOCKS_BG28 + G.BLOCKS_BG28_IDX:
+        for p in b.combos():
+            tr, sd, _r, _h = BE.block_fn(b.fn)(E.ctx, **dict(p))
+            full[(b.name, p)] = (np.asarray(tr), np.asarray(sd))
+        tr = full[(b.name, next(iter(b.combos())))][0]
+        if b.name.startswith("inst_"):
+            continue                                  # the synthetic deals are too sparse for a streak
+        hit = sorted({int(t) for t in np.nonzero(tr)[1].tolist() if 300 < t < len(E.dcal) - 1})
+        assert hit, b.name
+        days.add(hit[len(hit) // 2])
+    days = sorted(days)[:5] + [int(len(E.dcal) // 2)]
+    syms = E.ctx.daily.syms
+    checked = 0
+    for t in days:
+        D = int(E.dcal[t])
+        ctx = SP.ServerSource(syn_root(), upto=D).ctx()
+        assert int(ctx.daily.cal[-1]) == D
+        ix = [ctx.daily.syms.index(s) for s in syms]
+        for (name, p), (tr, sd) in full.items():
+            b = G.BLOCK[name]
+            t2, s2, _r, _h = BE.block_fn(b.fn)(ctx, **dict(p))
+            t2, s2 = np.asarray(t2)[:, -1], np.asarray(s2)[:, -1]
+            if b.grid == "daily":
+                t2, s2 = t2[ix], s2[ix]
+            assert (t2 == tr[:, t]).all() and (s2 == sd[:, t]).all(), (name, p, D)
+            checked += int(t2.any())
+    assert checked >= 10, checked
+
+
+def test_bg28_bundle_freezes_participant_fields_and_old_bundles_load():
+    from stratlab import builder_bundle as BB
+    from stratlab import part_extra as PX
+    d = os.path.join(_TMP, "bundle28")
+    shutil.rmtree(d, ignore_errors=True)
+    BB.write_bundle(syn_source(), d)
+    want = BE.part_extra(syn_source().ctx())
+    got = BB.BundleSource(d).ctx()._c["d:part_x"]
+    for k in PX.PART_X_KEYS:
+        assert np.allclose(np.nan_to_num(got[k], nan=-1), np.nan_to_num(want[k], nan=-1)), k
+    c = BB.BundleSource(d).ctx()
+    a = np.asarray(BE.r_fii_opt_bias(c, 1.0)[0])
+    assert a.any() and (a == np.asarray(BE.r_fii_opt_bias(engine().ctx, 1.0)[0])).all()
+    # a bundle frozen before bg28 (no f_px_ arrays): loads, every participant field NaN, no signal, no live read
+    z = dict(np.load(os.path.join(d, "arrays.npz"), allow_pickle=True))
+    np.savez_compressed(os.path.join(d, "arrays.npz"), **{k: v for k, v in z.items() if not k.startswith("f_px_")})
+    man = json.load(open(os.path.join(d, "manifest.json")))
+    p = os.path.join(d, "arrays.npz")
+    man["files"]["arrays.npz"] = {"sha256": BB._sha(p), "bytes": os.path.getsize(p)}
+    with open(os.path.join(d, "manifest.json"), "w") as fh:
+        json.dump(man, fh, sort_keys=True, default=str)
+    c = BB.BundleSource(d).ctx()
+    assert all(np.isnan(c._c["d:part_x"][k]).all() for k in PX.PART_X_KEYS)
+    for b in G.BLOCKS_BG28_IDX:
+        assert not np.asarray(BE.block_fn(b.fn)(c, **dict(next(iter(b.combos()))))[0]).any(), b.name
+    assert np.asarray(BE.r_deliv_oi(c, 10.0, "up")[0]).any(), "the stock blocks read data every bundle holds"
+
+
+def test_bg28_rules_are_live_supported():
+    """bld_promoted accepts every bg28 sentence (index rules through the forward plan / options live_step; stock
+    rules swing / futures / intraday next morning), and the forward plan of an index rule and of a next-morning
+    stock rule decides as the engine does one session later."""
+    from stratlab import builder_live as BL
+    from agents import builder_promoted as BP
+    cs = [c for a in G.AGENTS for c in G.cell_grammar(a, "RISING", "bg28") if c.block in G.BG28_BLOCKS]
+    assert all(BP.supported(c)[0] for c in cs)
+    assert all(BP.is_idx_daily(c) for c in cs if c.grid == "idx_daily" and c.product == "fut")
+    assert all(BP.is_option(c) for c in cs if c.product == "opt")
+    assert all(BP.is_swing(c) for c in cs if c.agent in ("swing", "futures") and c.instrument == "STOCKS")
+    assert all(BP.is_minute_rule(c) for c in cs if c.agent == "intraday")
+    idx = next(c for c in cs if c.agent == G.AGENT_BN and c.block == "fii_opt_bias" and c.product == "fut"
+               and c.exit == ("hold", 2))
+    stk = next(c for c in cs if c.agent == "intraday" and c.block == "deliv_oi_up" and c.exit[0] == "time")
+    assert BP.supported(idx) == (True, "") and BP.supported(stk) == (True, "")
+    E = engine()
+    n = 0
+    for c in (idx, stk):
+        days = [t for t in sorted({int(t) for t in E.signals(c, mtype=None)["t"].tolist()})
+                if 250 < t < len(E.dcal) - 2]
+        for t in days[len(days) // 2:][:2]:
+            D, D1 = int(E.dcal[t]), int(E.dcal[t + 1])
+            ED = BE.Engine(SP.ServerSource(syn_root(), upto=D))
+            names = ED.frozen_names(c)
+            held = {x[1] for x in BE.run_jobs(ED, [BE.Job("k", c, None, 0, D, False, names=names and tuple(names))]
+                                              )["k"]["trades"] if x[-1] == "window_end"}
+            pend = BL.pending_next_open(ED, c, held, names, next_day=D1)
+            EN = BE.Engine(SP.ServerSource(syn_root(), upto=D1))
+            got = [(x[1], int(x[3])) for x in BE.run_jobs(EN, [BE.Job("k", c, None, 0, D1, False,
+                                                                      names=names and tuple(names))])["k"]["trades"]
+                   if int(x[2]) == D1]
+            if c.grid == "prev_eod":
+                M = EN.ctx.minute
+                tm = EN.mcal.tolist().index(D1)
+                pend = [(s, sd, r) for s, sd, r in pend if np.isfinite(M.f[c.entry][M.six[s], tm])][:BE.MAX_PER_DAY]
+            assert sorted(got) == sorted((p[0], p[1]) for p in pend), (c.block, D, pend, got)
+            n += bool(got)
+    assert n >= 2, n
+
+
+def test_rule_v31_pinned_and_v30_unchanged():
+    """builder/v31 changes ONLY the grammar (bg28 = bg27 + the participant / delivery-OI / deal-streak sentences):
+    every other section is builder/v30's word for word (its schedule included)."""
+    r = B.load_rule(B.RULE_FILE_V31)
+    assert r["_sha256"] == B.RULE_SHA256_V31 == hashlib.sha256((HERE / "builder_rule_v31.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v31" and r["supersedes"]["sha256"] == B.RULE_SHA256_V30 and r["written"] == "2026-12-19"
+    assert B.RULES[-1] == ("builder/v31", B.RULE_FILE_V31, B.RULE_SHA256_V31) and B.CURRENT_RULE_SHA256 == B.RULE_SHA256_V31
+    assert r["grammar"]["version"] == "bg28" == G.GRAMMAR_VERSION and r["grammar"]["sha256"] == G.grammar_sha256("bg28")
+    r30 = B.load_rule(B.RULE_FILE_V30)
+    assert r30["grammar"]["sha256"] == G.grammar_sha256("bg27"), "bg27 unchanged"
+    assert {k: v for k, v in r["grammar"].items() if k not in ("version", "sha256", "participant_positioning")} == \
+        {k: v for k, v in r30["grammar"].items() if k not in ("version", "sha256")}
+    for k in set(r) | set(r30):
+        if k not in ("version", "written", "supersedes", "grammar", "grammar_note_v31", "_sha256"):
+            assert r.get(k) == r30.get(k), k
+    assert r["batch"]["size"] == 480 == len(G.agents_of("bg28")) * 4 * r["batch"]["per_cell"]
+    assert set(EV.planted_candidates(r)) == set(G.AGENTS)
+    assert "14496 new keys, 254188 sentences" in r["grammar"]["participant_positioning"]
+
+
 def test_rule_v30_pinned_non_trading_days_test_all_day():
     """builder/v30 (owner's request 19 Dec 2026: two days without a market, use them for testing) changes ONLY the
     schedule's window: a non-trading day has no window (hourly start at :10), trading days keep 17:30 - 06:45 and the
@@ -4969,9 +5217,9 @@ def test_rule_v30_pinned_non_trading_days_test_all_day():
     r = B.load_rule(B.RULE_FILE_V30)
     assert r["_sha256"] == B.RULE_SHA256_V30 == hashlib.sha256((HERE / "builder_rule_v30.json").read_bytes()).hexdigest()
     assert r["version"] == "builder/v30" and r["supersedes"]["sha256"] == B.RULE_SHA256_V29
-    assert B.RULES[-1][0] == "builder/v30" and B.CURRENT_RULE_SHA256 == B.RULE_SHA256_V30
+    assert ("builder/v30", B.RULE_FILE_V30, B.RULE_SHA256_V30) in B.RULES     # pinned and valid (v31 is current)
     r29 = B.load_rule(B.RULE_FILE_V29)
-    assert r["grammar"] == r29["grammar"] and r["grammar"]["version"] == "bg27" == G.GRAMMAR_VERSION
+    assert r["grammar"] == r29["grammar"] and r["grammar"]["version"] == "bg27"    # (bg28 from builder/v31)
     for k in set(r) | set(r29):
         if k not in ("version", "written", "supersedes", "schedule", "schedule_note_v30", "_sha256"):
             assert r.get(k) == r29.get(k), k
@@ -5027,7 +5275,7 @@ def test_rule_v29_pinned_schedule_only_failed_batch_is_skipped():
     assert r["version"] == "builder/v29" and r["supersedes"]["sha256"] == B.RULE_SHA256_V28
     assert ("builder/v29", B.RULE_FILE_V29, B.RULE_SHA256_V29) in B.RULES     # pinned and valid (v30 is current)
     r28 = B.load_rule(B.RULE_FILE_V28)
-    assert r["grammar"] == r28["grammar"] and r["grammar"]["version"] == "bg27" == G.GRAMMAR_VERSION
+    assert r["grammar"] == r28["grammar"] and r["grammar"]["version"] == "bg27"    # (bg28 from builder/v31)
     for k in set(r) | set(r28):
         if k not in ("version", "written", "supersedes", "schedule", "schedule_note_v29", "_sha256"):
             assert r.get(k) == r28.get(k), k
@@ -5089,7 +5337,7 @@ def test_rule_v28_pinned_schedule_only():
     assert r["version"] == "builder/v28" and r["supersedes"]["sha256"] == B.RULE_SHA256_V27
     assert ("builder/v28", B.RULE_FILE_V28, B.RULE_SHA256_V28) in B.RULES     # pinned and valid (v29 is current)
     r27 = B.load_rule(B.RULE_FILE_V27)
-    assert r["grammar"] == r27["grammar"] and r["grammar"]["version"] == "bg27" == G.GRAMMAR_VERSION
+    assert r["grammar"] == r27["grammar"] and r["grammar"]["version"] == "bg27"    # (bg28 from builder/v31)
     for k in set(r) | set(r27):
         if k not in ("version", "written", "supersedes", "schedule", "schedule_note_v28", "_sha256"):
             assert r.get(k) == r27.get(k), k

@@ -320,6 +320,8 @@ RULE_FILE_V29 = HERE / "builder_rule_v29.json"
 RULE_SHA256_V29 = "2d1b8da89df2da48d42c5be9fe18326c2f98d4828ed31f632d51cc30d03c2f8c"
 RULE_FILE_V30 = HERE / "builder_rule_v30.json"
 RULE_SHA256_V30 = "9d55f4c01101fae81a4cbfaa39daa1fe02c41c45a49ad12f37380fbe78d99c29"
+RULE_FILE_V31 = HERE / "builder_rule_v31.json"
+RULE_SHA256_V31 = "236dfada3988cd800d1b9cc318800976c9e9ba056cceb02789986d5755bc997e"
 # the pinned versions in order: a registry may only move forward along this chain (record "rule_upgrade")
 RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RULE_SHA256_V2),
          ("builder/v3", RULE_FILE_V3, RULE_SHA256_V3), ("builder/v4", RULE_FILE_V4, RULE_SHA256_V4),
@@ -346,7 +348,8 @@ RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RU
          ("builder/v27", RULE_FILE_V27, RULE_SHA256_V27),
          ("builder/v28", RULE_FILE_V28, RULE_SHA256_V28),
          ("builder/v29", RULE_FILE_V29, RULE_SHA256_V29),
-         ("builder/v30", RULE_FILE_V30, RULE_SHA256_V30))
+         ("builder/v30", RULE_FILE_V30, RULE_SHA256_V30),
+         ("builder/v31", RULE_FILE_V31, RULE_SHA256_V31))
 CURRENT_RULE_FILE, CURRENT_RULE_SHA256 = RULES[-1][1], RULES[-1][2]
 DEFAULT_MAX_MB = 400.0
 MAX_ATTEMPTS = 3            # failed evaluation runs of one batch before it is recorded `failed` (bookkeeping, not a gate)
