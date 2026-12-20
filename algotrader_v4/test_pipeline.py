@@ -2603,6 +2603,11 @@ from stratlab import tests_audit as _tau  # noqa: E402
 for _n, _f in _tau.TESTS:
     run(_n, _f)
 
+section("STRATLAB: regular batch 2 - look-ahead and rules (stratlab/regular_batch2.py, research only)")
+from stratlab import tests_regular_batch2 as _trb2  # noqa: E402
+for _n, _f in _trb2.TESTS:
+    run(_n, _f)
+
 section("OPTION BAR ARCHIVER (option_bar_archiver.py, OPTION_BAR_ARCHIVER_ENABLED default off)")
 import test_option_bar_archiver as _toba  # noqa: E402
 for _n, _f in _toba.TESTS:
