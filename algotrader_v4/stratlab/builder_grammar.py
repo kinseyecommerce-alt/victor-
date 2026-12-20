@@ -93,11 +93,12 @@ GRAMMAR_V25 = "bg25"
 GRAMMAR_V26 = "bg26"
 GRAMMAR_V27 = "bg27"
 GRAMMAR_V28 = "bg28"
+GRAMMAR_V29 = "bg29"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
             GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14, GRAMMAR_V15,
             GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18, GRAMMAR_V19, GRAMMAR_V20, GRAMMAR_V21, GRAMMAR_V22, GRAMMAR_V23,
-            GRAMMAR_V24, GRAMMAR_V25, GRAMMAR_V26, GRAMMAR_V27, GRAMMAR_V28)
-GRAMMAR_VERSION = GRAMMAR_V28             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V24, GRAMMAR_V25, GRAMMAR_V26, GRAMMAR_V27, GRAMMAR_V28, GRAMMAR_V29)
+GRAMMAR_VERSION = GRAMMAR_V29             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -927,6 +928,122 @@ BLOCKS_BG28 = [   # daily stock: swing, futures (both sides), intraday next morn
 ]
 BG28_BLOCKS = frozenset(b.name for b in BLOCKS_BG28 + BLOCKS_BG28_IDX)
 BLOCK.update({b.name: b for b in BLOCKS_BG28 + BLOCKS_BG28_IDX})
+
+# builder/v32 (bg29, 20 Dec 2026): multi-day price patterns, volatility-regime and relative-strength filters, the monthly
+# expiry, intraday variations around the opening and trailing / ATR-trailing exits on the bg7-bg20 minute blocks, all on
+# data every bundle already holds (daily OHLCV, India VIX, NIFTY 50 / BANK NIFTY closes, the minute fields). Kept out of
+# every earlier block list.
+S_PULL = ("A short, sharp pullback inside an established trend (close above a rising 50 / 200-day structure) is "
+          "liquidity demand, not news: the trend's buyers return (and the mirror for sell-offs in a down-trend).")
+S_NRB = ("Volatility clusters and contracts before it expands (Crabel): the break of a narrow-range day's high / low "
+         "starts the expansion in its direction.")
+S_GAPU = ("A gap that stays open for two sessions is a breakaway gap: the price was re-set by information and the "
+          "move continues; ordinary gaps are filled within a day.")
+S_RSX = ("Cross-sectional relative strength over one to three months persists (Jegadeesh-Titman): stocks entering the "
+         "top tail of the market keep beating it, those entering the bottom tail keep lagging.")
+S_VREG = ("Breakouts follow through when volatility agrees: a new high in a calm, calming market is accumulation; a "
+          "new low while fear rises is forced selling that continues.")
+S_EXPS = ("Index expiry settlement ends the option writers' pinning and delta hedging: after the expiry the roll "
+          "carries the expiry week's move on, or the pressure that made it reverses.")
+S_VPK = ("India VIX falling from a one-year extreme marks fear peaking: forced de-risking is over and the index "
+         "recovers the fear premium.")
+S_OPEN3 = ("The intraday winners' variations (09:15-11:00 entries): an opening gap in the direction of the multi-day "
+           "trend, an opening-range break that also beats NIFTY 50, a drive that the market carries or defies, a "
+           "breakout from an unusually narrow opening range, multi-day leaders that lead again at the open, closing-hour "
+           "flow carried into the next open, and the opening dip in a trend: each separates informed order flow "
+           "(continues) from liquidity demand (reverts).")
+BLOCKS_BG29 = [   # daily stock: swing, futures (both sides), intraday next morning
+    _b("pullback3", "daily", "be:r_pullback3", {"x": (0.04, 0.06), "mode": ("up",)}, "", "long", S_PULL,
+       "close > SMA(50) > SMA(200) and the stock fell >= {x:%} over the last 3 sessions (buy the dip)"),
+    _b("rally3", "daily", "be:r_pullback3", {"x": (0.04, 0.06), "mode": ("down",)}, "", "short", S_PULL,
+       "close < SMA(50) < SMA(200) and the stock rose >= {x:%} over the last 3 sessions (sell the rally)"),
+    _b("nr_break_up", "daily", "be:r_nr_break", {"n": (4, 7), "mode": ("up",)}, "", "long", S_NRB,
+       "yesterday was the narrowest range of {n} sessions (NR{n}) and today closes above yesterday's high"),
+    _b("nr_break_down", "daily", "be:r_nr_break", {"n": (4, 7), "mode": ("down",)}, "", "short", S_NRB,
+       "yesterday was the narrowest range of {n} sessions (NR{n}) and today closes below yesterday's low"),
+    _b("gap_unfilled_up", "daily", "be:r_gap_unfilled", {"g": (0.02, 0.04), "mode": ("up",)}, "", "long", S_GAPU,
+       "yesterday gapped up >= {g:%}, the gap is still open after today and today closes at / above yesterday's close"),
+    _b("gap_unfilled_down", "daily", "be:r_gap_unfilled", {"g": (0.02, 0.04), "mode": ("down",)}, "", "short", S_GAPU,
+       "yesterday gapped down >= {g:%}, the gap is still open after today and today closes at / below yesterday's "
+       "close"),
+    _b("rs_rank_up", "daily", "be:r_rs_rank", {"n": (20, 60), "q": (0.05, 0.1), "mode": ("up",)}, "", "long", S_RSX,
+       "the stock's {n}-session return minus NIFTY 50's enters the top {q:%} of all members today (own return > 0)"),
+    _b("rs_rank_down", "daily", "be:r_rs_rank", {"n": (20, 60), "q": (0.05, 0.1), "mode": ("down",)}, "", "short",
+       S_RSX, "the stock's {n}-session return minus NIFTY 50's enters the bottom {q:%} of all members today (own "
+       "return < 0)"),
+    _b("brk_vix_up", "daily", "be:r_brk_vix", {"n": (20, 50), "mode": ("up",)}, "", "long", S_VREG,
+       "the close tops the highest close of the previous {n} sessions while India VIX is at / below its 1-year median "
+       "and below its level 5 sessions ago"),
+    _b("brk_vix_down", "daily", "be:r_brk_vix", {"n": (20, 50), "mode": ("down",)}, "", "short", S_VREG,
+       "the close breaks the lowest close of the previous {n} sessions while India VIX is at / above its 1-year median "
+       "and above its level 5 sessions ago"),
+]
+BLOCKS_BG29_IDX = [   # NIFTY 50 / India VIX daily: options (directional structures) + NIFTY / BANKNIFTY futures
+    _b("idx_pullback3", "idx_daily", "be:r_idx_pullback3", {"x": (0.015, 0.025), "mode": ("up",)}, "", "long", S_PULL,
+       "NIFTY 50 closes above SMA(50) > SMA(200) after a 3-session fall of >= {x:%}"),
+    _b("idx_rally3", "idx_daily", "be:r_idx_pullback3", {"x": (0.015, 0.025), "mode": ("down",)}, "", "short",
+       S_PULL, "NIFTY 50 closes below SMA(50) < SMA(200) after a 3-session rise of >= {x:%}"),
+    _b("idx_brk_vix_up", "idx_daily", "be:r_idx_brk_vix", {"n": (20, 50), "mode": ("up",)}, "", "long", S_VREG,
+       "NIFTY 50 tops its highest close of the previous {n} sessions while India VIX is calm (<= its 1-year median) "
+       "and falling (below its level 5 sessions ago)"),
+    _b("idx_brk_vix_down", "idx_daily", "be:r_idx_brk_vix", {"n": (20, 50), "mode": ("down",)}, "", "short", S_VREG,
+       "NIFTY 50 breaks its lowest close of the previous {n} sessions while India VIX is elevated (>= its 1-year "
+       "median) and rising (above its level 5 sessions ago)"),
+    _b("idx_post_expiry", "idx_daily", "be:r_idx_post_expiry", {"x": (0.01, 0.02), "mode": ("cont", "fade")}, "",
+       "mode", S_EXPS, "today is the nominal monthly expiry and NIFTY 50 moved >= {x:%} over its last 5 sessions "
+       "({mode})"),
+    _b("vix_peak", "idx_daily", "be:r_vix_peak", {"q": (0.1, 0.2), "x": (0.05, 0.08)}, "", "long", S_VPK,
+       "India VIX was in the top {q:%} of its last 252 sessions yesterday and falls >= {x:%} today"),
+]
+BLOCKS_BG29_BN = [   # the BANKNIFTY agent: the price / expiry index blocks on BANK NIFTY's own closes (VIX unchanged)
+    dataclasses.replace(b, name="bn_" + b.name, fn="be:r_bn_" + b.fn[5:],
+                        text=b.text.replace("NIFTY 50", "BANK NIFTY"))
+    for b in BLOCKS_BG29_IDX if b.name != "vix_peak"]
+BLOCKS_BG29_MIN = [   # minute (stocks): intraday + scalping from each block's ready time
+    _b("gap_trend", "minute", "be:r_gap_trend", {"g": (0.01, 0.02), "n": (5, 10), "mode": ("with", "against")},
+       "o0920", "with", S_OPEN3, "the previous close is >= 2 x {g:%} from the close {n} sessions earlier, today's gap "
+       "of >= {g:%} is {mode} that trend and the first five minutes move with the trend: trade with the trend"),
+    _b("orb_rs", "minute", "be:r_orb_rs", {"x": (0.003, 0.006), "mode": ("cont", "fade")}, "o0945", "mode", S_OPEN3,
+       "the 09:44 close breaks the 09:15-09:29 range and the stock's move since the open beats / lags NIFTY 50's by "
+       ">= {x:%} in the break's direction ({mode} from 09:45)"),
+    _b("open_idx", "minute", "be:r_open_idx", {"x": (0.01, 0.015), "idx": ("aligned", "divergent"),
+                                               "mode": ("cont", "fade")}, "o0945", "mode", S_OPEN3,
+       "the stock moves >= {x:%} from the 09:15 open to 09:44 while NIFTY 50 moves >= 0.2 % the same way (aligned) / "
+       "the other way (divergent): {idx} ({mode} from 09:45)"),
+    _b("orb_narrow", "minute", "be:r_orb_narrow", {"k": (0.5, 0.75), "mode": ("cont", "fade")}, "o1100", "mode",
+       S_OPEN3, "the 09:15-09:44 range is <= {k} x its 20-session mean and the 10:59 close breaks it ({mode} from "
+       "11:00)"),
+    _b("rs_open_lead", "minute", "be:r_rs_open_lead", {"x": (0.03, 0.05), "mode": ("cont", "fade")}, "o0930", "mode",
+       S_OPEN3, "the stock beat (lagged) NIFTY 50 by >= {x:%} over the last 5 sessions and beats (lags) it again "
+       "09:15-09:29 ({mode} from 09:30)"),
+    _b("lasthour_gap", "minute", "be:r_lasthour_gap", {"x": (0.005, 0.01), "mode": ("cont", "fade")}, "o0920", "mode",
+       S_OPEN3, "yesterday's last hour moved >= {x:%}, today gaps >= 0.25 % the same way and the first five minutes "
+       "hold it ({mode} from 09:20)"),
+    _b("open_dip_trend", "minute", "be:r_open_dip_trend", {"x": (0.05, 0.1), "mode": ("cont", "fade")}, "o0945",
+       "mode", S_OPEN3, "a 10-session trend of >= {x:%}, an opening gap against it and by 09:44 the price back across "
+       "the previous close ({mode} from 09:45)"),
+]
+BLOCKS_BG29_IDXMIN = [   # index minute (NIFTY / BANKNIFTY futures; the BANKNIFTY agent on BANKNIFTY)
+    _b("idx_gap_trend", "idx_minute", "be:r_idx_min_gap_trend",
+       {"g": (0.004, 0.008), "n": (5, 10), "mode": ("with", "against")}, "o0920", "with", S_OPEN3,
+       "the index's previous close is >= 2 x {g:%} from the close {n} sessions earlier, today's gap of >= {g:%} is "
+       "{mode} that trend and the first five minutes move with the trend: trade with the trend"),
+    _b("idx_orb_narrow", "idx_minute", "be:r_idx_min_orb_narrow", {"k": (0.5, 0.75), "mode": ("cont", "fade")},
+       "o1100", "mode", S_OPEN3, "the index's 09:15-09:44 range is <= {k} x its 20-session mean and the 10:59 close "
+       "breaks it ({mode} from 11:00)"),
+    _b("idx_lasthour_gap", "idx_minute", "be:r_idx_min_lasthour_gap", {"x": (0.003, 0.006), "mode": ("cont", "fade")},
+       "o0920", "mode", S_OPEN3, "the index's last hour yesterday moved >= {x:%}, today gaps >= 0.25 % the same way "
+       "and the first five minutes hold it ({mode} from 09:20)"),
+    _b("idx_open_dip_trend", "idx_minute", "be:r_idx_min_open_dip_trend", {"x": (0.02, 0.04), "mode": ("cont", "fade")},
+       "o0945", "mode", S_OPEN3, "a 10-session index trend of >= {x:%}, an opening gap against it and by 09:44 the "
+       "index back across the previous close ({mode} from 09:45)"),
+]
+BG29_BLOCKS = frozenset(b.name for b in BLOCKS_BG29 + BLOCKS_BG29_IDX + BLOCKS_BG29_BN + BLOCKS_BG29_MIN
+                        + BLOCKS_BG29_IDXMIN)
+BLOCK.update({b.name: b for b in BLOCKS_BG29 + BLOCKS_BG29_IDX + BLOCKS_BG29_BN + BLOCKS_BG29_MIN + BLOCKS_BG29_IDXMIN})
+# the minute blocks added after bg5 (bg7 - bg20) never had the trailing / ATR-trailing exits of bg4 / bg5: bg29 adds them
+BG29_TRAIL_BLOCKS = frozenset(("halfhour_mom", "rel_open30", "orb15", "orb30", "vwap_dev", "rel_open5", "rel_open15",
+                               "open15", "ohl", "surge", "candle2", "aft_trend"))
 # builder/v11 (bg11): the futures agent's BUY side. Until bg10 the futures agent took only the sell / against / day
 # side of the daily stock blocks; every long-only daily stock block (bg1 .. bg10; scheduled-event blocks excluded:
 # a stock future carries no dividend and the event exits are CNC-specific) is added as a stock-FUTURES long.
@@ -1014,6 +1131,9 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.block in BG29_BLOCKS or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS
+                                         and self.block in BG29_TRAIL_BLOCKS):
+            return GRAMMAR_V29                # a bg29 block, or a (ATR) trailing exit on a bg7-bg20 minute block: new
         if self.block in BG28_BLOCKS:
             return GRAMMAR_V28                # a bg28 block exists only in bg28 (every agent): always a new candidate
         if self.agent == AGENT_BN:
@@ -1090,7 +1210,7 @@ class Candidate:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
         if self.structure.split(":")[0] in OPTION_STRUCTURES_BG24 + OPTION_STRUCTURES_BG25 or \
-                self.version in (GRAMMAR_V26, GRAMMAR_V27, GRAMMAR_V28):
+                self.version in (GRAMMAR_V26, GRAMMAR_V27, GRAMMAR_V28, GRAMMAR_V29):
             return None                      # bg24 OTM option buying is new: no twin in bg1 / bg2
         if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS | BG17_BLOCKS | BG18_BLOCKS | BG19_BLOCKS | BG20_BLOCKS | BG21_BLOCKS | BG22_BLOCKS | BG23_BLOCKS or (
                 self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
@@ -1230,6 +1350,8 @@ def grammar(agent: str, version: str | None = None) -> list:
     version = version or GRAMMAR_VERSION
     if agent == AGENT_BN:
         return _grammar_bn(version)
+    if version == GRAMMAR_V29:
+        return _grammar_bg29(agent)
     if version == GRAMMAR_V28:
         return _grammar_bg28(agent)
     if version == GRAMMAR_V27:
@@ -1409,6 +1531,8 @@ def _grammar_bn(version: str) -> list:
                bg26's BLOCKS_BG26_IDXMIN x the scalping exits (bg26's own index-minute exits stay the futures agent's)"""
     if VERSIONS.index(version) < VERSIONS.index(GRAMMAR_V27):
         return []
+    if VERSIONS.index(version) >= VERSIONS.index(GRAMMAR_V29):
+        return _grammar_bn(GRAMMAR_V28) + _grammar_bn_bg29()
     if VERSIONS.index(version) >= VERSIONS.index(GRAMMAR_V28):
         return _grammar_bn(GRAMMAR_V27) + _grammar_bn_bg28()
     fut, opt, mins = [], [], []
@@ -1499,6 +1623,103 @@ def _grammar_bg28(agent: str) -> list:
     for row in rows:
         for u in universes_for(agent, row[2], row[0]):
             extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+def _bg29_idx_rows(agent: str, blocks: list, instruments: tuple) -> list:
+    """Index daily blocks as index futures (every futures exit, next open) and as options (BG28_DIRECTIONAL x weekly /
+    monthly x every options exit), 7-tuples (the bg28 index layout)."""
+    rows = []
+    for b in blocks:
+        for inst in instruments:
+            for p in b.combos():
+                if agent in ("futures", AGENT_BN):
+                    for ex in _exits("futures"):
+                        rows.append((inst, "fut", b.name, p, "next_open", ex, ""))
+                if agent in ("options", AGENT_BN):
+                    for st in BG28_DIRECTIONAL:
+                        for exp in OPTION_EXPIRY:
+                            for ex in _exits("options"):
+                                rows.append((inst, "opt", b.name, p, "close", ex, f"{st}:{exp}"))
+    return rows
+
+
+def _bg29_minute_exits(agent: str, ready: str) -> list:
+    """The agent's minute exits from `ready` (a time exit > 30 minutes after it) + its trailing and ATR-trailing exits."""
+    out = [ex for ex in _exits(agent) if not (ex[0] == "time" and ENTRY_ALL[ex[1]] <= ENTRY_ALL[ready] + 30)]
+    return out + TRAIL_EXITS[agent] + ATR_EXITS[agent]
+
+
+def _grammar_bn_bg29() -> list:
+    """The BANKNIFTY agent's bg29 sentences: BLOCKS_BG29_BN (BANK NIFTY's own closes) as BANKNIFTY futures (1 lot) and
+    options (c10), and BLOCKS_BG29_IDXMIN on BANKNIFTY futures (index-minute + scalping exits, from the ready time)."""
+    rows = [row + ("INDEX", SIZE_C10 if row[1] == "opt" else SIZE_LEGACY)
+            for row in _bg29_idx_rows(AGENT_BN, BLOCKS_BG29_BN, ("BANKNIFTY",))]
+    for b in BLOCKS_BG29_IDXMIN:
+        for p in b.combos():
+            for ex in IDX_MIN_EXITS + _exits("scalping"):
+                rows.append(("BANKNIFTY", "fut", b.name, p, b.ready, ex, "", "INDEX", SIZE_LEGACY))
+    return rows
+
+
+def _grammar_bg29(agent: str) -> list:
+    """bg28 byte for byte, then (builder/v32):
+      swing      BLOCKS_BG29 under bg1's daily rules (both sides, every exit)
+      futures    BLOCKS_BG29 sell side under bg1's rules + buy side as stock-futures longs; BLOCKS_BG29_IDX as NIFTY /
+                 BANKNIFTY futures (every futures exit); BLOCKS_BG29_IDXMIN on NIFTY / BANKNIFTY futures (IDX_MIN_EXITS)
+      intraday   BLOCKS_BG29 the next morning (09:15 / 09:20); BLOCKS_BG29_MIN from each block's ready time (every
+                 intraday exit + the trailing / ATR-trailing exits); then the trailing / ATR-trailing exits for every
+                 BG29_TRAIL_BLOCKS sentence of bg28 (one per distinct sentence without its exit, bg28's order)
+      scalping   BLOCKS_BG29_MIN (scalping exits + trailing / ATR-trailing within 30 minutes) and the same trail rows
+      options    BLOCKS_BG29_IDX on NIFTY / BANKNIFTY, BG28_DIRECTIONAL, weekly / monthly, every exit
+    (the BANKNIFTY agent: _grammar_bn_bg29)"""
+    base = grammar(agent, GRAMMAR_V28)
+    rows = []
+    if agent in ("swing", "futures"):
+        rows += _grammar_bg1(agent, BLOCKS_BG29)
+    if agent == "futures":
+        for b in BLOCKS_BG29:
+            if b.side != "long":
+                continue
+            for p in b.combos():
+                for ex in _exits(agent):
+                    rows.append(("STOCKS", "fut", b.name, p, "next_open", ex, ""))
+        for b in BLOCKS_BG29_IDXMIN:
+            for inst in ("NIFTY", "BANKNIFTY"):
+                for p in b.combos():
+                    for ex in IDX_MIN_EXITS:
+                        rows.append((inst, "fut", b.name, p, b.ready, ex, ""))
+    if agent in ("futures", "options"):
+        rows += _bg29_idx_rows(agent, BLOCKS_BG29_IDX, ("NIFTY", "BANKNIFTY"))
+    if agent == "intraday":
+        for b in BLOCKS_BG29:
+            for p in b.combos():
+                for en in ("o0915", "o0920"):
+                    for ex in _exits(agent):
+                        if ex[0] == "time" and ENTRY_MIN[ex[1]] <= ENTRY_MIN[en] + 30:
+                            continue
+                        rows.append(("STOCKS", "mis", b.name, p, en, ex, ""))
+    if agent in ("intraday", "scalping"):
+        for b in BLOCKS_BG29_MIN:
+            for p in b.combos():
+                for ex in _bg29_minute_exits(agent, b.ready):
+                    rows.append(("STOCKS", "mis", b.name, p, b.ready, ex, ""))
+    extra = []
+    for row in rows:
+        for u in universes_for(agent, row[2], row[0]):
+            extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    if agent in ("intraday", "scalping"):
+        seen = set()
+        for row in base:
+            inst, prod, block, p, entry, _ex, st, u, size = row
+            if block not in BG29_TRAIL_BLOCKS or inst != "STOCKS":
+                continue
+            k = (inst, prod, block, p, entry, st, u, size)
+            if k in seen:
+                continue
+            seen.add(k)
+            for ex in TRAIL_EXITS[agent] + ATR_EXITS[agent]:
+                extra.append((inst, prod, block, p, entry, ex, st, u, size))
     return base + extra
 
 
