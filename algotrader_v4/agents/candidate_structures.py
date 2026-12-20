@@ -245,12 +245,21 @@ class ExpiryStructureAgent(CS.ExpiryStraddleAgent):
 
     @serialized
     async def check_stops(self) -> list[str]:
-        if self.COMB_STOP is None:
-            return []
         now = self._now()
         today, t = now.date(), now.time().replace(tzinfo=None)
         legs = [p for p in self.positions() if p.meta.get("expiry") == today.isoformat()]
-        if not legs or t >= self.EXIT_T or t < self.ENTRY_DEADLINE:
+        if not legs or t >= self.EXIT_T:
+            return []
+        # an aborted entry whose unwind left legs open (status failed): retry closing them every minute, whatever
+        # the strategy's stop rule (shorts first, a long kept while its short is open)
+        aborted = [p for p in legs if (self.structures.get(p.group) or {}).get("status") == "failed"]
+        if aborted:
+            qa = await asyncio.to_thread(VD.quotes, [f"NFO:{p.symbol}" for p in aborted])
+            done = self._close_all(aborted, qa, "partial_structure: unwound (retry)")
+            legs = [p for p in legs if p not in aborted]
+            if not legs:
+                return done
+        if self.COMB_STOP is None or t < self.ENTRY_DEADLINE:
             return []
         q = await asyncio.to_thread(VD.quotes, [f"NFO:{p.symbol}" for p in legs])
         note = f"combined stop {self.COMB_STOP:.0%} of the credit"

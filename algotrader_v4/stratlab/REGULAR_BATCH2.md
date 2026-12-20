@@ -163,6 +163,13 @@ rules do not survive about Rs 750 of futures costs per round trip.
 | DUALMOM_MKT | + market filter | 1,220 | +3,36,667 | 1.08 | +3.2 L | +1.4 L | yes | 340, **-1,16,886**, 0.90 | yes | no (FINAL) |
 | NIFTY_TOM | NIFTY future, buy the month's last open, sell the 4th session's open (raw net) | 167 | +2,80,008 | 1.32 | +19 k | +94 k | no | - | yes | no (cannot reach 150 trades) |
 
+**Erratum (20 Dec 2026, code review of PR #80; result not re-run):** `run_swing_rule` DUALMOM drops a stock from the
+month's ranking when its open on the NEXT rebalance day is missing (`np.isnan(o[:, b])`), so the selection used
+data unknown at entry (a delisted / suspended name was replaced by the 11th-ranked one). The bias can only favour
+the rule (it removes names that disappear); both DUALMOM variants were rejected anyway (DUALMOM PF 0.99, DUALMOM_MKT
+failed its FINAL), so no conclusion changes. The pre-registered code is left as run; a re-test must rank on
+information at `a` only and handle a missing exit separately.
+
 DSR: WEINSTEIN 0.0001; every other row 0.0.
 
 ## 5. Passers that were NOT made into agents

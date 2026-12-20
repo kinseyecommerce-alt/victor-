@@ -6363,6 +6363,10 @@ def t_structures_stop_keeps_hedge_and_finishes():
             out = asyncio.run(a.decide_and_enter())
         assert out == out and sorted(x.symbol for x in a.positions()) == sorted([wc, lc]), \
             [x.symbol for x in a.positions()]
+        # the next minute's stop job retries the aborted structure although the condor has no stop rule
+        clk[0] = _vs_at(S, 9, 21, 15)
+        done = asyncio.run(a.check_stops())
+        assert done == [wc, lc] and not a.positions(), done
 
 
 run("regular batch 2 structures (JADE-exp, IC_WIDE-exp): strikes / size / combined stop == regular_batch2's engine",
