@@ -211,9 +211,19 @@ class ExpiryStructureAgent(CS.ExpiryStraddleAgent):
         self._mark_closed(pos.group)
         return net
 
+    def _hedge_open(self, long_pos: ValidatedPosition, legs: list[ValidatedPosition]) -> bool:
+        """True while a short leg of the same option type (the one this long protects) is still open."""
+        typ = long_pos.meta.get("opt")
+        return any(p.side == "SELL" and p.meta.get("opt") == typ and self._still_open(p) for p in legs)
+
     def _close_all(self, legs: list[ValidatedPosition], q: dict, note: str) -> list[str]:
+        """Buy back the shorts first; sell a long only once no short of its option type is left open, so a short
+        whose quote is missing or whose buy-back failed keeps its wing (never a naked short; the next run retries)."""
         done = []
         for p in sorted(legs, key=lambda p: 0 if p.side == "SELL" else 1):     # shorts first
+            if p.side != "SELL" and self._hedge_open(p, legs):
+                self._skip(p.symbol, "hedge_kept:short_open", stage="exit")
+                continue
             x = (q or {}).get(p.symbol) or {}
             if not (float(x.get("ask") or 0) > 0 or float(x.get("bid") or 0) > 0 or float(x.get("ltp") or 0) > 0):
                 self._skip(p.symbol, "no_data:exit_quote", stage="exit")
@@ -221,6 +231,17 @@ class ExpiryStructureAgent(CS.ExpiryStraddleAgent):
             if self._buy_back(p, x, note) is not None:
                 done.append(p.symbol)
         return done
+
+    def _unwind(self, filled: list[ValidatedPosition], lq: dict, kind: str) -> None:
+        """A failed entry: buy back the filled shorts first, then sell only the longs no open short still needs."""
+        if filled:
+            logger.critical("[{}] {} — closing {} filled leg(s)", self.name, kind, len(filled))
+        for pos in sorted(filled, key=lambda p: 0 if p.side == "SELL" else 1):
+            if pos.side != "SELL" and self._hedge_open(pos, filled):
+                self._skip(pos.symbol, "hedge_kept:short_open", stage="entry")
+                continue
+            self._deviation(kind, pos.symbol, "unwound")
+            self._buy_back(pos, lq.get(pos.symbol) or {}, f"{kind}: unwound", kind=kind)
 
     @serialized
     async def check_stops(self) -> list[str]:
@@ -231,10 +252,16 @@ class ExpiryStructureAgent(CS.ExpiryStraddleAgent):
         legs = [p for p in self.positions() if p.meta.get("expiry") == today.isoformat()]
         if not legs or t >= self.EXIT_T or t < self.ENTRY_DEADLINE:
             return []
+        q = await asyncio.to_thread(VD.quotes, [f"NFO:{p.symbol}" for p in legs])
+        note = f"combined stop {self.COMB_STOP:.0%} of the credit"
+        sts = [self.structures.get(g) for g in {p.group for p in legs}]
+        if any(st and st.get("stopping") for st in sts):
+            # the structure already stopped: close every remaining leg without re-testing the trigger (a leg closed
+            # earlier changes the remaining legs' credit and P&L, so the trigger could vanish with a leg still open)
+            return self._close_all(legs, q, note)
         now_m = now.hour * 60 + now.minute
         end = self.EXIT_T.hour * 60 + self.EXIT_T.minute
         start = min(int(p.meta.get("stop_from") or 0) for p in legs)
-        q = await asyncio.to_thread(VD.quotes, [f"NFO:{p.symbol}" for p in legs])
         closes = []
         for p in legs:
             try:
@@ -249,7 +276,10 @@ class ExpiryStructureAgent(CS.ExpiryStraddleAgent):
             return []
         if m >= 0 and now_m - m > 1:
             self._deviation("stop_fill_lag", "*", f"{now_m - m} min after the triggering bar")
-        return self._close_all(legs, q, f"combined stop {self.COMB_STOP:.0%} of the credit")
+        for st in sts:
+            if st is not None:
+                st["stopping"] = now_m if m < 0 else m                        # persisted with the structure
+        return self._close_all(legs, q, note)
 
     @serialized
     async def exit_due(self) -> list[str]:

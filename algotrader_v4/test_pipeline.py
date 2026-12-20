@@ -6326,10 +6326,51 @@ def t_structures_live_path():
         assert not _vs_orders("VAL-ICW-B") and not _vs_orders("VAL-ICW-S")
 
 
+def t_structures_stop_keeps_hedge_and_finishes():
+    """Codex review of PR #80: (1) a jade combined stop whose short-CE buy-back has no quote closes the PE but KEEPS the
+    long CE (its hedge), and (2) the next minute closes the remaining legs without re-testing the trigger, although
+    the remaining short CE + long CE alone no longer reach it. A failed entry unwind keeps a long whose short is open."""
+    S = _STX_DAY
+    jp, jc, jl = _vs_tsym("PE", 24_750, S), _vs_tsym("CE", 25_150, S), _vs_tsym("CE", 25_250, S)
+    with _stx_env(_vs_at(S, 9, 20, 2), cls=_STC.JadeLizardAgent) as (a, clk, p, qfn):
+        asyncio.run(a.decide_and_enter())
+        assert len(a.positions()) == 3
+        full = qfn[0]
+        qfn[0] = lambda ins: {k: v for k, v in full(ins).items() if k != jc}         # the short CE has no quote
+        clk[0] = _vs_at(S, 10, 2, 15)
+        c = {jp: [(600, 180.0), (601, 201.0)], jc: [(600, 100.0)], jl: [(600, 100.0)]}
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d, *_: c.get(sym, [])):
+            done = asyncio.run(a.check_stops())
+            assert done == [jp], done
+            assert sorted(x.symbol for x in a.positions()) == sorted([jc, jl]), "the long CE stays on the short CE"
+            assert a.structures[f"JDL-{S:%Y%m%d}"].get("stopping") == 601
+            qfn[0] = full                                                               # quotes back; trigger gone
+            clk[0] = _vs_at(S, 10, 3, 15)
+            done = asyncio.run(a.check_stops())
+        assert done == [jc, jl] and not a.positions(), done
+    # unwind (condor: wings, then short CE, then short PE): the short PE's sale fails and the short CE's buy-back
+    # fails -> the long CE stays on its open short CE, the long PE is sold
+    wc, wp, lc, lp = (_vs_tsym("CE", 25_250, S), _vs_tsym("PE", 24_750, S), _vs_tsym("CE", 25_500, S),
+                      _vs_tsym("PE", 24_500, S))
+    q = _stx_quotes(legs={wc: 30.0, wp: 30.0, lc: 8.0, lp: 8.0})
+    with _stx_env(_vs_at(S, 9, 20, 2), quotes=q, cls=_STC.WideCondorAgent) as (a, clk, p, qfn):
+        real = _STC.paper_marketable
+        def pm(sym, exch, side, *args, **kw):
+            if (sym == wp and side == "SELL") or (sym == wc and side == "BUY"):
+                raise RuntimeError("rejected")
+            return real(sym, exch, side, *args, **kw)
+        with _patch.object(_STC, "paper_marketable", side_effect=pm):
+            out = asyncio.run(a.decide_and_enter())
+        assert out == out and sorted(x.symbol for x in a.positions()) == sorted([wc, lc]), \
+            [x.symbol for x in a.positions()]
+
+
 run("regular batch 2 structures (JADE-exp, IC_WIDE-exp): strikes / size / combined stop == regular_batch2's engine",
     t_structures_equal_the_engine)
 run("regular batch 2 structures LIVE PATH: longs first, jade combined stop closes all legs, condor 15:20 / settlement",
     t_structures_live_path)
+run("regular batch 2 structures: a stopped structure keeps its hedge and closes the rest without a new trigger",
+    t_structures_stop_keeps_hedge_and_finishes)
 
 
 def t_bld_one_position_per_stock():
