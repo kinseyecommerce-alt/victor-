@@ -136,6 +136,11 @@ class Settings(BaseSettings):
     # SELL_ST_30 (agents/candidate_supertrend.py, REGULAR_OPTIONS.md section 5): PAPER only, off by default
     validated_st30_sell_enabled: bool = False           # sell the ATM option against each 30-min Supertrend flip
     validated_st30_sell_dd_kill: float = 150_000.0      # ~1.5 x the study's worst year (2022 -Rs 1.0 L)
+    # regular batch 2 (agents/candidate_structures.py, stratlab/REGULAR_BATCH2.md): PAPER only, off by default
+    validated_jade_exp_enabled: bool = False            # JADE-exp (09:20 expiry-day jade lizard, 100 % credit stop)
+    validated_jade_exp_dd_kill: float = 50_000.0        # ~5 x the study's worst day (-Rs 10.4 k)
+    validated_icwide_exp_enabled: bool = False          # IC_WIDE-exp (09:20 expiry-day 1 % / 2 % iron condor)
+    validated_icwide_exp_dd_kill: float = 300_000.0     # ~3 x the study's worst day (-Rs 1.04 L)
     # the builder's promoted strategies (agents/builder_promoted.py), off by default
     validated_builder_promoted_enabled: bool = False
     validated_builder_promoted_max_gross: float = 5_000_000.0   # all promoted strategies together, open at once

@@ -5522,6 +5522,7 @@ run("builder promoted strategies: live decisions == the builder engine on the 3-
 
 section("CANDIDATE AGENT — STRADDLE920-sl50-expiry NIFTY expiry-day 09:20 straddle (agents/candidate_straddle.py)")
 import agents.candidate_straddle as _STX
+import agents.candidate_structures as _STC
 from stratlab import straddle920 as _S920
 
 
@@ -5594,6 +5595,7 @@ def _stx_env(now, quotes=None, bars=None, settle=None, cls=None):
         _bs_va._agent_enabled[a.name] = True
         try:
             with _patch.object(_STX, "now_ist", side_effect=lambda: clk[0]), \
+                 _patch.object(_STC, "now_ist", side_effect=lambda: clk[0]), \
                  _patch.object(_perf_mod, "now_ist", side_effect=lambda: clk[0]), \
                  _patch.object(_pb, "now_ist", side_effect=lambda: clk[0]), \
                  _patch.object(_perf_mod, "performance", p), \
@@ -6175,6 +6177,159 @@ def t_st30_live_path():
 
 run("Supertrend 30-min option sell LIVE PATH: flip entries, 30 % stop, flip exit, 15:15 exit, LIVE refused",
     t_st30_live_path)
+
+
+from stratlab import regular_batch2 as _RB2
+
+
+def _stc_day(r):
+    """A synthetic NIFTY expiry session for the structure agents: a random-walk spot and random minute paths for every
+    50-point strike within 2,000 points (prices falling with distance from the spot)."""
+    import numpy as _np
+    g = _np.random.default_rng(r.randrange(1 << 30))
+    s0 = r.uniform(24_400, 25_600)
+    c = s0 * _np.exp(_np.cumsum(g.normal(0, 0.0007, _ROE.NMIN)))
+    o = _np.concatenate([[s0], c[:-1]])
+    spot = {"o": o, "h": _np.maximum(o, c), "l": _np.minimum(o, c), "c": c}
+    chain = {}
+    for k in range(int(s0 // 50) * 50 - 2_000, int(s0 // 50) * 50 + 2_050, 50):
+        for typ in ("CE", "PE"):
+            p0 = max(0.5, 120.0 * _np.exp(-abs(k - s0) / 250.0) * r.uniform(0.7, 1.3))
+            cl = _np.maximum(0.05, p0 * _np.exp(_np.cumsum(g.normal(0.0005, 0.02, _ROE.NMIN))))
+            op = _np.concatenate([[p0], cl[:-1]])
+            hi = _np.maximum(op, cl) * (1 + _np.abs(g.normal(0, 0.02, _ROE.NMIN)))
+            lo = _np.minimum(op, cl) * (1 - _np.abs(g.normal(0, 0.02, _ROE.NMIN)))
+            chain[(k, typ)] = {"o": _np.round(op, 2), "h": _np.round(hi, 2), "l": _np.round(lo, 2),
+                               "c": _np.round(cl, 2)}
+    return _ROE.Day(sym="NIFTY", day="2026-01-06", expiry="2026-01-06", dte=0, spot=spot, chain=chain)
+
+
+def t_structures_equal_the_engine():
+    """JADE-exp and IC_WIDE-exp: the agents' strikes, size and (jade) combined stop, checked minute by minute on the
+    completed closes as live, give regular_batch2's engine result on 200 random sessions each."""
+    import random as _rnd
+    J, W = _STC.JadeLizardAgent, _STC.WideCondorAgent
+    assert (J.KIND, J.SIZING, J.COMB_STOP, J.ENTRY_T, J.EXIT_T) == ("JADE", "sell", 1.0, _ortime(9, 20), _ortime(15, 15))
+    assert (W.KIND, W.SIZING, W.COMB_STOP, W.ENTRY_T, W.EXIT_T) == ("IC_WIDE", "defined", None, _ortime(9, 20),
+                                                                      _ortime(15, 20))
+    assert _STC.LAB_FINGERPRINT == "667a459a6e0c8055", _STC.LAB_FINGERPRINT
+    lot = _ROE.lot_size("NIFTY", date(2026, 1, 6))
+    r = _rnd.Random(31)
+    n_stop = n_trades = 0
+    for kind, cls, pfn in (("JADE", J, _RB2.p_jade), ("IC_WIDE", W, _RB2.p_ic_wide)):
+        for _ in range(200):
+            d = _stc_day(r)
+            plan = pfn(d)
+            eng = _RB2.strat(kind)(d)
+            if eng is None:
+                continue
+            n_trades += 1
+            m0, m1 = plan.entry, plan.exit
+            spot = _ROE.spot_at(d, m0)                        # = the NIFTY 50 quote at 09:20
+            legs = _STC.structure_legs(kind, spot)
+            assert legs == [(lg.typ, lg.strike, lg.side) for lg in plan.legs], (legs, plan.legs)
+            arrs = [d.leg(k, o) for o, k, _ in legs]
+            ent = [float(a["o"][m0]) for a in arrs]
+            assert _STC.structure_qty(kind, spot, lot, legs, ent) == eng["qty"] == _ROE.units(d, plan, ent)
+            trig = None
+            if cls.COMB_STOP is not None:
+                # live: checked every minute on the bars completed by then; the check is causal, so the first minute
+                # that triggers = the trigger on all bars, and the bars before it never trigger
+                allc = [[(555 + m, float(a["c"][m])) for m in range(_ROE.NMIN)] for a in arrs]
+                sides = [sd for _o, _k, sd in legs]
+
+                def live(now):
+                    return _STC.struct_comb_trigger([cs[:now - 555] for cs in allc], ent, sides, cls.COMB_STOP,
+                                                    555 + m0, 555 + m1)
+                mm = live(555 + m1)
+                if mm is not None:
+                    assert live(mm) is None and live(mm + 1) == mm, mm
+                    trig = mm - 555
+            assert (trig is not None) == (eng["reason"] == "comb_stop"), (trig, eng["reason"])
+            ex = m1 if trig is None else trig + 1
+            assert ex == eng["exit_m"], (trig, eng["exit_m"])
+            g = 0.0
+            for (o, k, sd), a in zip(legs, arrs):
+                p0, p1 = float(a["o"][m0]), float(a["o"][ex])
+                fin = p0 + sd * _ROE.haircut(p0)
+                out = p1 + _ROE.haircut(p1) if sd < 0 else p1 - _ROE.haircut(p1)
+                g += (fin - out if sd < 0 else out - fin) * eng["qty"]
+            assert abs(g - eng["gross"]) < 0.05, (kind, g, eng)
+            n_stop += trig is not None
+    assert n_trades >= 390 and n_stop > 20, (n_trades, n_stop)
+
+
+def t_structures_live_path():
+    """Jade: 09:20 on an expiry day buys the long CE first, then sells the 1 % OTM PE and the CE >= s x 1.005; size 1
+    lot (Rs 5 L margin at 2 shorts x 12 % of 25,000 x 65); the combined stop closes every leg (shorts first) once the
+    loss on completed closes reaches the credit. Wide condor: wings bought, shorts sold, Rs 1 L of maximum loss = 7
+    lots, no stop, all four legs out at 15:20; settlement uses each leg's own side."""
+    S = _STX_DAY
+    jp, jc, jl = _vs_tsym("PE", 24_750, S), _vs_tsym("CE", 25_150, S), _vs_tsym("CE", 25_250, S)
+    with _stx_env(_vs_at(S, 9, 20, 2), cls=_STC.JadeLizardAgent) as (a, clk, p, qfn):
+        out = asyncio.run(a.decide_and_enter())
+        assert sorted(out["opened"]) == sorted([jp, jc, jl]), out
+        assert out["opened"][0] == jl, "the long leg is bought first"
+        buys, sells = _vs_orders("VAL-JDL-B"), _vs_orders("VAL-JDL-S")
+        assert len(buys) == 1 and len(sells) == 2 and all(o["quantity"] == 65 and o["product"] == "NRML"
+                                                          for o in buys + sells), (buys, sells)
+        legs = {x.symbol: x for x in a.positions()}
+        assert legs[jl].side == "BUY" and legs[jp].side == "SELL" and legs[jl].entry_px == 100.5
+        # credit = 100 + 100 - 100 = 100 (entry refs = the LTPs); the stop is a loss of 100 on the closes
+        clk[0] = _vs_at(S, 10, 1, 15)
+        c = {jp: [(600, 180.0)], jc: [(600, 100.0)], jl: [(600, 100.0)]}
+        with _patch.object(_STX, "leg_bars", side_effect=lambda sym, d, *_: c.get(sym, [])):
+            assert asyncio.run(a.check_stops()) == [] and len(a.positions()) == 3      # loss 80 < 100
+            c[jp].append((601, 201.0))                                                  # loss 101 >= 100
+            clk[0] = _vs_at(S, 10, 2, 15)
+            done = asyncio.run(a.check_stops())
+        assert sorted(done) == sorted([jp, jc, jl]) and done[-1] == jl and not a.positions(), done
+        assert a.structures[f"JDL-{S:%Y%m%d}"]["status"] == "closed"
+        x = [o for o in _vs_orders("VAL-JDL-X")]
+        assert {o["tradingsymbol"]: o["transaction_type"] for o in x} == {jp: "BUY", jc: "BUY", jl: "SELL"}
+        assert len([t for t in p.trades if t["strategy"] == "opt_jade_exp"]) == 3
+        assert asyncio.run(a.decide_and_enter())["reason"] == "already_entered"
+    wc, wp, lc, lp = (_vs_tsym("CE", 25_250, S), _vs_tsym("PE", 24_750, S), _vs_tsym("CE", 25_500, S),
+                      _vs_tsym("PE", 24_500, S))
+    q = _stx_quotes(legs={wc: 30.0, wp: 30.0, lc: 8.0, lp: 8.0})
+    with _stx_env(_vs_at(S, 9, 20, 2), quotes=q, cls=_STC.WideCondorAgent, settle=25_300.0) as (a, clk, p, qfn):
+        out = asyncio.run(a.decide_and_enter())
+        assert sorted(out["opened"]) == sorted([wc, wp, lc, lp]) and set(out["opened"][:2]) == {lc, lp}, out
+        assert all(x.qty == 7 * 65 for x in a.positions())     # credit 44, max loss 206 -> 1 L // (206 x 65) = 7
+        clk[0] = _vs_at(S, 11, 0, 15)
+        assert asyncio.run(a.check_stops()) == []               # no stop
+        clk[0] = _vs_at(S, 15, 15, 0)
+        assert asyncio.run(a.exit_due()) == []                  # its exit is 15:20
+        # the process was down at 15:20: after 15:30 every leg settles at intrinsic with its own side
+        clk[0] = _vs_at(S, 15, 41)
+        assert len(asyncio.run(a.exit_due())) == 4 and not a.positions()
+        rows = {t["symbol"]: t for t in p.trades if t["strategy"] == "opt_icwide_exp"}
+        assert rows[wc]["exit"] == 50.0 and rows[lc]["exit"] == 0.0 and rows[wp]["exit"] == 0.0
+        assert rows[wc]["side"] == "SELL" and rows[lc]["side"] == "BUY"
+        assert abs(rows[wc]["gross"] - (29.5 - 50.0) * 455) < 0.01 and abs(rows[lc]["gross"] - (0.0 - 8.5) * 455) < 0.01
+        assert a.deviations.get("missed_exit") == 4
+    # not an expiry day / off by default / LIVE refused / a missing leg quote: nothing
+    with _stx_env(_vs_at(date(2026, 11, 16), 9, 20, 2), cls=_STC.WideCondorAgent) as (a, clk, p, qfn):
+        assert asyncio.run(a.decide_and_enter())["reason"] == "not_expiry_day"
+    with _stx_env(_vs_at(S, 9, 20, 2), cls=_STC.JadeLizardAgent) as (a, clk, p, qfn):
+        settings.validated_jade_exp_enabled = False
+        assert asyncio.run(a.decide_and_enter())["reason"] == "kill_switch"
+        settings.validated_jade_exp_enabled = True
+        settings.trading_mode = "LIVE"
+        try:
+            assert asyncio.run(a.decide_and_enter())["reason"] == "live_mode_refused"
+        finally:
+            settings.trading_mode = "PAPER"
+    with _stx_env(_vs_at(S, 9, 20, 2), quotes=_stx_quotes(legs={wc: 30.0, wp: 30.0, lc: 8.0}),
+                  cls=_STC.WideCondorAgent) as (a, clk, p, qfn):
+        assert asyncio.run(a.decide_and_enter())["reason"] == "no_data:leg_quote" and not a.positions()
+        assert not _vs_orders("VAL-ICW-B") and not _vs_orders("VAL-ICW-S")
+
+
+run("regular batch 2 structures (JADE-exp, IC_WIDE-exp): strikes / size / combined stop == regular_batch2's engine",
+    t_structures_equal_the_engine)
+run("regular batch 2 structures LIVE PATH: longs first, jade combined stop closes all legs, condor 15:20 / settlement",
+    t_structures_live_path)
 
 
 def t_bld_one_position_per_stock():
