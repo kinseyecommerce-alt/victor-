@@ -240,6 +240,24 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   `validated_st30_exit` 15:15-15:25. Settings `VALIDATED_ST30_SELL_ENABLED` (default false), `_DD_KILL` 150,000.
   PAPER only.
 
+#### Candidate agents: regular batch 2 structures (`agents/candidate_structures.py`, keys `opt_jade_exp`, `opt_icwide_exp`)
+
+- Added 20 Dec 2026 at the owner's request ("create more regular strategies like this"): of the 85 pre-registered
+  variants of `stratlab/regular_batch2.py` (`stratlab/REGULAR_BATCH2.md`: option structures, index pivot / indicator
+  intraday rules as one futures lot, named swing rules; global N 200,085) the two option passers judged robust (screen,
+  FINAL, half the years positive, daily-net corr < 0.70 with opt_straddle_cost / _re / opt_st30_sell; DSR 0 -> NOT
+  PROVEN). `ExpiryStructureAgent(ExpiryStraddleAgent)`: on a NIFTY expiry day at 09:20 (s = NIFTY 50 quote) long legs
+  bought first, then shorts sold (all or nothing, `partial_structure` unwind); exits buy back shorts first.
+  `JadeLizardAgent` = JADE-exp (short 1 % OTM PE, short CE >= s x 1.005, long CE +100; Rs 5 L margin at 2 shorts x 12 %
+  of spot; combined stop at a loss of 100 % of the credit on completed closes / LTPs = pure `struct_comb_trigger`; out
+  15:15; +Rs 58 k PF 1.40, FINAL PF 2.25). `WideCondorAgent` = IC_WIDE-exp (short 1 % / long 2 % OTM CE + PE; Rs 1 L
+  max loss; no stop; out 15:20; +Rs 2.39 L PF 1.34, FINAL PF 1.14, worst day -Rs 1.04 L). Pure `structure_legs` /
+  `structure_qty`; parity `t_structures_equal_the_engine`, live path `t_structures_live_path`. Jobs: REG_0920 entry
+  09:20:02, the stc/str stops (every minute) and exit (15:15 / 15:20) jobs; in `OPTION_AGENTS` (settlement uses each
+  leg's own side). Settings `VALIDATED_JADE_EXP_ENABLED` (`_DD_KILL` 50,000) / `VALIDATED_ICWIDE_EXP_ENABLED`
+  (`_DD_KILL` 300,000), default false. PRS12-exp and WEINSTEIN also met the add rule but were not added (weak FINAL /
+  concentrated, survivorship; REGULAR_BATCH2.md section 5). PAPER only.
+
 #### Candidate agent: the builder's promoted strategies (`agents/builder_promoted.py`, key `bld_promoted`)
 
 - Added 25 Nov 2026: reads `builder.Builder(...).state()["promoted"]` at run time and trades every promoted strategy

@@ -169,6 +169,8 @@ class AgentEnablesRequest(BaseModel):
     opt_straddle_late: bool | None = None  # VALIDATED_STRADDLE_LATE_ENABLED
     opt_straddle_comb: bool | None = None  # VALIDATED_STRADDLE_COMB_ENABLED
     opt_st30_sell: bool | None = None      # VALIDATED_ST30_SELL_ENABLED
+    opt_jade_exp: bool | None = None       # VALIDATED_JADE_EXP_ENABLED
+    opt_icwide_exp: bool | None = None     # VALIDATED_ICWIDE_EXP_ENABLED
     pead_h60: bool | None = None      # VALIDATED_PEAD_ENABLED stays the master flag
 
 

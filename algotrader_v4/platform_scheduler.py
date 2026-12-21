@@ -48,8 +48,9 @@ from ist_clock import now_ist as _now_ist   # tz-aware IST: the container clock 
 
 OPTION_AGENTS = ("vrp_winged", "vrp_naked", "opt_ic2510", "opt_wcfri",
                  "opt_straddle_exp", "opt_straddle_cost", "opt_straddle_re", "opt_straddle_late",
-                 "opt_straddle_comb", "opt_st30_sell", "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
-REG_0920 = ("opt_straddle_cost", "opt_straddle_re", "opt_straddle_comb")       # 09:20 expiry-day straddle entries
+                 "opt_straddle_comb", "opt_st30_sell", "opt_jade_exp", "opt_icwide_exp", "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
+REG_0920 = ("opt_straddle_cost", "opt_straddle_re", "opt_straddle_comb",
+            "opt_jade_exp", "opt_icwide_exp")                                  # 09:20 expiry-day entries (+ structures)
 REG_STRADDLES = REG_0920 + ("opt_straddle_late",)                              # their stops + exits (and 14:30 stl's)
 VALIDATED_DOW = "mon-sun"    # validated jobs gate on is_trading_day (weekend Budget sessions included)
 
@@ -116,6 +117,8 @@ class PlatformScheduler:
                             day_of_week=VALIDATED_DOW, id="validated_str_reentry", misfire_grace_time=60)
         self._sched.add_job(self._validated_reg_exit, "cron", hour=15, minute="6,8,11,15,17,20,22,25", second=0,
                             day_of_week=VALIDATED_DOW, id="validated_stc_str_exit", misfire_grace_time=120)
+        # regular batch 2 (REGULAR_BATCH2.md): opt_jade_exp / opt_icwide_exp enter with validated_stc_str_entry (REG_0920),
+        # jade's combined stop rides the stops job, their 15:15 / 15:20 exits the exit job
         # second regular set (REGULAR_OPTIONS.md section 4): STRCOMBSL30-exp (stm) rides the jobs above; STR1430_SL40-exp
         # (stl) enters at 14:30 on an expiry day, its stops and 15:20 exit ride the stc/str stop and exit jobs
         self._sched.add_job(self._validated_stl_entry, "cron", hour=14, minute=30, second=0, day_of_week=VALIDATED_DOW,

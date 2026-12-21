@@ -48,6 +48,8 @@ STRATEGY_LABELS = {
     "opt_straddle_late": "NIFTY expiry-day 14:30 straddle (candidate)",
     "opt_straddle_comb": "NIFTY expiry-day straddle, combined stop (candidate)",
     "opt_st30_sell": "NIFTY 30-min Supertrend option sell (candidate)",
+    "opt_jade_exp": "NIFTY expiry-day jade lizard (candidate)",
+    "opt_icwide_exp": "NIFTY expiry-day wide iron condor (candidate)",
     "pead_h60": "Post-earnings drift 60d (candidate)",
 }
 
