@@ -2613,6 +2613,11 @@ from stratlab import tests_regular_batch3 as _trb3  # noqa: E402
 for _n, _f in _trb3.TESTS:
     run(_n, _f)
 
+section("STRATLAB: regular batch 4 - expiry-day option selling (stratlab/regular_batch4.py, research only)")
+from stratlab import tests_regular_batch4 as _trb4  # noqa: E402
+for _n, _f in _trb4.TESTS:
+    run(_n, _f)
+
 section("OPTION BAR ARCHIVER (option_bar_archiver.py, OPTION_BAR_ARCHIVER_ENABLED default off)")
 import test_option_bar_archiver as _toba  # noqa: E402
 for _n, _f in _toba.TESTS:
