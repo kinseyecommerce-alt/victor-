@@ -680,7 +680,9 @@ def sync_forward_test(reg: ShadowRegistry, state: Optional[dict] = None) -> int:
 
 def sync_validated_agents(reg: ShadowRegistry, agents: dict, ledger_rows: Optional[list] = None) -> int:
     """Copy each validated agent's closed paper trades (performance ledger, its frozen VERSION) into its shadow.
-    Strangle legs share a trade_key (the structure group). Skipped for a shadow whose config drifted."""
+    Strangle legs share a trade_key (the structure group). Skipped for a shadow whose config drifted. A
+    SHADOW_PER_FINGERPRINT shadow takes only rows whose position was OPENED on / after its forward_from (row
+    "opened"), so a position carried over from the previous fingerprint never enters the new shadow."""
     if ledger_rows is None:
         from performance import performance
         ledger_rows = list(performance.trades)
@@ -696,6 +698,8 @@ def sync_validated_agents(reg: ShadowRegistry, agents: dict, ledger_rows: Option
         for row in ledger_rows:
             if row.get("strategy") != a.name or str(row.get("version")) != str(a.VERSION):
                 continue
+            if getattr(a, "SHADOW_PER_FINGERPRINT", False) and str(row.get("opened") or "")[:10] < e["forward_from"]:
+                continue        # opened under an earlier fingerprint (or no entry time): not this shadow's trade
             key = str(row.get("oid") or f"{row.get('t')}:{row.get('symbol')}:{row.get('side')}")
             r = reg.record_trade(spec.id, {
                 "key": key, "trade_key": str(row.get("group") or key), "day": str(row.get("t", ""))[:10],

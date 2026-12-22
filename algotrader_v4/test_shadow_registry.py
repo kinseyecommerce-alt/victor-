@@ -382,8 +382,13 @@ def test_per_fingerprint_shadow_registers_a_new_id_instead_of_a_drift():
     assert "config_drift" not in out2.values()
     row = {"strategy": "bld_promoted", "version": "builder-promoted/v1", "symbol": "TCS", "side": "SELL", "qty": 25,
            "entry": 4000.0, "exit": 3990.0, "gross": 250, "cost": 30, "net": 220}
-    rows = [{**row, "t": "2026-11-18T09:20:05", "oid": "B1"}, {**row, "t": "2026-11-25T09:20:05", "oid": "B2"}]
-    assert SR.sync_validated_agents(r, agents, rows) == 1                   # only the new shadow's forward days
+    rows = [{**row, "t": "2026-11-18T09:20:05", "opened": "2026-11-18T09:15:05", "oid": "B1"},
+            {**row, "t": "2026-11-25T09:20:05", "opened": "2026-11-25T09:15:05", "oid": "B2"},
+            # carried over: opened under the old fingerprint, closed after the new shadow's forward_from
+            {**row, "t": "2026-11-24T09:15:05", "opened": "2026-11-19T09:15:05", "oid": "B3"},
+            # no entry time recorded: never copied into a per-fingerprint shadow
+            {**row, "t": "2026-11-26T09:20:05", "oid": "B4"}]
+    assert SR.sync_validated_agents(r, agents, rows) == 1                   # only trades opened in the new shadow
     assert [t["key"] for t in r.trades(new_id[0])] == ["B2"] and r.trades(old_id[0]) == []
     assert r.verify_all()["ok"]
 
