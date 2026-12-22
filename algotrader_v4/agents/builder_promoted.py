@@ -638,6 +638,9 @@ class BuilderPromotedAgent(ValidatedAgent):
     COST_KIND = None                         # ledger trade_cost NSE MIS = equity_mis, the builder's cost kind
     LAB_ID = "builder/promoted"
     VERSION = "builder-promoted/v1"
+    # Its fingerprint follows the builder engine (every engine change moves it, VERSION stays): the shadow registry
+    # keeps one frozen shadow per fingerprint (shadow_registry.agent_spec) instead of a config drift error.
+    SHADOW_PER_FINGERPRINT = True
     LAB_FINGERPRINT = LAB_FINGERPRINT
     LAB_EXPECTATION = {"source": "the builder registry's promoted records (VALIDATION + FINAL references per strategy)",
                        "live_only_guards": {"corporate_action": "a price-adjusting corporate action on the day "

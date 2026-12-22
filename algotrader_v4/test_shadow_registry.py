@@ -360,6 +360,34 @@ def test_enrol_and_sync_without_changing_trading():
     assert r.verify_all()["ok"]
 
 
+def test_per_fingerprint_shadow_registers_a_new_id_instead_of_a_drift():
+    """bld_promoted's fingerprint moves with the builder engine (VERSION unchanged): with SHADOW_PER_FINGERPRINT a new
+    fingerprint is a NEW frozen shadow (no config_drift error), copies only its own forward trades, and the old one
+    stays frozen as it was."""
+    r = _reg()
+    bp = SimpleNamespace(name="bld_promoted", LAB_ID="builder/promoted", VERSION="builder-promoted/v1",
+                         LAB_FINGERPRINT="fpA", product="MIS", scheduled=True, SHADOW_PER_FINGERPRINT=True)
+    agents = {"bld_promoted": bp}
+    with mock.patch.object(SR, "_today", return_value=REG_DAY):
+        out = SR.ensure_enrolled(r, agents)
+    old_id = [k for k in out if k.startswith("bld_promoted@builder-promoted/v1#")]
+    assert len(old_id) == 1 and out[old_id[0]] == "registered", out
+    bp.LAB_FINGERPRINT = "fpB"
+    with mock.patch.object(SR, "_today", return_value=date(2026, 11, 20)), \
+            mock.patch.object(SR.logger, "error") as err:
+        out2 = SR.ensure_enrolled(r, agents)
+    new_id = [k for k in out2 if k.startswith("bld_promoted@")]
+    assert len(new_id) == 1 and new_id != old_id and out2[new_id[0]] == "registered", out2
+    assert not any("bld_promoted" in str(c) for c in err.call_args_list), err.call_args_list
+    assert "config_drift" not in out2.values()
+    row = {"strategy": "bld_promoted", "version": "builder-promoted/v1", "symbol": "TCS", "side": "SELL", "qty": 25,
+           "entry": 4000.0, "exit": 3990.0, "gross": 250, "cost": 30, "net": 220}
+    rows = [{**row, "t": "2026-11-18T09:20:05", "oid": "B1"}, {**row, "t": "2026-11-25T09:20:05", "oid": "B2"}]
+    assert SR.sync_validated_agents(r, agents, rows) == 1                   # only the new shadow's forward days
+    assert [t["key"] for t in r.trades(new_id[0])] == ["B2"] and r.trades(old_id[0]) == []
+    assert r.verify_all()["ok"]
+
+
 def test_daily_job_gated_by_flag_and_paper():
     from config import settings
     with mock.patch.object(settings, "shadow_registry_enabled", False):
