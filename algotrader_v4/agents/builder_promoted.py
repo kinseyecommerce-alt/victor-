@@ -638,6 +638,9 @@ class BuilderPromotedAgent(ValidatedAgent):
     COST_KIND = None                         # ledger trade_cost NSE MIS = equity_mis, the builder's cost kind
     LAB_ID = "builder/promoted"
     VERSION = "builder-promoted/v1"
+    # Its fingerprint follows the builder engine (every engine change moves it, VERSION stays): the shadow registry
+    # keeps one frozen shadow per fingerprint (shadow_registry.agent_spec) instead of a config drift error.
+    SHADOW_PER_FINGERPRINT = True
     LAB_FINGERPRINT = LAB_FINGERPRINT
     LAB_EXPECTATION = {"source": "the builder registry's promoted records (VALIDATION + FINAL references per strategy)",
                        "live_only_guards": {"corporate_action": "a price-adjusting corporate action on the day "
@@ -656,7 +659,8 @@ class BuilderPromotedAgent(ValidatedAgent):
 
     def _ledger_extra(self, pos: ValidatedPosition, exit_px: float) -> dict:
         return {"rule": pos.meta.get("rule"), "tier": tier_of(pos.meta), "gap": pos.meta.get("gap"), "exit_reason": pos.meta.get("exit_reason"),
-                "deadline_min": pos.meta.get("deadline_min")}
+                "deadline_min": pos.meta.get("deadline_min"),
+                "opened": pos.opened}       # entry time: a per-fingerprint shadow copies only trades opened in it
 
     def _stock_qty(self, r: dict, c: G.Candidate, side: int, px: float) -> int:
         """Shares of one stock trade: the candidate's size regime (promoted), or the watchlist tier's fixed Rs per

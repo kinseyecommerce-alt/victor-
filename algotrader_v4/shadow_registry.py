@@ -611,14 +611,20 @@ def forward_test_specs() -> list[ShadowSpec]:
 
 def agent_spec(agent) -> ShadowSpec:
     """A validated agent as a shadow: id = name@VERSION, frozen on its lab fingerprint (a lab change without a
-    VERSION bump is a config drift: its trades are not copied)."""
+    VERSION bump is a config drift: its trades are not copied); name@VERSION#<fingerprint sha> for an agent with
+    SHADOW_PER_FINGERPRINT."""
     lab_id = str(agent.LAB_ID)
     cfg = {"kind": "validated_agent", "agent": agent.name, "version": str(agent.VERSION), "lab_id": lab_id,
            "lab_fingerprint": str(agent.LAB_FINGERPRINT), "product": getattr(agent, "product", ""),
            "fill_model": "agent paper fills: marketable LIMIT at the quote touch (ask/bid), LTP without a touch",
            "max_hold_days": AGENT_MAX_HOLD_DAYS.get(agent.name, 10), "backtest_max_dd": BACKTEST_MAX_DD.get(lab_id),
            "per_trade_notional": 100000 if agent.name in ("auc_fade", "attn_on", "pead_h60") else None}
-    return ShadowSpec(id=f"{agent.name}@{agent.VERSION}", family=lab_id, strategy_ref=f"{type(agent).__module__}:"
+    sid = f"{agent.name}@{agent.VERSION}"
+    if getattr(agent, "SHADOW_PER_FINGERPRINT", False):
+        # an agent whose fingerprint moves with an engine it does not version (bld_promoted): each fingerprint is
+        # its own frozen shadow ("register the change under a new id"); no backfill (forward_from), old ones stay
+        sid += "#" + hashlib.sha256(str(agent.LAB_FINGERPRINT).encode()).hexdigest()[:12]
+    return ShadowSpec(id=sid, family=lab_id, strategy_ref=f"{type(agent).__module__}:"
                       f"{type(agent).__name__}", source="validated_agent", config=cfg)
 
 
@@ -674,7 +680,9 @@ def sync_forward_test(reg: ShadowRegistry, state: Optional[dict] = None) -> int:
 
 def sync_validated_agents(reg: ShadowRegistry, agents: dict, ledger_rows: Optional[list] = None) -> int:
     """Copy each validated agent's closed paper trades (performance ledger, its frozen VERSION) into its shadow.
-    Strangle legs share a trade_key (the structure group). Skipped for a shadow whose config drifted."""
+    Strangle legs share a trade_key (the structure group). Skipped for a shadow whose config drifted. A
+    SHADOW_PER_FINGERPRINT shadow takes only rows whose position was OPENED on / after its forward_from (row
+    "opened"), so a position carried over from the previous fingerprint never enters the new shadow."""
     if ledger_rows is None:
         from performance import performance
         ledger_rows = list(performance.trades)
@@ -690,6 +698,8 @@ def sync_validated_agents(reg: ShadowRegistry, agents: dict, ledger_rows: Option
         for row in ledger_rows:
             if row.get("strategy") != a.name or str(row.get("version")) != str(a.VERSION):
                 continue
+            if getattr(a, "SHADOW_PER_FINGERPRINT", False) and str(row.get("opened") or "")[:10] < e["forward_from"]:
+                continue        # opened under an earlier fingerprint (or no entry time): not this shadow's trade
             key = str(row.get("oid") or f"{row.get('t')}:{row.get('symbol')}:{row.get('side')}")
             r = reg.record_trade(spec.id, {
                 "key": key, "trade_key": str(row.get("group") or key), "day": str(row.get("t", ""))[:10],
