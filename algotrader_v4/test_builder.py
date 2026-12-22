@@ -5218,7 +5218,7 @@ def _bg29_trail(r) -> bool:
 def test_bg29_adds_rules():
     """bg29 = bg28 byte for byte + the bg29 blocks and the trailing / ATR-trailing exits of the bg7-bg20 minute
     blocks; every new sentence is a new bg29 key, no bg28 key changes."""
-    assert G.agents_of("bg29") == G.AGENTS and G.GRAMMAR_VERSION == "bg29"
+    assert G.agents_of("bg29") == G.AGENTS and G.VERSIONS.index("bg29") < G.VERSIONS.index(G.GRAMMAR_VERSION)
     for a in G.AGENTS:
         g28, g29 = G.grammar(a, "bg28"), G.grammar(a, "bg29")
         assert g29[:len(g28)] == g28, a
@@ -5503,8 +5503,8 @@ def test_rule_v32_pinned_and_v31_unchanged():
     r = B.load_rule(B.RULE_FILE_V32)
     assert r["_sha256"] == B.RULE_SHA256_V32 == hashlib.sha256((HERE / "builder_rule_v32.json").read_bytes()).hexdigest()
     assert r["version"] == "builder/v32" and r["supersedes"]["sha256"] == B.RULE_SHA256_V31 and r["written"] == "2026-12-20"
-    assert B.RULES[-1] == ("builder/v32", B.RULE_FILE_V32, B.RULE_SHA256_V32) and B.CURRENT_RULE_SHA256 == B.RULE_SHA256_V32
-    assert r["grammar"]["version"] == "bg29" == G.GRAMMAR_VERSION and r["grammar"]["sha256"] == G.grammar_sha256("bg29")
+    assert ("builder/v32", B.RULE_FILE_V32, B.RULE_SHA256_V32) in B.RULES     # pinned and valid (v33 is current)
+    assert r["grammar"]["version"] == "bg29" and r["grammar"]["sha256"] == G.grammar_sha256("bg29")
     r31 = B.load_rule(B.RULE_FILE_V31)
     assert r31["grammar"]["sha256"] == G.grammar_sha256("bg28"), "bg28 unchanged"
     assert {k: v for k, v in r["grammar"].items() if k not in ("version", "sha256", "price_patterns_and_open_variations")} == \
@@ -5515,6 +5515,267 @@ def test_rule_v32_pinned_and_v31_unchanged():
     assert r["batch"]["size"] == 480 == len(G.agents_of("bg29")) * 4 * r["batch"]["per_cell"]
     assert set(EV.planted_candidates(r)) == set(G.AGENTS)
     assert "44048 new keys, 298236 sentences" in r["grammar"]["price_patterns_and_open_variations"]
+
+
+
+_BG30_WANT = {"intraday": 2304, "scalping": 0, "swing": 2880, "options": 2880, "futures": 1920, G.AGENT_BN: 1680}
+_BG30_ALL = G.BLOCKS_BG30 + G.BLOCKS_BG30_IDX + G.BLOCKS_BG30_BN
+
+
+def test_bg30_adds_rules():
+    """bg30 = bg29 byte for byte + the Aroon / TRIX / Vortex / Hull / CMF / force-index stock blocks and the TRIX /
+    Hull / rate-of-change index blocks; every new sentence is a new bg30 key, no bg29 key changes."""
+    assert G.agents_of("bg30") == G.AGENTS and G.GRAMMAR_VERSION == "bg30"
+    for a in G.AGENTS:
+        g29, g30 = G.grammar(a, "bg29"), G.grammar(a, "bg30")
+        assert g30[:len(g29)] == g29, a
+        assert len(g30) - len(g29) == _BG30_WANT[a], (a, len(g30) - len(g29))
+        new = g30[len(g29):]
+        assert all(r[2] in G.BG30_BLOCKS for r in new), a
+        assert len(set(new)) == len(new) and not set(new) & set(g29), a
+    assert G.grammar_sha256("bg29") == B.load_rule(B.RULE_FILE_V32)["grammar"]["sha256"], "bg29 unchanged"
+    assert 4 * sum(G.grammar_sizes("bg30").values()) == 344892 == 298236 + 4 * sum(_BG30_WANT.values())
+    h = hashlib.sha256()          # every bg29 key, its v1 twin and its version are unchanged
+    for a in G.agents_of("bg29"):
+        for m in G.MARKET_TYPES:
+            for c in G.cell_grammar(a, m, "bg29"):
+                h.update(c.key.encode()); h.update(str(c.v1_key).encode()); h.update(c.version.encode())
+    assert h.hexdigest() == "4dd31addc7b51258cf120ad9614ea8346808b81fa90c31ed6e77c7b44255a97a"
+    c30 = [c for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg30") if c.version == "bg30"]
+    assert len(c30) == 46656 == len({c.key for c in c30}) == 4 * sum(_BG30_WANT.values())
+    assert all(json.loads(c.key)[0] == "bg30" and c.v1_key is None for c in c30)
+    old = {c.key for a in G.AGENTS for m in G.MARKET_TYPES for c in G.cell_grammar(a, m, "bg29")}
+    assert not old & {c.key for c in c30}
+    assert {c.block for c in c30 if c.agent == "options"} == {b.name for b in G.BLOCKS_BG30_IDX}
+    assert {c.block for c in c30 if c.agent == G.AGENT_BN} == {b.name for b in G.BLOCKS_BG30_BN}
+    assert {c.instrument for c in c30 if c.agent == G.AGENT_BN} == {"BANKNIFTY"}
+    assert {c.structure.split(":")[0] for c in c30 if G.is_opt(c)} == set(G.BG28_DIRECTIONAL)
+    assert {c.block for c in c30 if c.agent == "swing"} == {b.name for b in G.BLOCKS_BG30}
+    assert {c.block for c in c30 if c.agent == "futures" and c.instrument == "STOCKS"} == {b.name for b in G.BLOCKS_BG30}
+    assert {c.block for c in c30 if c.agent == "intraday"} == {b.name for b in G.BLOCKS_BG30}
+    assert {c.entry for c in c30 if c.agent == "intraday"} == {"o0915", "o0920"}
+    assert all(c.size == "c10" for c in c30 if G.is_opt(c) or c.instrument == "STOCKS" and c.agent != "swing")
+    assert all(c.size == "" for c in c30 if c.product == "fut" and c.instrument != "STOCKS")
+    assert all(G.BLOCK[b].fn.split(":", 1)[1] in BE.EXTRA for b in G.BG30_BLOCKS)
+    for v in G.VERSIONS[:G.VERSIONS.index("bg30")]:
+        assert not any(r[2] in G.BG30_BLOCKS for a in G.agents_of(v) for r in G.grammar(a, v)), v
+    d30 = G.draw_batch("9999", [], version="bg30")
+    assert len(d30) == 480 and sum(c.agent == G.AGENT_BN for c in d30) == 80
+    assert "BANK NIFTY" in G.describe(next(c for c in c30 if c.block == "bn_idx_hull_up"))
+
+
+def _ref_series(c, h=None, l=None, v=None):
+    import pandas as pd
+    return pd.Series(c, dtype=float), (pd.Series(h, dtype=float) if h is not None else None), \
+        (pd.Series(l, dtype=float) if l is not None else None), (pd.Series(v, dtype=float) if v is not None else None)
+
+
+def test_bg30_indicators_match_a_reference():
+    """The bg30 indicators equal a plain pandas re-implementation on one synthetic stock (Aroon, TRIX, Vortex, Hull,
+    Chaikin Money Flow, force index), and each block triggers exactly where its sentence says."""
+    import pandas as pd
+    E = engine()
+    P = E.ctx.daily
+    i = 0
+    c, h, l, v = (np.asarray(x, float)[i] for x in (P.c, P.h, P.l, P.v))
+    C, H, L, V = (pd.Series(x) for x in (c, h, l, v))
+    # Aroon(25)
+    up, dn = BE._aroon(P.h, P.l, 25)
+    n = 25
+    ru = H.rolling(n + 1).apply(lambda a: 100.0 * (n - (n - int(np.flatnonzero(a == a.max())[-1]))) / n, raw=True)
+    rd = L.rolling(n + 1).apply(lambda a: 100.0 * (n - (n - int(np.flatnonzero(a == a.min())[-1]))) / n, raw=True)
+    k = np.isfinite(ru.to_numpy())
+    assert k.sum() > 1000 and np.allclose(up[i][k], ru.to_numpy()[k]) and np.allclose(dn[i][k], rd.to_numpy()[k])
+    # TRIX(15)
+    e = C.ewm(span=15, adjust=False, min_periods=15).mean()
+    e = e.ewm(span=15, adjust=False, min_periods=15).mean().ewm(span=15, adjust=False, min_periods=15).mean()
+    rt = 100.0 * e.pct_change(fill_method=None)
+    bt = BE._trix(P.c, 15)[i]
+    k = np.isfinite(rt.to_numpy())
+    assert k.sum() > 1000 and np.allclose(bt[k], rt.to_numpy()[k])
+    # Hull(20)
+    def wma(s, m):
+        w = np.arange(1, m + 1, dtype=float)
+        return s.rolling(m).apply(lambda a: (a * w).sum() / w.sum(), raw=True)
+    rh = wma(2 * wma(C, 10) - wma(C, 20), 4)
+    bh = BE._hma(P.c, 20)[i]
+    k = np.isfinite(rh.to_numpy())
+    assert k.sum() > 1000 and np.allclose(bh[k], rh.to_numpy()[k])
+    # CMF(20) and the force index EMA(13)
+    mfm = ((C - L) - (H - C)) / (H - L)
+    rc = (mfm * V).rolling(20).sum() / V.rolling(20).sum()
+    tr, sd, _r, _h = BE.r_cmf(E.ctx, thr=0.1, trend="any", mode="up")
+    rcv = rc.to_numpy()
+    want = (rcv > 0.1) & (np.r_[np.nan, rcv[:-1]] <= 0.1)
+    got = np.asarray(tr)[i]
+    ok = BE.ca_clean(P, 21)[i] & np.isfinite(rcv) & np.isfinite(np.r_[np.nan, rcv[:-1]])
+    assert got.sum() > 3 and (got == (want & ok)).all()
+    fi = ((C - C.shift(1)) * V).ewm(span=13, adjust=False, min_periods=13).mean().to_numpy()
+    em = C.ewm(span=50, adjust=False, min_periods=50).mean().to_numpy()
+    tr, sd, _r, _h = BE.r_force(E.ctx, n=50, k=13, mode="down")
+    f1, e1 = np.r_[np.nan, fi[:-1]], np.r_[np.nan, em[:-1]]
+    ok = BE.ca_clean(P, 52)[i] & np.isfinite(fi) & np.isfinite(f1) & np.isfinite(em) & np.isfinite(e1)
+    want = ok & (em < e1) & (fi < 0) & (f1 >= 0)
+    assert np.asarray(tr)[i].sum() > 3 and (np.asarray(tr)[i] == want).all() and (np.asarray(sd)[i][want] == -1).all()
+    # Vortex(14)
+    pc = C.shift(1)
+    trr = pd.concat([H - L, (H - pc).abs(), (L - pc).abs()], axis=1).max(axis=1)
+    vip = (H - L.shift(1)).abs().rolling(14).sum() / trr.rolling(14).sum()
+    vim = (L - H.shift(1)).abs().rolling(14).sum() / trr.rolling(14).sum()
+    d = (vip - vim).to_numpy()
+    d1 = np.r_[np.nan, d[:-1]]
+    tr, sd, _r, _h = BE.r_vortex(E.ctx, n=14, trend="any", mode="up")
+    ok = BE.ca_clean(P, 16)[i] & np.isfinite(d) & np.isfinite(d1)
+    assert (np.asarray(tr)[i] == (ok & (d > 0) & (d1 <= 0))).all() and np.asarray(tr)[i].sum() > 3
+    # index rate of change on NIFTY 50's closes
+    nc = pd.Series(np.asarray(P.nifty["c"], float))
+    roc = (nc / nc.shift(20) - 1.0).to_numpy()
+    tr, sd, _r, _h = BE.r_idx_roc(E.ctx, n=20, trend="any", mode="down")
+    want = np.isfinite(roc) & np.isfinite(np.r_[np.nan, roc[:-1]]) & (roc < 0) & (np.r_[np.nan, roc[:-1]] >= 0)
+    assert np.asarray(tr)[0].sum() > 3 and (np.asarray(tr)[0] == want).all()
+
+
+def test_bg30_trend_filter_lookback_is_corporate_action_clean():
+    """A bg30 block with a trend filter (sma50 / sma200) never trades on a session whose trend window holds a
+    corporate-action exclusion day: an exclusion 40 sessions before a Hull / Vortex / CMF signal removes it."""
+    E = engine()
+    P = E.ctx.daily
+    saved = P.excl
+    try:
+        for fn, kw, back in ((BE.r_hull, dict(n=20, trend="sma200", mode="up"), 150),
+                             (BE.r_vortex, dict(n=14, trend="sma50", mode="up"), 40),
+                             (BE.r_cmf, dict(thr=0.05, trend="sma50", mode="up"), 40)):
+            P.excl = saved
+            tr = np.asarray(fn(E.ctx, **kw)[0])
+            ss, ts = np.nonzero(tr)
+            k = [j for j in range(len(ts)) if ts[j] > back + 5]
+            assert k, fn.__name__
+            s, t = int(ss[k[len(k) // 2]]), int(ts[k[len(k) // 2]])
+            ex = {kk: v for kk, v in (saved or {}).items()}
+            ex[s] = np.array([int(P.cal[t - back])], np.int64)
+            P.excl = ex
+            assert not np.asarray(fn(E.ctx, **kw)[0])[s, t], fn.__name__
+    finally:
+        P.excl = saved
+
+
+def test_bg30_signals_use_no_future_data():
+    """Look-ahead: for every bg30 block (daily stock, NIFTY 50, BANK NIFTY) the signal at session t on data CUT at t
+    (ServerSource upto = t's date) equals the signal at t on the full data."""
+    E = engine()
+    full, days = {}, set()
+    for b in _BG30_ALL:
+        for p in b.combos():
+            tr, sd, _r, _h = BE.block_fn(b.fn)(E.ctx, **dict(p))
+            full[(b.name, p)] = (np.asarray(tr), np.asarray(sd))
+        tr = np.asarray(np.any([full[(b.name, p)][0] for p in b.combos()], axis=0))
+        hit = sorted({int(t) for t in np.nonzero(tr)[1].tolist() if 200 < t < len(E.dcal) - 1})
+        assert hit, b.name
+        days.add(hit[len(hit) // 2])
+    days = sorted(days)[:6] + [int(len(E.dcal) // 2)]
+    syms = E.ctx.daily.syms
+    checked = 0
+    for t in days:
+        D = int(E.dcal[t])
+        ctx = BE.Engine(SP.ServerSource(syn_root(), upto=D)).ctx
+        assert int(ctx.daily.cal[-1]) == D
+        ix = [ctx.daily.syms.index(x) for x in syms]
+        for (name, p), (tr, sd) in full.items():
+            b = G.BLOCK[name]
+            t2, s2, _r, _h = BE.block_fn(b.fn)(ctx, **dict(p))
+            t2, s2 = np.asarray(t2)[:, -1], np.asarray(s2)[:, -1]
+            if b.grid == "daily":
+                t2, s2 = t2[ix], s2[ix]
+            assert (t2 == tr[:, t]).all() and (s2[t2] == sd[:, t][t2]).all(), (name, p, D)
+            checked += int(t2.any())
+    assert checked >= 20, checked
+
+
+def test_bg30_rules_are_live_supported():
+    """bld_promoted accepts every bg30 sentence, and the live path decides as the engine: next-open plans on data cut
+    at D (swing, futures stock, intraday next morning, NIFTY / BANKNIFTY index futures, the BANKNIFTY agent) = the
+    engine's D+1 entries; options live_step at D = the engine's D+1 entry."""
+    from stratlab import builder_live as BL
+    from agents import builder_promoted as BP
+    cs = [c for a in G.AGENTS for c in G.cell_grammar(a, "RISING", "bg30") if c.version == "bg30"]
+    assert len(cs) == sum(_BG30_WANT.values())
+    assert all(BP.supported(c)[0] for c in cs), next(BP.supported(c) for c in cs if not BP.supported(c)[0])
+    assert all(BP.is_idx_daily(c) for c in cs if c.grid == "idx_daily" and c.product == "fut")
+    assert all(BP.is_option(c) for c in cs if c.product == "opt")
+    assert all(BP.is_swing(c) for c in cs if c.agent in ("swing", "futures") and c.instrument == "STOCKS")
+    assert all(BP.is_minute_rule(c) for c in cs if c.agent == "intraday")
+    assert all(c.entry in BL.LIVE_ENTRIES for c in cs if c.grid == "prev_eod")
+    E = engine()
+
+    def pick(agent, block, inst=None, ex=None, prod=None):
+        return next(c for c in cs if c.agent == agent and c.block == block and (inst is None or c.instrument == inst)
+                    and (ex is None or c.exit == ex) and (prod is None or c.product == prod))
+
+    nxt = [pick("swing", "hull_up", ex=("hold", 5)), pick("futures", "aroon_down"), pick("futures", "vortex_up"),
+           pick("intraday", "force_down"), pick("intraday", "cmf_up"), pick("swing", "trix_down", ex=("hold", 5)),
+           pick("futures", "idx_trix_up", "NIFTY", ("hold", 2), "fut"),
+           pick("futures", "idx_roc_down", "BANKNIFTY", ("hold", 2), "fut"),
+           pick(G.AGENT_BN, "bn_idx_hull_up", ex=("hold", 2), prod="fut")]
+    n = 0
+    for c in nxt:
+        days = [t for t in sorted({int(t) for t in E.signals(c, mtype=None)["t"].tolist()}) if 250 < t < len(E.dcal) - 2]
+        assert days, (c.agent, c.block)
+        for t in days[len(days) // 2:][:2]:
+            D, D1 = int(E.dcal[t]), int(E.dcal[t + 1])
+            ED = BE.Engine(SP.ServerSource(syn_root(), upto=D))
+            names = ED.frozen_names(c)
+            held = {x[1] for x in BE.run_jobs(ED, [BE.Job("k", c, None, 0, D, False, names=names and tuple(names))]
+                                              )["k"]["trades"] if x[-1] == "window_end"}
+            pend = BL.pending_next_open(ED, c, held, names, next_day=D1)
+            EN = BE.Engine(SP.ServerSource(syn_root(), upto=D1))
+            got = [(x[1], int(x[3])) for x in BE.run_jobs(EN, [BE.Job("k", c, None, 0, D1, False,
+                                                                      names=names and tuple(names))])["k"]["trades"]
+                   if int(x[2]) == D1]
+            if c.grid == "prev_eod":
+                M = EN.ctx.minute
+                tm = EN.mcal.tolist().index(D1)
+                pend = [(s, sd, r) for s, sd, r in pend if np.isfinite(M.f[c.entry][M.six[s], tm])][:BE.MAX_PER_DAY]
+            assert sorted(got) == sorted((p[0], p[1]) for p in pend), (c.agent, c.block, D, pend, got)
+            n += bool(got)
+    assert n >= 6, n
+    lo = int(E.dcal[250])
+    seen = 0
+    for blk in ("idx_hull_down", "idx_roc_up", "bn_idx_trix_up"):
+        agent = G.AGENT_BN if blk.startswith("bn_") else "options"
+        c = next(x for x in cs if x.agent == agent and x.block == blk and x.product == "opt"
+                 and x.structure.startswith("long_atm") and x.exit[0] == "opt_hold")
+        days = sorted({int(t) for t in E.signals(c)["t"].tolist() if 260 < int(t) < len(E.dcal) - 4})
+        for t in days[:2]:
+            D, D1, D2 = (int(E.dcal[t + i]) for i in range(3))
+            ls = BO.live_step(BE.Engine(SP.ServerSource(syn_root(), upto=D)), c, "k", lo, D1)
+            fl = BE.run_jobs(BE.Engine(SP.ServerSource(syn_root(), upto=D2)),
+                             [BE.Job("k", c, None, lo, D2, False)])["k"]["trades"]
+            ent = [x for x in fl if int(x[2]) == D1]
+            if ls["entry"]:
+                seen += bool(ent)
+            else:
+                assert not ent, (c.block, D1, ent)
+    assert seen >= 1, seen
+
+
+def test_rule_v33_pinned_and_v32_unchanged():
+    """builder/v33 changes ONLY the grammar (bg30 = bg29 + the Aroon / TRIX / Vortex / Hull / CMF / force-index and
+    index TRIX / Hull / rate-of-change sentences): every other section is builder/v32's word for word."""
+    r = B.load_rule(B.RULE_FILE_V33)
+    assert r["_sha256"] == B.RULE_SHA256_V33 == hashlib.sha256((HERE / "builder_rule_v33.json").read_bytes()).hexdigest()
+    assert r["version"] == "builder/v33" and r["supersedes"]["sha256"] == B.RULE_SHA256_V32 and r["written"] == "2026-12-22"
+    assert B.RULES[-1] == ("builder/v33", B.RULE_FILE_V33, B.RULE_SHA256_V33) and B.CURRENT_RULE_SHA256 == B.RULE_SHA256_V33
+    assert r["grammar"]["version"] == "bg30" == G.GRAMMAR_VERSION and r["grammar"]["sha256"] == G.grammar_sha256("bg30")
+    r32 = B.load_rule(B.RULE_FILE_V32)
+    assert r32["grammar"]["sha256"] == G.grammar_sha256("bg29"), "bg29 unchanged"
+    assert {k: v for k, v in r["grammar"].items() if k not in ("version", "sha256", "classic_indicators_3")} == \
+        {k: v for k, v in r32["grammar"].items() if k not in ("version", "sha256")}
+    for k in set(r) | set(r32):
+        if k not in ("version", "written", "supersedes", "grammar", "grammar_note_v33", "_sha256"):
+            assert r.get(k) == r32.get(k), k
+    assert r["batch"]["size"] == 480 == len(G.agents_of("bg30")) * 4 * r["batch"]["per_cell"]
+    assert set(EV.planted_candidates(r)) == set(G.AGENTS)
+    assert "46656 new keys, 344892 sentences" in r["grammar"]["classic_indicators_3"]
 
 
 def test_rule_v30_pinned_non_trading_days_test_all_day():

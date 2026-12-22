@@ -2753,6 +2753,224 @@ BG29_EXTRA = {f.__name__: f for f in (
     r_idx_min_lasthour_gap, r_idx_min_open_dip_trend)}
 
 
+
+# ── builder/v33 (bg30): Aroon, TRIX, Vortex, Hull, Chaikin Money Flow, Elder's force index (daily stocks) and TRIX /
+# Hull / rate-of-change turns on the index closes. Every value at session t uses sessions <= t only.
+def _lagged(x, k: int) -> np.ndarray:
+    x = np.asarray(x, float)
+    if k == 0:
+        return x
+    out = np.full(x.shape, np.nan)
+    out[:, k:] = x[:, :-k]
+    return out
+
+
+def _wma(x, n: int) -> np.ndarray:
+    """Linear-weighted moving average over the last n sessions (weights n .. 1, newest heaviest); NaN unless all n
+    values are finite."""
+    x = np.asarray(x, float)
+    n = int(n)
+    acc = np.zeros(x.shape)
+    for k in range(n):
+        acc = acc + (n - k) * _lagged(x, k)
+    return acc / (n * (n + 1) / 2.0)
+
+
+def _hma(x, n: int) -> np.ndarray:
+    """Hull moving average: WMA(2 x WMA(n / 2) - WMA(n), round(sqrt(n)))."""
+    n = int(n)
+    return _wma(2.0 * _wma(x, max(n // 2, 1)) - _wma(x, n), max(int(round(np.sqrt(n))), 1))
+
+
+def _trix(x, n: int) -> np.ndarray:
+    """TRIX(n): the one-session % change of the triple EMA(n) of x."""
+    e3 = _ema(_ema(_ema(x, n), n), n)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return 100.0 * (e3 / _lagged(e3, 1) - 1.0)
+
+
+def _aroon(h, l, n: int):
+    """Aroon(n) up / down = 100 x (n - sessions since the highest high / lowest low of the last n + 1 sessions) / n (a
+    tie counts the most recent session); NaN unless every value of the window is finite."""
+    h, l = np.asarray(h, float), np.asarray(l, float)
+    n = int(n)
+    bh, bl = h.copy(), l.copy()
+    ih, il = np.zeros(h.shape), np.zeros(h.shape)
+    bad = ~(np.isfinite(h) & np.isfinite(l))
+    for k in range(1, n + 1):
+        hk, lk = _lagged(h, k), _lagged(l, k)
+        bad |= ~(np.isfinite(hk) & np.isfinite(lk))
+        with np.errstate(invalid="ignore"):
+            uh, ul = hk > bh, lk < bl
+        bh, ih = np.where(uh, hk, bh), np.where(uh, k, ih)
+        bl, il = np.where(ul, lk, bl), np.where(ul, k, il)
+    up, dn = 100.0 * (n - ih) / n, 100.0 * (n - il) / n
+    return np.where(bad, np.nan, up), np.where(bad, np.nan, dn)
+
+
+def _trend_ok(c, trend: str, side: int) -> np.ndarray:
+    """trend "any": True; "sma50" / "sma200": the close above (side 1) / below (side -1) its 50 / 200-session mean."""
+    c = np.asarray(c, float)
+    if trend == "any":
+        return np.ones(c.shape, bool)
+    n = int(trend[3:])
+    m = _roll(c, n, "mean", int(0.9 * n))
+    with np.errstate(invalid="ignore"):
+        return np.isfinite(m) & ((c > m) if side > 0 else (c < m))
+
+
+def _trend_clean_n(trend: str, n: int) -> int:
+    """ca_clean look-back that also covers the trend filter's window (sma50 / sma200 read 50 / 200 sessions)."""
+    return max(int(n), 0 if trend == "any" else int(trend[3:]) + 1)
+
+
+def r_aroon(ctx, n: int, lvl: float, mode: str):
+    """Aroon(n): Aroon up crosses above Aroon down today with Aroon up >= lvl (up: long) / the mirror (down: short)."""
+    P = ctx.daily
+    up, dn = _aroon(P.h, P.l, int(n))
+    d, d1 = up - dn, _lagged(up - dn, 1)
+    ok = ca_clean(P, int(n) + 2) & np.isfinite(d) & np.isfinite(d1)
+    with np.errstate(invalid="ignore"):
+        if mode == "up":
+            return F._out(ok & (d > 0) & (d1 <= 0) & (up >= lvl - 1e-9), 1, _fin(d))
+        return F._out(ok & (d < 0) & (d1 >= 0) & (dn >= lvl - 1e-9), -1, _fin(-d))
+
+
+def r_trix(ctx, n: int, zero: str, mode: str):
+    """TRIX(n) crosses its 9-session EMA signal today (up: above -> long / down: below -> short); zero "trend" = only
+    while TRIX is on the trade's side of zero."""
+    P = ctx.daily
+    t = _trix(P.c, int(n))
+    h = t - _ema(t, 9)
+    h1 = _lagged(h, 1)
+    ok = ca_clean(P, 3 * int(n) + 12) & np.isfinite(h) & np.isfinite(h1)
+    with np.errstate(invalid="ignore"):
+        if mode == "up":
+            return F._out(ok & (h > 0) & (h1 <= 0) & ((zero == "any") | (t > 0)), 1, _fin(np.abs(h)))
+        return F._out(ok & (h < 0) & (h1 >= 0) & ((zero == "any") | (t < 0)), -1, _fin(np.abs(h)))
+
+
+def r_vortex(ctx, n: int, trend: str, mode: str):
+    """Vortex(n): VI+ = sum |high - previous low| / sum true range, VI- = sum |low - previous high| / sum true range
+    over n sessions; VI+ crosses above VI- today (up: long) / VI- above VI+ (down: short), with the trend filter."""
+    P = ctx.daily
+    n = int(n)
+    h, l = np.asarray(P.h, float), np.asarray(P.l, float)
+    vp, vm = np.abs(h - _lagged(l, 1)), np.abs(l - _lagged(h, 1))
+    tr = _true_range(P)
+    st = _roll(tr, n, "sum", n)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        vip = _roll(vp, n, "sum", n) / np.where(st > 0, st, np.nan)
+        vim = _roll(vm, n, "sum", n) / np.where(st > 0, st, np.nan)
+    d, d1 = vip - vim, _lagged(vip - vim, 1)
+    ok = ca_clean(P, _trend_clean_n(trend, n + 2)) & np.isfinite(d) & np.isfinite(d1)
+    with np.errstate(invalid="ignore"):
+        if mode == "up":
+            return F._out(ok & (d > 0) & (d1 <= 0) & _trend_ok(P.c, trend, 1), 1, _fin(d))
+        return F._out(ok & (d < 0) & (d1 >= 0) & _trend_ok(P.c, trend, -1), -1, _fin(-d))
+
+
+def r_hull(ctx, n: int, trend: str, mode: str):
+    """Hull moving average HMA(n) turns today: rising after a fall with the close above it (up: long) / falling after
+    a rise with the close below it (down: short), with the trend filter."""
+    P = ctx.daily
+    c = np.asarray(P.c, float)
+    hm = _hma(c, int(n))
+    s, s1 = hm - _lagged(hm, 1), _lagged(hm - _lagged(hm, 1), 1)
+    ok = ca_clean(P, _trend_clean_n(trend, int(n) + 10)) & np.isfinite(s) & np.isfinite(s1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rk = _fin(np.abs(s) / hm)
+        if mode == "up":
+            return F._out(ok & (s > 0) & (s1 <= 0) & (c > hm) & _trend_ok(c, trend, 1), 1, rk)
+        return F._out(ok & (s < 0) & (s1 >= 0) & (c < hm) & _trend_ok(c, trend, -1), -1, rk)
+
+
+def r_cmf(ctx, thr: float, trend: str, mode: str):
+    """Chaikin Money Flow(20) = sum(((close - low) - (high - close)) / (high - low) x volume) / sum(volume) crosses
+    above +thr today (up: long) / below -thr (down: short), with the trend filter."""
+    P = ctx.daily
+    h, l, c, v = (np.asarray(a, float) for a in (P.h, P.l, P.c, P.v))
+    rng = h - l
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mfm = np.where(rng > 0, ((c - l) - (h - c)) / np.where(rng > 0, rng, np.nan), 0.0)
+        mfm = np.where(np.isfinite(h) & np.isfinite(l) & np.isfinite(c), mfm, np.nan)
+        sv = _roll(v, 20, "sum", 20)
+        cmf = _roll(mfm * v, 20, "sum", 20) / np.where(sv > 0, sv, np.nan)
+    c1 = _lagged(cmf, 1)
+    ok = ca_clean(P, _trend_clean_n(trend, 21)) & np.isfinite(cmf) & np.isfinite(c1)
+    with np.errstate(invalid="ignore"):
+        if mode == "up":
+            return F._out(ok & (cmf > thr) & (c1 <= thr) & _trend_ok(c, trend, 1), 1, _fin(cmf))
+        return F._out(ok & (cmf < -thr) & (c1 >= -thr) & _trend_ok(c, trend, -1), -1, _fin(-cmf))
+
+
+def r_force(ctx, n: int, k: int, mode: str):
+    """Elder's force index: EMA(n) of the close rising (up) / falling (down) today and the k-session EMA of
+    (close - previous close) x volume crossing back above (up: long) / below (down: short) zero today."""
+    P = ctx.daily
+    c, v = np.asarray(P.c, float), np.asarray(P.v, float)
+    fi = _ema((c - _lagged(c, 1)) * v, int(k))
+    f1 = _lagged(fi, 1)
+    e = _ema(c, int(n))
+    e1 = _lagged(e, 1)
+    ok = ca_clean(P, int(n) + 2) & np.isfinite(fi) & np.isfinite(f1) & np.isfinite(e) & np.isfinite(e1)
+    vm = _roll(v, 20, "mean", 20)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rk = _fin(np.abs(fi) / (vm * c))
+        if mode == "up":
+            return F._out(ok & (e > e1) & (fi > 0) & (f1 <= 0), 1, rk)
+        return F._out(ok & (e < e1) & (fi < 0) & (f1 >= 0), -1, rk)
+
+
+def r_idx_trix(ctx, n: int, zero: str, mode: str):
+    """r_trix on the index close (NIFTY 50; BANK NIFTY through _on_bank)."""
+    _o, c = _nifty(ctx)
+    t = _trix(c[None, :], int(n))
+    h = t - _ema(t, 9)
+    h1 = _lagged(h, 1)
+    with np.errstate(invalid="ignore"):
+        ok = np.isfinite(h) & np.isfinite(h1)
+        if mode == "up":
+            return F._out(ok & (h > 0) & (h1 <= 0) & ((zero == "any") | (t > 0)), 1, _fin(np.abs(h)))
+        return F._out(ok & (h < 0) & (h1 >= 0) & ((zero == "any") | (t < 0)), -1, _fin(np.abs(h)))
+
+
+def r_idx_hull(ctx, n: int, trend: str, mode: str):
+    """r_hull on the index close."""
+    _o, c = _nifty(ctx)
+    c2 = c[None, :]
+    hm = _hma(c2, int(n))
+    s, s1 = hm - _lagged(hm, 1), _lagged(hm - _lagged(hm, 1), 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ok = np.isfinite(s) & np.isfinite(s1)
+        rk = _fin(np.abs(s) / hm)
+        if mode == "up":
+            return F._out(ok & (s > 0) & (s1 <= 0) & (c2 > hm) & _trend_ok(c2, trend, 1), 1, rk)
+        return F._out(ok & (s < 0) & (s1 >= 0) & (c2 < hm) & _trend_ok(c2, trend, -1), -1, rk)
+
+
+def r_idx_roc(ctx, n: int, trend: str, mode: str):
+    """The index's n-session rate of change crosses above (up: long) / below (down: short) zero today, with the trend
+    filter."""
+    _o, c = _nifty(ctx)
+    c2 = c[None, :]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        roc = c2 / _lagged(c2, int(n)) - 1.0
+        r1 = _lagged(roc, 1)
+        ok = np.isfinite(roc) & np.isfinite(r1)
+        if mode == "up":
+            return F._out(ok & (roc > 0) & (r1 <= 0) & _trend_ok(c2, trend, 1), 1, _fin(roc))
+        return F._out(ok & (roc < 0) & (r1 >= 0) & _trend_ok(c2, trend, -1), -1, _fin(-roc))
+
+
+r_bn_idx_trix = _on_bank(r_idx_trix)
+r_bn_idx_hull = _on_bank(r_idx_hull)
+r_bn_idx_roc = _on_bank(r_idx_roc)
+
+BG30_EXTRA = {f.__name__: f for f in (
+    r_aroon, r_trix, r_vortex, r_hull, r_cmf, r_force, r_idx_trix, r_idx_hull, r_idx_roc, r_bn_idx_trix,
+    r_bn_idx_hull, r_bn_idx_roc)}
+
 EXTRA = {**BANK_EXTRA, "r_bn_rel": r_bn_rel, "r_idx_min_rel_open": r_idx_min_rel_open,
          "r_idx_min_rel_open30": r_idx_min_rel_open30, "r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
@@ -2790,7 +3008,7 @@ EXTRA = {**BANK_EXTRA, "r_bn_rel": r_bn_rel, "r_idx_min_rel_open": r_idx_min_rel
          "r_idx_min_open15": r_idx_min_open15, "r_idx_min_ohl": r_idx_min_ohl,
          "r_idx_min_candle2": r_idx_min_candle2, "r_idx_min_aft_trend": r_idx_min_aft_trend,
          "r_fii_long_share": r_fii_long_share, "r_fii_opt_bias": r_fii_opt_bias, "r_fii_stk_fut": r_fii_stk_fut,
-         "r_pro_flow": r_pro_flow, "r_deliv_oi": r_deliv_oi, "r_inst_streak": r_inst_streak, **BG29_EXTRA}
+         "r_pro_flow": r_pro_flow, "r_deliv_oi": r_deliv_oi, "r_inst_streak": r_inst_streak, **BG29_EXTRA, **BG30_EXTRA}
 
 
 def block_fn(name: str):

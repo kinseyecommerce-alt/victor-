@@ -50,6 +50,9 @@ STRATEGY_LABELS = {
     "opt_st30_sell": "NIFTY 30-min Supertrend option sell (candidate)",
     "opt_jade_exp": "NIFTY expiry-day jade lizard (candidate)",
     "opt_icwide_exp": "NIFTY expiry-day wide iron condor (candidate)",
+    "opt_straddle_1030": "NIFTY expiry-day 10:30 straddle (candidate)",
+    "opt_straddle_1200": "NIFTY expiry-day 12:00 straddle (candidate)",
+    "opt_prem10": "NIFTY expiry-day Rs 10 strangle (candidate)",
     "pead_h60": "Post-earnings drift 60d (candidate)",
 }
 

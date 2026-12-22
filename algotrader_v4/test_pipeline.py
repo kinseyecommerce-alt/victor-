@@ -5952,6 +5952,107 @@ run("regular straddles 2 LIVE PATH: 14:30 straddle with 40 % stops out 15:20; co
     t_reg2_straddles_live_path)
 
 
+from stratlab import regular_batch4 as _RB4
+
+
+def t_reg4_agents_equal_the_engine():
+    """STR1030_SL30-exp, STR1200_SL40-exp and PREM10_SL100-exp: the agents' stop decisions, checked minute by minute
+    as live, give regular_batch4's engine result on 400 random sessions; PREM10's live strike pick == by_premium."""
+    import math as _m
+    import random as _rnd
+    import numpy as _np
+    A, B, P = _STX.Straddle1030Agent, _STX.Straddle1200Agent, _STX.Premium10Agent
+    assert (A.ENTRY_T, A.ENTRY_DEADLINE, A.STOP, A.EXIT_T, A.SL_TO_COST) == (
+        _ortime(10, 30), _ortime(10, 31), 0.30, _ortime(15, 15), False)
+    assert (B.ENTRY_T, B.ENTRY_DEADLINE, B.STOP, B.EXIT_T, B.SL_TO_COST) == (
+        _ortime(12, 0), _ortime(12, 1), 0.40, _ortime(15, 20), False)
+    assert (P.ENTRY_T, P.STOP, P.EXIT_T, _STX.PREM_TARGET) == (_ortime(9, 20), 1.0, _ortime(15, 15), 10.0)
+    assert _STX.REG4_FINGERPRINT == "c3a325636f81062c", _STX.REG4_FINGERPRINT
+    M = _ROE.mins
+    r = _rnd.Random(41)
+    n = {"STR1030_SL30": 0, "STR1200_SL40": 0, "P": 0}
+    for _ in range(400):
+        d = _reg_day(r)
+        for name, t, out, sl in (("STR1030_SL30", "10:30", "15:15", 0.30), ("STR1200_SL40", "12:00", "15:20", 0.40)):
+            eng = _RB4.run_one(name, d, {})
+            st = _reg_live_stops(d, M(t), M(out), sl, False)
+            assert abs(_reg_gross(d, M(t), M(out), st) * eng["qty"] - eng["gross"]) < 0.05, (name, st, eng)
+            n[name] += bool(st)
+        # PREM10's 100 % leg stop (the engine's Leg(stop=1.0)) on the same paths
+        plan = _ROE.Plan(_RB4.T0, _RB4.TX, [_ROE.Leg(25_000, "CE", -1, stop=1.0), _ROE.Leg(25_000, "PE", -1, stop=1.0)])
+        eng = _ROE.simulate(d, plan)
+        st = _reg_live_stops(d, _RB4.T0, _RB4.TX, 1.0, False)
+        assert abs(_reg_gross(d, _RB4.T0, _RB4.TX, st) * eng["qty"] - eng["gross"]) < 0.05, (st, eng)
+        n["P"] += bool(st)
+    assert n["STR1030_SL30"] > 40 and n["STR1200_SL40"] > 40, n
+    # strike pick: random chains around 25,000 (some strikes without a previous close or entry bar)
+    for _ in range(300):
+        chain, live = {}, {"CE": {}, "PE": {}}
+        for k in range(24_200, 25_850, 50):
+            for typ in ("CE", "PE"):
+                a = {f: _np.full(_ROE.NMIN, _np.nan) for f in "ohlc"}
+                dist = (k - 25_000) if typ == "CE" else (25_000 - k)
+                px = round(max(0.05, 120 * _m.exp(-dist / r.uniform(90, 250)) * r.uniform(0.8, 1.2)), 2)
+                hole = r.random() < 0.1
+                a["c"][_RB4.T0 - 1] = _np.nan if hole and r.random() < 0.5 else px
+                a["o"][_RB4.T0] = _np.nan if hole else px
+                chain[(k, typ)] = a
+                ok = a["c"][_RB4.T0 - 1] == a["c"][_RB4.T0 - 1] and not _np.isnan(a["o"][_RB4.T0])
+                live[typ][k] = px if ok else float("nan")
+        spot = {f: _np.full(_ROE.NMIN, 25_000.0) for f in "ohlc"}
+        d = _ROE.Day(sym="NIFTY", day="2026-01-06", expiry="2026-01-06", dte=0, spot=spot, chain=chain)
+        k0 = _ROE.atm(d, _RB4.T0)
+        for typ, side in (("CE", k0 + 50), ("PE", k0 - 50)):
+            assert _STX.premium_pick(live[typ], typ, 10.0, side) == _ROE.by_premium(d, typ, _RB4.T0, 10.0, side_k=side)
+        n["P"] += 1
+
+
+def t_reg4_live_path():
+    """PREM10: at 09:20 the CE / PE nearest Rs 10 beyond ATM +- 50 are sold (stop = 2 x entry), out at 15:15. 10:30
+    straddle: nothing at 09:20, the ATM straddle at 10:30 with 30 % stops."""
+    import math as _m
+    spot = 25_000.0
+
+    def q(instruments):
+        out = {}
+        for ins in instruments:
+            sym = ins.split(":", 1)[1]
+            if sym == "NIFTY 50":
+                out[sym] = {"ltp": spot, "open": 24_990.0, "prev_close": spot, "bid": 0, "ask": 0, "volume": 0}
+            elif sym.startswith("NIFTY"):
+                k, typ = int(sym[11:-2]), sym[-2:]
+                dist = (k - 25_000) if typ == "CE" else (25_000 - k)
+                m = round(max(0.05, 100 * _m.exp(-dist / 150)), 2)     # 25350 CE / 24650 PE ~ 9.7
+                out[sym] = {"ltp": m, "open": 0, "prev_close": 0, "bid": round(m - 0.05, 2),
+                            "ask": round(m + 0.05, 2), "volume": 1000}
+        return out
+    ce, pe = _vs_tsym("CE", 25_350, _STX_DAY), _vs_tsym("PE", 24_650, _STX_DAY)
+    with _stx_env(_vs_at(_STX_DAY, 9, 20, 2), quotes=q, cls=_STX.Premium10Agent) as (a, clk, p, qfn):
+        out = asyncio.run(a.decide_and_enter())
+        assert sorted(out["opened"]) == sorted([ce, pe]), out
+        assert len(_vs_orders("VAL-P10-S")) == 2
+        legs = {x.symbol: x for x in a.positions()}
+        assert legs[ce].meta["strike"] == 25_350 and legs[pe].meta["strike"] == 24_650
+        assert legs[ce].meta["stop_px"] == round(2 * legs[ce].entry_ref, 4)
+        clk[0] = _vs_at(_STX_DAY, 15, 15, 0)
+        assert sorted(asyncio.run(a.exit_due())) == sorted([ce, pe]) and not a.positions()
+        assert len([t for t in p.trades if t["strategy"] == "opt_prem10"]) == 2
+    ace, ape = _vs_tsym("CE", 25_000, _STX_DAY), _vs_tsym("PE", 25_000, _STX_DAY)
+    with _stx_env(_vs_at(_STX_DAY, 9, 20, 2), cls=_STX.Straddle1030Agent) as (a, clk, p, qfn):
+        assert asyncio.run(a.decide_and_enter())["opened"] == [] and not a.done_today("entry")
+        clk[0] = _vs_at(_STX_DAY, 10, 30, 0)
+        assert sorted(asyncio.run(a.decide_and_enter())["opened"]) == sorted([ace, ape])
+        legs = {x.symbol: x for x in a.positions()}
+        assert legs[ace].meta["stop_px"] == 130.0 and legs[ace].meta["stop_from"] == 630
+        assert len(_vs_orders("VAL-S10-S")) == 2
+
+
+run("regular batch 4 (STR1030_SL30, STR1200_SL40, PREM10_SL100): live decisions == regular_batch4's engine",
+    t_reg4_agents_equal_the_engine)
+run("regular batch 4 LIVE PATH: Rs 10 strangle strikes / 100 % stops / 15:15 exit; 10:30 straddle entry",
+    t_reg4_live_path)
+
+
 import agents.candidate_supertrend as _STT
 from stratlab import regular_intraday_tf as _RIT
 
