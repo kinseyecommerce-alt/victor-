@@ -2819,6 +2819,11 @@ def _trend_ok(c, trend: str, side: int) -> np.ndarray:
         return np.isfinite(m) & ((c > m) if side > 0 else (c < m))
 
 
+def _trend_clean_n(trend: str, n: int) -> int:
+    """ca_clean look-back that also covers the trend filter's window (sma50 / sma200 read 50 / 200 sessions)."""
+    return max(int(n), 0 if trend == "any" else int(trend[3:]) + 1)
+
+
 def r_aroon(ctx, n: int, lvl: float, mode: str):
     """Aroon(n): Aroon up crosses above Aroon down today with Aroon up >= lvl (up: long) / the mirror (down: short)."""
     P = ctx.daily
@@ -2858,7 +2863,7 @@ def r_vortex(ctx, n: int, trend: str, mode: str):
         vip = _roll(vp, n, "sum", n) / np.where(st > 0, st, np.nan)
         vim = _roll(vm, n, "sum", n) / np.where(st > 0, st, np.nan)
     d, d1 = vip - vim, _lagged(vip - vim, 1)
-    ok = ca_clean(P, n + 2) & np.isfinite(d) & np.isfinite(d1)
+    ok = ca_clean(P, _trend_clean_n(trend, n + 2)) & np.isfinite(d) & np.isfinite(d1)
     with np.errstate(invalid="ignore"):
         if mode == "up":
             return F._out(ok & (d > 0) & (d1 <= 0) & _trend_ok(P.c, trend, 1), 1, _fin(d))
@@ -2872,7 +2877,7 @@ def r_hull(ctx, n: int, trend: str, mode: str):
     c = np.asarray(P.c, float)
     hm = _hma(c, int(n))
     s, s1 = hm - _lagged(hm, 1), _lagged(hm - _lagged(hm, 1), 1)
-    ok = ca_clean(P, int(n) + 10) & np.isfinite(s) & np.isfinite(s1)
+    ok = ca_clean(P, _trend_clean_n(trend, int(n) + 10)) & np.isfinite(s) & np.isfinite(s1)
     with np.errstate(invalid="ignore", divide="ignore"):
         rk = _fin(np.abs(s) / hm)
         if mode == "up":
@@ -2892,7 +2897,7 @@ def r_cmf(ctx, thr: float, trend: str, mode: str):
         sv = _roll(v, 20, "sum", 20)
         cmf = _roll(mfm * v, 20, "sum", 20) / np.where(sv > 0, sv, np.nan)
     c1 = _lagged(cmf, 1)
-    ok = ca_clean(P, 21) & np.isfinite(cmf) & np.isfinite(c1)
+    ok = ca_clean(P, _trend_clean_n(trend, 21)) & np.isfinite(cmf) & np.isfinite(c1)
     with np.errstate(invalid="ignore"):
         if mode == "up":
             return F._out(ok & (cmf > thr) & (c1 <= thr) & _trend_ok(c, trend, 1), 1, _fin(cmf))

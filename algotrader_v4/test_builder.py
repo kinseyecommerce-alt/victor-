@@ -5635,6 +5635,30 @@ def test_bg30_indicators_match_a_reference():
     assert np.asarray(tr)[0].sum() > 3 and (np.asarray(tr)[0] == want).all()
 
 
+def test_bg30_trend_filter_lookback_is_corporate_action_clean():
+    """A bg30 block with a trend filter (sma50 / sma200) never trades on a session whose trend window holds a
+    corporate-action exclusion day: an exclusion 40 sessions before a Hull / Vortex / CMF signal removes it."""
+    E = engine()
+    P = E.ctx.daily
+    saved = P.excl
+    try:
+        for fn, kw, back in ((BE.r_hull, dict(n=20, trend="sma200", mode="up"), 150),
+                             (BE.r_vortex, dict(n=14, trend="sma50", mode="up"), 40),
+                             (BE.r_cmf, dict(thr=0.05, trend="sma50", mode="up"), 40)):
+            P.excl = saved
+            tr = np.asarray(fn(E.ctx, **kw)[0])
+            ss, ts = np.nonzero(tr)
+            k = [j for j in range(len(ts)) if ts[j] > back + 5]
+            assert k, fn.__name__
+            s, t = int(ss[k[len(k) // 2]]), int(ts[k[len(k) // 2]])
+            ex = {kk: v for kk, v in (saved or {}).items()}
+            ex[s] = np.array([int(P.cal[t - back])], np.int64)
+            P.excl = ex
+            assert not np.asarray(fn(E.ctx, **kw)[0])[s, t], fn.__name__
+    finally:
+        P.excl = saved
+
+
 def test_bg30_signals_use_no_future_data():
     """Look-ahead: for every bg30 block (daily stock, NIFTY 50, BANK NIFTY) the signal at session t on data CUT at t
     (ServerSource upto = t's date) equals the signal at t on the full data."""
