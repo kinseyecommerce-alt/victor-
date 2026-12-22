@@ -141,6 +141,13 @@ class Settings(BaseSettings):
     validated_jade_exp_dd_kill: float = 50_000.0        # ~5 x the study's worst day (-Rs 10.4 k)
     validated_icwide_exp_enabled: bool = False          # IC_WIDE-exp (09:20 expiry-day 1 % / 2 % iron condor)
     validated_icwide_exp_dd_kill: float = 300_000.0     # ~3 x the study's worst day (-Rs 1.04 L)
+    # regular batch 4 (agents/candidate_straddle.py, stratlab/REGULAR_BATCH4.md): PAPER only, off by default
+    validated_straddle_1030_enabled: bool = False       # STR1030_SL30-exp (10:30 straddle, 30 % leg stops, out 15:15)
+    validated_straddle_1030_dd_kill: float = 60_000.0   # ~9 x the study's worst day (-Rs 6.9 k)
+    validated_straddle_1200_enabled: bool = False       # STR1200_SL40-exp (12:00 straddle, 40 % leg stops, out 15:20)
+    validated_straddle_1200_dd_kill: float = 40_000.0   # ~9 x the study's worst day (-Rs 4.4 k)
+    validated_prem10_enabled: bool = False              # PREM10_SL100-exp (09:20 ~Rs 10 OTM strangle, 100 % stops)
+    validated_prem10_dd_kill: float = 30_000.0          # ~10 x the study's worst day (-Rs 2.9 k)
     # the builder's promoted strategies (agents/builder_promoted.py), off by default
     validated_builder_promoted_enabled: bool = False
     validated_builder_promoted_max_gross: float = 5_000_000.0   # all promoted strategies together, open at once

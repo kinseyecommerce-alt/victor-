@@ -21,7 +21,8 @@ from agents.validated_strangle import (WingedStrangleAgent, NakedStrangleAgent, 
                                       FridayCondorAgent)
 from agents.builder_promoted import BuilderPromotedAgent
 from agents.candidate_straddle import (ExpiryStraddleAgent, CostStopStraddleAgent, ReentryStraddleAgent,
-                                       LateStraddleAgent, CombStopStraddleAgent)
+                                       LateStraddleAgent, CombStopStraddleAgent, Straddle1030Agent,
+                                       Straddle1200Agent, Premium10Agent)
 from agents.candidate_supertrend import SupertrendSellAgent
 from agents.candidate_structures import JadeLizardAgent, WideCondorAgent
 from agents.validated_pead import PeadCandidateAgent
@@ -43,6 +44,9 @@ ALL_AGENTS: dict[str, BaseAgent] = {
     "opt_st30_sell": SupertrendSellAgent(),        # VALIDATED_ST30_SELL_ENABLED (default off)
     "opt_jade_exp": JadeLizardAgent(),             # VALIDATED_JADE_EXP_ENABLED (default off)
     "opt_icwide_exp": WideCondorAgent(),           # VALIDATED_ICWIDE_EXP_ENABLED (default off)
+    "opt_straddle_1030": Straddle1030Agent(),      # VALIDATED_STRADDLE_1030_ENABLED (default off)
+    "opt_straddle_1200": Straddle1200Agent(),      # VALIDATED_STRADDLE_1200_ENABLED (default off)
+    "opt_prem10": Premium10Agent(),                # VALIDATED_PREM10_ENABLED (default off)
 }
 
 # ONE definition of "proven" (22 Nov 2026), used by the app, the API and the dashboard. A strategy is proven only if
@@ -57,7 +61,8 @@ PROVEN = {"auc_fade": False, "attn_on": False, "vrp_winged": False, "pead_h60": 
           "opt_ic2510": False, "opt_wcfri": False, "bld_promoted": False,
           "opt_straddle_exp": False, "opt_straddle_cost": False, "opt_straddle_re": False,
           "opt_straddle_late": False, "opt_straddle_comb": False,
-          "opt_st30_sell": False, "opt_jade_exp": False, "opt_icwide_exp": False}
+          "opt_st30_sell": False, "opt_jade_exp": False, "opt_icwide_exp": False,
+          "opt_straddle_1030": False, "opt_straddle_1200": False, "opt_prem10": False}
 WHY_NOT_PROVEN = {
     "auc_fade": "signal and entry use the final 09:15 auction price, which is not known while pre-open orders can "
                 "be placed (not executable as tested); DSR below 0.95 at the current N",
@@ -102,4 +107,14 @@ WHY_NOT_PROVEN = {
                       "screen, FINAL (PF 1.14), the year rule and the same-bet rule on real 1-minute option prices, but "
                       "DSR 0 at the lab's N, 2025 lost Rs 25 k and the worst day lost Rs 1.04 L "
                       "(stratlab/REGULAR_BATCH2.md): not separable from luck",
+    "opt_straddle_1030": "expiry-day NIFTY ATM straddle sold at 10:30 (30 % leg stops, out 15:15): passed the screen, "
+                         "FINAL (PF 1.55), the year rule and the same-bet rule on real 1-minute option prices, but DSR "
+                         "~0 at the lab's N (stratlab/REGULAR_BATCH4.md): not separable from luck",
+    "opt_straddle_1200": "expiry-day NIFTY ATM straddle sold at 12:00 (40 % leg stops, out 15:20): passed the screen, "
+                         "FINAL (PF 1.64), the year rule and the same-bet rule on real 1-minute option prices, but DSR "
+                         "~0 at the lab's N (stratlab/REGULAR_BATCH4.md): not separable from luck",
+    "opt_prem10": "expiry-day 09:20 NIFTY strangle of the ~Rs 10 OTM call and put (100 % leg stops, out 15:15): passed "
+                  "the screen, FINAL (PF 2.52), the year rule and the same-bet rule on real 1-minute option prices, but "
+                  "DSR ~0 at the lab's N and it earns ~Rs 220 an expiry day (stratlab/REGULAR_BATCH4.md): not "
+                  "separable from luck",
 }

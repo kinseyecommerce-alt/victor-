@@ -286,12 +286,11 @@ class ExpiryStraddleAgent(ValidatedAgent):
         spot = float((q.get(SPOT_QUOTE) or {}).get("ltp") or 0)
         if spot <= 0:
             return "no_data:spot"
-        import options_resolver as ORS
         k = atm_strike(spot)
-        ce = ORS.resolve_exact(UNDERLYING, today, k, "CE")
-        pe = ORS.resolve_exact(UNDERLYING, today, k, "PE")
-        if ce is None or pe is None:
-            return "no_contract"
+        picked = await self._pick_legs(today, k)
+        if isinstance(picked, str):
+            return picked
+        ce, pe = picked
         lot = int(ce.lot_size or 0) or S.lot_size(today)
         qty = self.alloc_lots(straddle_qty(spot, lot) // lot) * lot
         if qty <= 0:
@@ -325,9 +324,11 @@ class ExpiryStraddleAgent(ValidatedAgent):
                 return "partial_structure" if filled else "order_failed"
             sebi_compliance.record_order_id(self.name, c.tradingsymbol, oid)
             pt = PlannedTrade(symbol=c.tradingsymbol, side=-1, qty=qty, entry_ref=round(ref, 4),
-                              entry_t=entry_t.strftime("%H:%M"), exit_t=self.EXIT_T.strftime("%H:%M"), key=k)
+                              entry_t=entry_t.strftime("%H:%M"), exit_t=self.EXIT_T.strftime("%H:%M"),
+                              key=int(round(float(c.strike))))
             filled.append(self._open(pt, "NRML", "NFO", fill, oid, overnight=True, group=gid,
-                                     meta={"opt": opt, "strike": k, "expiry": today.isoformat(), "spot": spot,
+                                     meta={"opt": opt, "strike": int(round(float(c.strike))),
+                                           "expiry": today.isoformat(), "spot": spot,
                                            "stop_px": stop_level(ref, self.STOP) if self.STOP is not None else None,
                                            "stop_from": entry_m}))
         self.structures[gid]["status"] = "open"
@@ -336,6 +337,13 @@ class ExpiryStraddleAgent(ValidatedAgent):
         logger.info("[{}] {} sold ATM {} straddle x{} (spot {:.2f}): {}", self.name, gid, k, qty, spot,
                     ", ".join(f"{p.symbol} @ {p.entry_px:.2f} stop {p.meta.get('stop_px')}" for p in filled))
         return ""
+
+    async def _pick_legs(self, today: date, k: int):
+        """The two legs to sell: today's ATM CE + PE (strike k); a str = the skip reason."""
+        import options_resolver as ORS
+        ce = ORS.resolve_exact(UNDERLYING, today, k, "CE")
+        pe = ORS.resolve_exact(UNDERLYING, today, k, "PE")
+        return "no_contract" if ce is None or pe is None else (ce, pe)
 
     def _buy_back(self, pos: ValidatedPosition, quote: dict, note: str, kind: str = "normal") -> Optional[float]:
         if not self._still_open(pos):
@@ -751,3 +759,165 @@ class CombStopStraddleAgent(ExpiryStraddleAgent):
             if self._buy_back(p, x, f"combined stop {self.COMB_STOP:.0%} of the credit") is not None:
                 hit.append(p.symbol)
         return hit
+
+
+# ── regular batch 4 (stratlab/regular_batch4.py, REGULAR_BATCH4.md, 21-22 Dec 2026) ──────────────────────────────────
+# Owner's request 22 Dec 2026 ("Yes build"): the three NIFTY expiry-day passers of batch 4 (screen, FINAL, half the
+# calendar years positive, daily-net correlation < 0.70 with every option agent). DSR ~0 at the lab's N (210,124):
+# NOT PROVEN - PAPER candidates, off by default.
+from stratlab import regular_batch4 as RB4            # noqa: E402
+
+REG4_FINGERPRINT = fingerprint(ROE.simulate, ROE.units, ROE.haircut, ROE.atm, ROE.by_premium, RO.straddle, RB4.p_str,
+                               RB4.p_prem10,
+                               consts={"SELL_MARGIN_RS": ROE.SELL_MARGIN_RS,
+                                       "NAKED_MARGIN_PCT": ROE.NAKED_MARGIN_PCT,
+                                       "MAX_UNITS": ROE.MAX_UNITS["NIFTY"], "STEP": ROE.STEP["NIFTY"],
+                                       "PREM_FAR": RB4.PREM_FAR["NIFTY"], "T0": RB4.T0, "TX": RB4.TX,
+                                       "TX2": RB4.TX2})
+PREM_TARGET = RB4.PREM_FAR["NIFTY"]                  # Rs 10
+CHAIN_WIDTH = 16                                     # regular_opt_engine.iter_days: strikes within 16 steps of the open
+
+
+def premium_pick(prices: dict, typ: str, target: float, side_k: int) -> Optional[int]:
+    """regular_opt_engine.by_premium on live prices: the strike of type `typ` on the OTM side of `side_k` (CE >=,
+    PE <=) whose price is nearest `target`; strikes scanned in ascending order, the first of a tie wins (the engine's
+    chain is grouped by strike, ascending). `prices` = {strike: price}; a strike without a price (<= 0 / NaN) is
+    skipped (the engine: no previous close or no entry-bar open)."""
+    best, bd = None, float("inf")
+    for k in sorted(prices):
+        px = prices[k]
+        if not (px == px) or px <= 0:
+            continue
+        if (typ == "CE" and k < side_k) or (typ == "PE" and k > side_k):
+            continue
+        if abs(px - target) < bd:
+            best, bd = k, abs(px - target)
+    return best
+
+
+class Straddle1030Agent(LateStraddleAgent):
+    """STR1030_SL30-exp: on a NIFTY expiry day sell the ATM straddle at 10:30, 30 % per-leg stops, every open leg
+    bought back at 15:15."""
+    name = "opt_straddle_1030"
+    SETTING = "straddle_1030"
+    LAB_ID = "STR1030_SL30-exp"
+    VERSION = "STR1030_SL30-exp/v1"
+    LAB_FINGERPRINT = REG4_FINGERPRINT
+    TAG = "VAL-S10"
+    GID_PREFIX = "S10"
+    ENTRY_T = dtime(10, 30)
+    ENTRY_DEADLINE = dtime(10, 31)
+    STOP = 0.30
+    EXIT_T = dtime(15, 15)
+    WHY_NOT = "passed the screen, FINAL, half the years and the same-bet rule on real 1-minute prices but DSR ~0 at " \
+              "the lab's N; paper measurement only"
+    NEXT_JOBS = {"entry": "10:30:00 on a NIFTY weekly expiry day", "stops": "every minute 10:31-15:14",
+                 "exit": "15:15:00", "settle": "after 15:30 only if a leg is still open"}
+    LAB_EXPECTATION = {
+        "ALL": {"n": 259, "net": 172000, "pf": 1.76, "worst_day": -6900},
+        "FINAL": {"net": 36400, "pf": 1.55},
+        "corr_max": 0.23,
+        "dsr": 0.0, "proven": False,
+        "study": "stratlab/regular_batch4.py STR1030_SL30-exp, stratlab/REGULAR_BATCH4.md",
+        "data": "Hugging Face thetrademarkk/india-index-options-1m, 2021-05..2026-07 (CC-BY-NC, research only)",
+        "live_only_guards": ["spot = NIFTY 50 quote at 10:30 (lab: the 10:29 bar close)",
+                             "entry at the bid (lab: 10:30 bar open less max(0.05, 1 %))",
+                             "stop checked once a minute; filled at the current ask (lab: max(level, bar open))",
+                             "a leg left open past 15:30 settles at intrinsic (missed_exit)"],
+    }
+
+
+class Straddle1200Agent(LateStraddleAgent):
+    """STR1200_SL40-exp: on a NIFTY expiry day sell the ATM straddle at 12:00, 40 % per-leg stops, every open leg
+    bought back at 15:20."""
+    name = "opt_straddle_1200"
+    SETTING = "straddle_1200"
+    LAB_ID = "STR1200_SL40-exp"
+    VERSION = "STR1200_SL40-exp/v1"
+    LAB_FINGERPRINT = REG4_FINGERPRINT
+    TAG = "VAL-S12"
+    GID_PREFIX = "S12"
+    ENTRY_T = dtime(12, 0)
+    ENTRY_DEADLINE = dtime(12, 1)
+    STOP = 0.40
+    EXIT_T = dtime(15, 20)
+    WHY_NOT = Straddle1030Agent.WHY_NOT
+    NEXT_JOBS = {"entry": "12:00:00 on a NIFTY weekly expiry day", "stops": "every minute 12:01-15:19",
+                 "exit": "15:20:00", "settle": "after 15:30 only if a leg is still open"}
+    LAB_EXPECTATION = {
+        "ALL": {"n": 259, "net": 102000, "pf": 1.51, "worst_day": -4400},
+        "FINAL": {"net": 35300, "pf": 1.64},
+        "corr_max": 0.25,
+        "dsr": 0.0, "proven": False,
+        "study": "stratlab/regular_batch4.py STR1200_SL40-exp, stratlab/REGULAR_BATCH4.md",
+        "data": "Hugging Face thetrademarkk/india-index-options-1m, 2021-05..2026-07 (CC-BY-NC, research only)",
+        "live_only_guards": ["spot = NIFTY 50 quote at 12:00 (lab: the 11:59 bar close)",
+                             "entry at the bid (lab: 12:00 bar open less max(0.05, 1 %))",
+                             "stop checked once a minute; filled at the current ask (lab: max(level, bar open))",
+                             "a leg left open past 15:30 settles at intrinsic (missed_exit)"],
+    }
+
+
+class Premium10Agent(ExpiryStraddleAgent):
+    """PREM10_SL100-exp: on a NIFTY expiry day at 09:20 sell the OTM CE (strike >= ATM + 50) and the OTM PE
+    (<= ATM - 50) whose price is nearest Rs 10, each with a 100 % stop (out when its price doubles); every open leg
+    bought back at 15:15. Size = the straddle's (Rs 5 L margin at 2 x 12 % of spot per lot)."""
+    name = "opt_prem10"
+    SETTING = "prem10"
+    LAB_ID = "PREM10_SL100-exp"
+    VERSION = "PREM10_SL100-exp/v1"
+    LAB_FINGERPRINT = REG4_FINGERPRINT
+    TAG = "VAL-P10"
+    GID_PREFIX = "P10"
+    STOP = 1.0
+    EXIT_T = dtime(15, 15)
+    WHY_NOT = Straddle1030Agent.WHY_NOT
+    NEXT_JOBS = {"entry": "09:20:02 on a NIFTY weekly expiry day", "stops": "every minute 09:21-15:14 (100 %)",
+                 "exit": "15:15:00", "settle": "after 15:30 only if a leg is still open"}
+    LAB_EXPECTATION = {
+        "ALL": {"n": 259, "net": 57000, "pf": 1.87, "worst_day": -2900},
+        "FINAL": {"net": 23200, "pf": 2.52},
+        "corr_max": 0.50,
+        "dsr": 0.0, "proven": False,
+        "study": "stratlab/regular_batch4.py PREM10_SL100-exp, stratlab/REGULAR_BATCH4.md",
+        "data": "Hugging Face thetrademarkk/india-index-options-1m, 2021-05..2026-07 (CC-BY-NC, research only)",
+        "live_only_guards": ["ATM = NIFTY 50 quote at 09:20 (lab: the 09:19 bar close)",
+                             "strike pick on the legs' LTPs at 09:20 (lab: the 09:19 bar closes), strikes within 16 "
+                             "steps of the 09:15 open (lab: the same window), a two-sided quote needed (lab: a 09:20 "
+                             "bar)",
+                             "entry at the bid (lab: 09:20 bar open less max(0.05, 1 %))",
+                             "stop checked once a minute; filled at the current ask (lab: max(level, bar open))",
+                             "a leg left open past 15:30 settles at intrinsic (missed_exit)"],
+    }
+
+    async def _pick_legs(self, today: date, k: int):
+        import options_resolver as ORS
+        step = int(ROE.STEP["NIFTY"])
+        q = await asyncio.to_thread(VD.quotes, [f"NSE:{SPOT_QUOTE}"])
+        o915 = float((q.get(SPOT_QUOTE) or {}).get("open") or 0)          # the 09:15 open (Kite ohlc.open)
+        if o915 <= 0:
+            return "no_data:open"
+        k0 = round(o915 / step) * step
+        lo, hi = k0 - CHAIN_WIDTH * step, k0 + CHAIN_WIDTH * step
+        cands = {}
+        for typ, ks in (("CE", range(k + step, hi + 1, step)), ("PE", range(lo, k - step + 1, step))):
+            for kk in ks:
+                c = ORS.resolve_exact(UNDERLYING, today, kk, typ)
+                if c is not None:
+                    cands[(kk, typ)] = c
+        if not cands:
+            return "no_contract"
+        lq = await asyncio.to_thread(VD.quotes, [f"NFO:{c.tradingsymbol}" for c in cands.values()])
+        pick = {}
+        for typ in ("CE", "PE"):
+            prices = {}
+            for (kk, t), c in cands.items():
+                x = (lq or {}).get(c.tradingsymbol) or {}
+                two_sided = float(x.get("bid") or 0) > 0 and float(x.get("ask") or 0) > 0
+                if t == typ and two_sided:
+                    prices[kk] = float(x.get("ltp") or 0)
+            kk = premium_pick(prices, typ, PREM_TARGET, k + step if typ == "CE" else k - step)
+            if kk is None:
+                return "no_contract"
+            pick[typ] = cands[(kk, typ)]
+        return pick["CE"], pick["PE"]

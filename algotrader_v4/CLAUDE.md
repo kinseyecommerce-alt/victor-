@@ -258,6 +258,24 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   (`_DD_KILL` 300,000), default false. PRS12-exp and WEINSTEIN also met the add rule but were not added (weak FINAL /
   concentrated, survivorship; REGULAR_BATCH2.md section 5). PAPER only.
 
+#### Candidate agents: regular batch 4 (`agents/candidate_straddle.py`, keys `opt_straddle_1030`, `opt_straddle_1200`, `opt_prem10`)
+
+- Added 22 Dec 2026 at the owner's request ("Yes build"): the three NIFTY expiry-day passers of
+  `stratlab/regular_batch4.py` (`stratlab/REGULAR_BATCH4.md`; screen, FINAL, half the calendar years positive,
+  daily-net corr < 0.70 with every option agent; DSR ~0 -> NOT PROVEN). `Straddle1030Agent` = STR1030_SL30-exp (ATM
+  straddle sold at 10:30, 30 % leg stops, out 15:15; +Rs 1.72 L PF 1.76, FINAL PF 1.55), `Straddle1200Agent` =
+  STR1200_SL40-exp (12:00, 40 % stops, out 15:20; +Rs 1.02 L PF 1.51, FINAL PF 1.64): `LateStraddleAgent` with
+  another entry minute / stop. `Premium10Agent` = PREM10_SL100-exp (09:20: sell the OTM CE with strike >= ATM + 50
+  and the OTM PE <= ATM - 50 whose price is nearest Rs 10, 100 % leg stops, out 15:15; +Rs 57 k PF 1.87, FINAL PF
+  2.52, ~Rs 220 an expiry day): the strike pick is the pure `premium_pick` (= `regular_opt_engine.by_premium` on the
+  legs' LTPs at 09:20, strikes within 16 steps of the 09:15 open, two-sided quotes only); `ExpiryStraddleAgent._pick_legs`
+  is the hook (default: the ATM CE + PE). Parity `t_reg4_agents_equal_the_engine` (400 random sessions + 300 random
+  chains), live path `t_reg4_live_path`. Jobs: `validated_reg4_opt_straddle_1030` 10:30:00 /
+  `validated_reg4_opt_straddle_1200` 12:00:00 (`platform_scheduler.REG4_LATE`); `opt_prem10` enters with
+  `validated_stc_str_entry` (REG_0920); all three ride `validated_stc_str_stops` / `validated_stc_str_exit`.
+  Settings `VALIDATED_STRADDLE_1030_ENABLED` (`_DD_KILL` 60,000) / `VALIDATED_STRADDLE_1200_ENABLED` (40,000) /
+  `VALIDATED_PREM10_ENABLED` (30,000), default false. PAPER only.
+
 #### Candidate agent: the builder's promoted strategies (`agents/builder_promoted.py`, key `bld_promoted`)
 
 - Added 25 Nov 2026: reads `builder.Builder(...).state()["promoted"]` at run time and trades every promoted strategy
