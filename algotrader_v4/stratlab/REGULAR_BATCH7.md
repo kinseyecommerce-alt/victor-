@@ -14,7 +14,7 @@ Only the skills with a concrete daily-bar entry rule were testable on our data. 
 
 ## Result: 0 of 13 pass
 
-Data: 97 NIFTY-100 stocks + NIFTY 50, daily bars, 3,432 sessions after warm-up (2013 to 14 Dec 2026). Rs 1 lakh a
+Data: 97 NIFTY-100 stocks + NIFTY 50, daily bars, 3,410 sessions after warm-up (28 Jan 2013 to 14 Dec 2026). Rs 1 lakh a
 trade, 5 bps slippage a side, full costs. Judge: `regular_options.judge` (first 70 % of sessions: both halves
 positive, PF >= 1.15, >= 150 trades). No rule passed that screen, so the last 30 % was never looked at.
 
