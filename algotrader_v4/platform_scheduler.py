@@ -84,12 +84,16 @@ class PlatformScheduler:
                                      (self._validated_open, "validated_open", (9, 15, 5), 50),
                                      (self._validated_auc_exit, "validated_auc_exit", (9, 20, 0), 60),
                                      (self._validated_gfc_exit, "validated_gfc_exit", (15, 15, 0), 300),
+                                     (self._validated_gfh_exit, "validated_gfh_exit", (9, 30, 5), 120),
                                      (self._validated_attn_entry, "validated_attn_entry", (15, 21, 0), 150),
                                      (self._validated_store, "validated_store", (15, 40, 0), 600)):
             self._sched.add_job(_fn, "cron", hour=_t[0], minute=_t[1], second=_t[2], day_of_week=VALIDATED_DOW,
                                 id=_id, misfire_grace_time=_grace)
         self._sched.add_job(self._validated_vrp_entry, "cron", hour=10, minute=20, second=0, day_of_week=VALIDATED_DOW,
                             id="validated_vrp_entry", misfire_grace_time=50)
+        # AF2_HALF (gap_half): its half-gap target on completed minute bars, every minute until the 09:30:05 exit
+        self._sched.add_job(self._validated_gfh_check, "cron", hour=9, minute="16-29", second=25,
+                            day_of_week=VALIDATED_DOW, id="validated_gfh_check", misfire_grace_time=25)
         # the builder's promoted strategies: entry 09:15:05 (in _validated_open), exits on their own clock
         self._sched.add_job(self._validated_bld_exit, "cron", hour="9", minute="16-59", second=20,
                             day_of_week=VALIDATED_DOW, id="validated_bld_exit", misfire_grace_time=50)
@@ -431,6 +435,7 @@ class PlatformScheduler:
         await self._validated_call("attn_on", "exit_at_open", q)
         await self._validated_call("auc_fade", "enter", q)
         await self._validated_call("gap_close", "enter", q)       # GF3_8: the same quote, held to 15:15
+        await self._validated_call("gap_half", "enter")           # AF2_HALF: the builder store's universe (own quotes)
         await self._validated_call("bld_promoted", "enter")       # the builder's promoted gap fades (own quotes)
 
     async def _validated_auc_exit(self) -> None:
@@ -442,6 +447,17 @@ class PlatformScheduler:
         """15:15:00: GF3_8's exit (its positions are held out of the square-off; it retries until 15:24:50)."""
         if _trading_today():
             await self._validated_call("gap_close", "exit")
+
+    async def _validated_gfh_check(self) -> None:
+        """09:16:25 .. 09:29:25: AF2_HALF's half-gap target on the completed minute bars."""
+        a = self._validated_agents().get("gap_half")
+        if a is not None and a.positions() and _trading_today():
+            await self._validated_call("gap_half", "check_targets")
+
+    async def _validated_gfh_exit(self) -> None:
+        """09:30:05: AF2_HALF's time exit (the 09:29 bar's target first; retries until 09:39:50)."""
+        if _trading_today():
+            await self._validated_call("gap_half", "exit")
 
     async def _validated_attn_entry(self) -> None:
         if _trading_today():

@@ -293,6 +293,24 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   `VALIDATED_GAP_CLOSE_ENABLED` (default false), `_MAX_GROSS` 12 L, `_DAILY_LOSS_STOP` 50,000, `_DD_KILL` 150,000.
   PAPER only.
 
+#### Candidate agent: AF2_HALF gap fade to half the gap (`agents/candidate_gaphalf.py`, key `gap_half`)
+
+- Added 23 Dec 2026 (owner: "Yes build the opening-minutes scalping test"; the one rule of the 18 in
+  `stratlab/open_scalp.py` that met its frozen add rule, `stratlab/OPEN_SCALP.md`: 1-minute bars of the builder
+  store's 225 stocks 2016-2026, 13,156 trades +Rs 133.9 L at Rs 5 L a trade, PF 1.36, FINAL PF 1.15; FINAL only
+  +Rs 0.3 L at 10 bps a side; DSR 0 -> NOT PROVEN). 09:15:05 (in `_validated_open`, own quotes): fade every
+  2 % <= |gap| <= 8 % among the builder minute store's stocks (`builder_promoted.universe_names` / `prev_closes`: the
+  previous session's last close, only when that session is the previous trading day with >= 200 bars; none at all =
+  `no_data:store_stale`), the 10 largest |gap| (ties by symbol), MIS at the auction price, Rs 5 lakh x
+  `VALIDATED_GAP_HALF_NOTIONAL_SCALE`. Target = (auction price + previous close) / 2: job `validated_gfh_check`
+  (every minute 09:16:25-09:29:25) books it AT the target once a COMPLETED Kite minute bar of 09:15-09:29 traded
+  through it (pure `target_hit`); the rest leave at the 09:30:05 touch (job `validated_gfh_exit`, the 09:29 bar's
+  target first, retries to 09:39:50; the study: the 09:30 bar's open). No stop. Subclass of `AuctionFadeAgent`; pure
+  `plan_gap_half` = open_scalp's AF2_HALF selection (parity `t_gfh_equals_the_study`: picks and exit prices, 200
+  random days; fingerprint pinned). Overlaps auc_fade / gap_close on gaps above 3 % (they add up in a stock).
+  Settings `VALIDATED_GAP_HALF_ENABLED` (default false), `_MAX_GROSS` 55 L, `_DAILY_LOSS_STOP` 150,000, `_DD_KILL`
+  500,000. PAPER only.
+
 #### Candidate agent: the builder's promoted strategies (`agents/builder_promoted.py`, key `bld_promoted`)
 
 - Added 25 Nov 2026: reads `builder.Builder(...).state()["promoted"]` at run time and trades every promoted strategy

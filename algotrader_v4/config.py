@@ -154,6 +154,12 @@ class Settings(BaseSettings):
     validated_gap_close_max_gross: float = 1_200_000.0  # 10 trades x Rs 1 L + margin for share rounding
     validated_gap_close_daily_loss_stop: float = 50_000.0   # ~1.3 x the study's worst day (-Rs 38 k)
     validated_gap_close_dd_kill: float = 150_000.0
+    # AF2_HALF gap fade to half the gap (agents/candidate_gaphalf.py, OPEN_SCALP.md), off by default; Rs 5 L a trade
+    validated_gap_half_enabled: bool = False
+    validated_gap_half_notional_scale: float = 1.0
+    validated_gap_half_max_gross: float = 5_500_000.0   # 10 trades x Rs 5 L + margin for share rounding
+    validated_gap_half_daily_loss_stop: float = 150_000.0
+    validated_gap_half_dd_kill: float = 500_000.0
     # the builder's promoted strategies (agents/builder_promoted.py), off by default
     validated_builder_promoted_enabled: bool = False
     validated_builder_promoted_max_gross: float = 5_000_000.0   # all promoted strategies together, open at once
