@@ -54,6 +54,7 @@ STRATEGY_LABELS = {
     "opt_straddle_1200": "NIFTY expiry-day 12:00 straddle (candidate)",
     "opt_prem10": "NIFTY expiry-day Rs 10 strangle (candidate)",
     "gap_close": "Auction-gap fade to the close (candidate)",
+    "gap_half": "Auction-gap fade to half the gap (candidate)",
     "pead_h60": "Post-earnings drift 60d (candidate)",
 }
 

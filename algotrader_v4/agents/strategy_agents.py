@@ -26,6 +26,7 @@ from agents.candidate_straddle import (ExpiryStraddleAgent, CostStopStraddleAgen
 from agents.candidate_supertrend import SupertrendSellAgent
 from agents.candidate_structures import JadeLizardAgent, WideCondorAgent
 from agents.candidate_gapclose import GapCloseAgent
+from agents.candidate_gaphalf import GapHalfAgent
 from agents.validated_pead import PeadCandidateAgent
 
 ALL_AGENTS: dict[str, BaseAgent] = {
@@ -49,6 +50,7 @@ ALL_AGENTS: dict[str, BaseAgent] = {
     "opt_straddle_1200": Straddle1200Agent(),      # VALIDATED_STRADDLE_1200_ENABLED (default off)
     "opt_prem10": Premium10Agent(),                # VALIDATED_PREM10_ENABLED (default off)
     "gap_close": GapCloseAgent(),                  # VALIDATED_GAP_CLOSE_ENABLED (default off)
+    "gap_half": GapHalfAgent(),                    # VALIDATED_GAP_HALF_ENABLED (default off)
 }
 
 # ONE definition of "proven" (22 Nov 2026), used by the app, the API and the dashboard. A strategy is proven only if
@@ -65,7 +67,7 @@ PROVEN = {"auc_fade": False, "attn_on": False, "vrp_winged": False, "pead_h60": 
           "opt_straddle_late": False, "opt_straddle_comb": False,
           "opt_st30_sell": False, "opt_jade_exp": False, "opt_icwide_exp": False,
           "opt_straddle_1030": False, "opt_straddle_1200": False, "opt_prem10": False,
-          "gap_close": False}
+          "gap_close": False, "gap_half": False}
 WHY_NOT_PROVEN = {
     "auc_fade": "signal and entry use the final 09:15 auction price, which is not known while pre-open orders can "
                 "be placed (not executable as tested); DSR below 0.95 at the current N",
@@ -124,4 +126,8 @@ WHY_NOT_PROVEN = {
                  "2013-2026 on daily bars, PF 1.55, FINAL PF 1.43, 14/14 years positive) but DSR 0 at the lab's N, "
                  "the signal uses the final auction print (not executable as tested) and it is auc_fade's bet held "
                  "longer: not separable from luck",
+    "gap_half": "fade of 2-8 % opening-auction gaps with a target at half the gap, else out after 15 minutes (AF2_HALF, "
+                "stratlab/OPEN_SCALP.md: 13,156 trades 2016-2026 on 1-minute bars, PF 1.36, FINAL PF 1.15) but DSR 0 at "
+                "the lab's N, FINAL barely positive at 10 bps slippage, the signal uses the final auction print (not "
+                "executable as tested) and the target fill is assumed: not separable from luck",
 }

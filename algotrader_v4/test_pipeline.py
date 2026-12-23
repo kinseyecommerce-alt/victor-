@@ -3639,6 +3639,141 @@ run("GF3_8: auction entry, held through the square-off, 15:15 exit; off by defau
 run("GF3_8: registered (candidate, master flag off), 09:15 / 15:15 jobs",              t_gfc_registered_and_scheduled)
 
 
+# ── AF2_HALF gap fade to half the gap (agents/candidate_gaphalf.py, OPEN_SCALP.md) ──
+import agents.candidate_gaphalf as _gfh
+import stratlab.open_scalp as _OSC
+
+
+def t_gfh_equals_the_study():
+    """Random days: the agent's picks (symbol, side, order) and each trade's exit (target or the 09:30 open) = open_scalp's
+    AF2_HALF (symbol_trades + pick)."""
+    rng = np.random.default_rng(23)
+    W, d0, d1 = _OSC.WIN, 20260105, 20260106
+    hits = 0
+    for _ in range(200):
+        S = 30
+        syms = [f"S{i:02d}" for i in range(S)]
+        rows, ins, bars = [], [], {}
+        for sym in syms:
+            pc = round(float(rng.uniform(50, 3000)), 2)
+            o0 = round(pc * (1 + float(rng.uniform(-0.11, 0.11))), 2)
+            c = o0 * np.cumprod(1 + rng.normal(0, 0.004, W))
+            o = np.concatenate([[o0], c[:-1]])
+            h, l = np.maximum(o, c) * (1 + rng.uniform(0, 0.002, W)), np.minimum(o, c) * (1 - rng.uniform(0, 0.002, W))
+            two = lambda a: np.stack([np.full(W, pc), a])
+            s = {"days": np.array([d0, d1]), "n": np.array([375, 375]), "last": np.array([pc, c[-1]]), "o": two(o),
+                 "h": two(h), "l": two(l), "c": two(c), "v": np.ones((2, W))}
+            d, key, sd, p0, p1, lt = _OSC.symbol_trades(s, {d1: d0}, {})["AF2_HALF"]
+            rows.extend((int(a), float(b), sym, int(e), float(f), float(g), float(k))
+                        for a, b, e, f, g, k in zip(d, key, sd, p0, p1, lt))
+            ins.append(AuctionInput(sym, pc, o0))
+            bars[sym] = {"tt": np.arange(555, 555 + W), "o": o, "h": h, "l": l, "c": c, "v": np.ones(W)}
+        lab = _OSC.pick(rows)
+        plan = _gfh.plan_gap_half(ins)[0]
+        assert [(p.symbol, p.side) for p in plan] == [(r[2], r[3]) for r in lab], (plan, lab)
+        pcs = {x.symbol: x.prev_close for x in ins}
+        for p, r in zip(plan, lab):
+            tgt = _gfh.target_of(pcs[p.symbol], p.entry_ref)
+            b = bars[p.symbol]
+            # minute by minute as live: the first check that sees the touch books the target
+            hit = any(_gfh.target_hit(b, p.side, tgt, m) for m in range(556, 571))
+            hits += hit
+            assert abs((tgt if hit else float(b["o"][15])) - r[5]) < 1e-9 and p.entry_ref == r[4]
+            assert not _gfh.target_hit(b, p.side, tgt, 555), "no completed bar at 09:15"
+    assert hits > 50
+    p = _gfh.plan_gap_half([AuctionInput("Q", 1300.0, 1234.5)])[0][0]
+    assert (p.side, p.qty, p.exit_t) == (1, int(500_000 // 1234.5), "09:30")
+    assert _gfh.plan_gap_half([AuctionInput("Q", 100.0, 101.9), AuctionInput("R", 100.0, 108.1)])[0] == []
+    assert _gfh.LAB_FINGERPRINT == "5651675912d1b3bfd17d33de2e87a8f212e9580d", f"open_scalp changed ({_gfh.LAB_FINGERPRINT}): bump VERSION, re-pin"
+
+
+def t_gfh_enter_target_and_0930_exit():
+    """09:15:05 entry at the auction price (MIS, Rs 5 L, the builder store's universe); a completed bar through half the
+    gap books the target at the target; the rest leave at the 09:30 touch; off by default; LIVE refused."""
+    ag = _gfh.GapHalfAgent()
+    opens = dict(_VA_OPEN, ADANIGREEN=_va_q(330.0))           # +10 %: outside 2-8 %
+    def quotes(ins):
+        t = clock_ref[0].t.time()
+        if t < time(9, 30):
+            return {s: opens[s] for s in ins if s in opens}
+        out = {"ABB": _va_q(103.0, 102.9, 103.1), "AMBUJACEM": _va_q(47.5, 47.4, 47.6)}
+        return {s: out[s] for s in ins if s in out}
+    def mk(tt, h, l):
+        return {"tt": np.array(tt), "o": np.array(h), "h": np.array(h), "l": np.array(l), "c": np.array(l),
+                "v": np.ones(len(tt))}
+    # ADANIENT (BUY 190, target 195): the 09:16 bar trades 195.4; ABB (SELL 104, target 102) and AMBUJACEM never
+    day_bars = {"ADANIENT": mk([555, 556, 557], [191.0, 195.4, 196.0], [189.0, 190.5, 195.0]),
+                "ABB": mk([555, 556, 557], [104.5, 104.2, 104.0], [103.2, 102.5, 102.1]),
+                "AMBUJACEM": mk([555, 556, 557], [47.2, 47.6, 48.4], [46.5, 46.9, 47.0])}
+    clock_ref = []
+    with _va_env(_va_at(_D_va, 9, 15, 5), _VA_PC, quotes, agent=ag) as (a, clock):
+        clock_ref.append(clock)
+        old = settings.validated_gap_half_enabled
+        _bs_va.set_agent_enabled("gap_half", True)
+        with _patch.object(_gfh, "now_ist", clock), _patch.object(_gfh, "_sleep", lambda s: asyncio.sleep(0)), \
+                _patch.object(_gfh, "universe", lambda: list(_VA_PC) + ["ADANIPOWER"]), \
+                _patch.object(_gfh, "prev_closes", lambda names, today: {s: _VA_PC[s] for s in names if s in _VA_PC}), \
+                _patch.object(_gfh, "day_minutes", lambda sym, day: day_bars.get(sym)):
+            try:
+                settings.validated_gap_half_enabled = False
+                assert asyncio.run(a.enter())["skipped"] == "kill_switch"
+                settings.validated_gap_half_enabled = True
+                r = asyncio.run(a.enter())
+                assert r == {"entered": 3, "planned": 3}, r
+                ins = {o["tradingsymbol"]: o for o in _va_orders("VAL-GFH-IN")}
+                assert {k: (o["transaction_type"], o["quantity"], o["price"], o["product"]) for k, o in ins.items()} \
+                    == {"ABB": ("SELL", 4807, 104.0, "MIS"), "ADANIENT": ("BUY", 2631, 190.0, "MIS"),
+                        "AMBUJACEM": ("BUY", 10638, 47.0, "MIS")}
+                assert {p.symbol: p.meta["target"] for p in a.positions()} == {"ABB": 102.0, "ADANIENT": 195.0,
+                                                                                "AMBUJACEM": 48.5}
+                assert asyncio.run(a.enter())["skipped"] == "already_entered"
+                clock.t = _va_at(_D_va, 9, 16, 25)             # only the 09:15 bar is complete: nothing reached
+                assert asyncio.run(a.check_targets()) == {"closed": 0, "open": 3}
+                clock.t = _va_at(_D_va, 9, 17, 25)             # the 09:16 bar: ADANIENT's high 195.4 >= 195
+                assert asyncio.run(a.check_targets()) == {"closed": 1, "open": 2}
+                rows = {t["symbol"]: t for t in _perf_va.trades if t["strategy"] == "gap_half"}
+                assert rows["ADANIENT"]["exit"] == 195.0 and rows["ADANIENT"]["note"] == "target (half the gap)"
+                assert asyncio.run(a.check_targets()) == {"closed": 0, "open": 2}
+                clock.t = _va_at(_D_va, 9, 30, 5)
+                assert asyncio.run(a.exit()) == {"closed": 2, "open": 0}
+                rows = {t["symbol"]: t for t in _perf_va.trades if t["strategy"] == "gap_half"}
+                assert (rows["ABB"]["exit"], rows["AMBUJACEM"]["exit"]) == (103.1, 47.4) and len(rows) == 3
+                assert all(t["version"] == "AF2_HALF/open_scalp/v1" for t in rows.values())
+                assert all(_va_row(s)["quantity"] == 0 for s in rows)
+                assert asyncio.run(a.exit()) == {"closed": 0, "open": 0}
+                assert asyncio.run(a.enter())["skipped"] == "already_entered"
+                a._day = {}
+                assert asyncio.run(a.enter())["skipped"] == "entry_window_missed"
+                a._day = {}
+                clock.t = _va_at(_D_va, 9, 15, 5)
+                with _patch.object(_gfh, "prev_closes", lambda names, today: {}):
+                    assert asyncio.run(a.enter())["skipped"] == "no_data:store_stale"
+                settings.trading_mode = "LIVE"
+                a._day = {}
+                assert asyncio.run(a.enter())["skipped"] == "live_mode_refused"
+                settings.trading_mode = "PAPER"
+            finally:
+                settings.validated_gap_half_enabled = old
+
+
+def t_gfh_registered_and_scheduled():
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WNP
+    assert isinstance(_ALL["gap_half"], _gfh.GapHalfAgent) and _PR["gap_half"] is False and _WNP["gap_half"]
+    assert "gap_half" in _bs_va.VALIDATED_AGENTS
+    import config as _cfg
+    assert _cfg.Settings.model_fields["validated_gap_half_enabled"].default is False
+    import platform_scheduler as _ps_g
+    src = Path(_ps_g.__file__).read_text()
+    assert '"validated_gfh_exit", (9, 30, 5)' in src and '"gap_half", "enter")' in src and "validated_gfh_check" in src
+    from agents.validated_base import _agent_of as _ao
+    assert _ao("VAL-GFH-OUT") == "gap_half" and _ao("VAL-GFC-OUT") == "gap_close"
+
+
+run("AF2_HALF: picks and exits = open_scalp's rule (200 random days), pinned",          t_gfh_equals_the_study)
+run("AF2_HALF: auction entry, half-gap target on completed bars, 09:30 exit; off by default", t_gfh_enter_target_and_0930_exit)
+run("AF2_HALF: registered (candidate, master flag off), 09:15 / check / 09:30 jobs",    t_gfh_registered_and_scheduled)
+
+
 # ── review fixes (AUC-FADE): stale store, overlapping job + catch_up ──
 import time as _time_rf
 

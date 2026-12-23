@@ -184,7 +184,7 @@ def test_agent_enables_with_legacy_keys_load_and_survive_a_save():
                                             "opt_st30_sell": True, "opt_jade_exp": True,
                                             "opt_icwide_exp": True, "opt_straddle_1030": True,
                                             "opt_straddle_1200": True, "opt_prem10": True,
-                                            "gap_close": True}
+                                            "gap_close": True, "gap_half": True}
         assert not bot_state.is_agent_enabled("auc_fade")
         bot_state.set_agent_enabled("vrp_winged", False)
         on_disk = json.loads(f.read_text())
@@ -1373,7 +1373,7 @@ def test_v2_read_endpoints_respond_and_are_json():
                                               "opt_straddle_cost", "opt_straddle_re", "opt_straddle_late",
                                               "opt_straddle_comb", "opt_st30_sell", "opt_jade_exp",
                                               "opt_icwide_exp", "opt_straddle_1030", "opt_straddle_1200",
-                                              "opt_prem10", "gap_close"]
+                                              "opt_prem10", "gap_close", "gap_half"]
         assert {x["name"]: x["status"] for x in cards} == {n: "candidate" for n in ALL_AGENTS}, \
             "one strict definition of proven (22 Nov 2026): none of the four qualifies"
         assert all(x["why_not_proven"] for x in cards)
