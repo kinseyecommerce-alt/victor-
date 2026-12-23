@@ -213,6 +213,9 @@ class Settings(BaseSettings):
     #                                            the other; none is started from 06:45 to 17:30 IST: never in market hours)
     builder_resume_on_start: bool = True        # a start inside the 17:30-06:45 night window resumes the builder
 
+    # One-off opening-minutes scalping study on the server's minute store (open_scalp_job.py); research, no orders
+    open_scalp_study_enabled: bool = False
+
     # ── Engine: risk budget, trading states, approvals, drift, execution (see REBUILD.md) ──
     # Risk budget (risk_budget.py). RISK_BUDGET_DAILY_VOL = the book's daily P&L standard deviation budget in ₹, split
     # equally (equal risk) over the enabled kept strategies and divided by each one's lab daily P&L std; 0 (default)

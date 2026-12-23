@@ -222,6 +222,13 @@ class PlatformScheduler:
             # minute rules): only when a family's plan of today is still missing; never inside market hours
             self._sched.add_job(self._builder_forward_retry, "cron", hour=8, minute="0,35", id="builder_forward_retry",
                                 misfire_grace_time=600, max_instances=1, coalesce=True)
+        if bool(getattr(settings, "open_scalp_study_enabled", False)):
+            # one-off research study (open_scalp_job.py): 4 minutes after a start, else 16:20 IST; a no-op in market
+            # hours and once its result exists
+            self._sched.add_job(self._open_scalp_study, "date", id="open_scalp_study",
+                                run_date=_now_ist() + timedelta(minutes=4), misfire_grace_time=600)
+            self._sched.add_job(self._open_scalp_study, "cron", hour=16, minute=20, id="open_scalp_study_daily",
+                                misfire_grace_time=3600, max_instances=1, coalesce=True)
         # engine upgrades: drawdown brake (every minute), drift monitor (after the last settlement retry)
         if self._alerts_on():
             self._sched.add_job(self._alert_morning, "cron", hour=8, minute=58, day_of_week=VALIDATED_DOW,
@@ -632,6 +639,23 @@ class PlatformScheduler:
                     await send_telegram(text)
         except Exception as exc:
             logger.error("[platform] forward lab job failed: {}", exc)
+
+    async def _open_scalp_study(self) -> None:
+        """Opening-minutes scalping study (open_scalp_job.run: own process, reads the minute store, no order)."""
+        if getattr(self, "_builder_busy", False):
+            logger.info("[open_scalp] skipped: a builder run is going (next try 16:20 IST)")
+            return
+        try:
+            import open_scalp_job
+            res = await asyncio.to_thread(open_scalp_job.run)
+            if res.get("error"):
+                logger.error("[open_scalp] study failed: {}", res["error"])
+            elif res.get("skipped"):
+                logger.info("[open_scalp] skipped: {}", res["skipped"])
+            for line in res.get("lines") or []:
+                logger.info("[open_scalp] {}", line)
+        except Exception as exc:
+            logger.error("[open_scalp] study job failed: {}", exc)
 
     @staticmethod
     def _builder_data_on() -> bool:
