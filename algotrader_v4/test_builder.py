@@ -6224,3 +6224,31 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def test_prune_evaluated_keeps_results_and_trades():
+    """23 Dec 2026: an ingested batch's per-unit work files are deleted (disk cap); result, candidates and the
+    validation / FINAL trade files (read by reference_series) stay; a batch not yet ingested is untouched."""
+    import builder as B
+    b = new_builder("prune")
+    snap = {"source": "test", "end": 20261109}
+    r1 = b.freeze(snap, per_cell=1)
+    r2 = b.freeze(snap, per_cell=1)
+    for bid in (r1["batch"], r2["batch"]):
+        w = b.batch_dir(bid) / "work"
+        (w / "trades").mkdir(parents=True)
+        for n in B.PRUNE_WORK:
+            (w / n.replace("*", "NIFTY")).write_text("x" * 1000)
+        (w / "trades" / "val_c1.csv.gz").write_text("t")
+    # mark r1 ingested by appending its result record the way ingest does (no evaluation needed here)
+    b.registry.append("batch_result", {"batch": r1["batch"], "candidates": 0, "discovery_passers": [],
+                                       "shuffle_passers": [], "validation_tested": 0, "validation_passers": [],
+                                       "final_looks": 0, "final_confirmed": [], "proven": [], "n_disc": 0,
+                                       "n_proof": 0, "n_used": b.state()["n_used"], "v": 1})
+    out = b.prune_evaluated()
+    w1, w2 = b.batch_dir(r1["batch"]) / "work", b.batch_dir(r2["batch"]) / "work"
+    assert out["batches"] == 1 and out["freed_mb"] >= 0
+    assert sorted(p.name for p in w1.iterdir()) == ["trades"]
+    assert (w1 / "trades" / "val_c1.csv.gz").exists() and b.candidates_path(r1["batch"]).exists()
+    assert len(list(w2.glob("*.json"))) == 6 and (w2 / "run.log").exists()
+    assert b.prune_evaluated()["batches"] == 0              # idempotent

@@ -83,6 +83,7 @@ class PlatformScheduler:
         for _fn, _id, _t, _grace in ((self._validated_preflight, "validated_preflight", (8, 55, 0), 300),
                                      (self._validated_open, "validated_open", (9, 15, 5), 50),
                                      (self._validated_auc_exit, "validated_auc_exit", (9, 20, 0), 60),
+                                     (self._validated_gfc_exit, "validated_gfc_exit", (15, 15, 0), 300),
                                      (self._validated_attn_entry, "validated_attn_entry", (15, 21, 0), 150),
                                      (self._validated_store, "validated_store", (15, 40, 0), 600)):
             self._sched.add_job(_fn, "cron", hour=_t[0], minute=_t[1], second=_t[2], day_of_week=VALIDATED_DOW,
@@ -422,12 +423,18 @@ class PlatformScheduler:
         q = await asyncio.to_thread(VD.quotes, [f"NSE:{s}" for s in VD.UNIVERSE])
         await self._validated_call("attn_on", "exit_at_open", q)
         await self._validated_call("auc_fade", "enter", q)
+        await self._validated_call("gap_close", "enter", q)       # GF3_8: the same quote, held to 15:15
         await self._validated_call("bld_promoted", "enter")       # the builder's promoted gap fades (own quotes)
 
     async def _validated_auc_exit(self) -> None:
         """09:20:00: the auction fade's exit (it retries inside until 09:29:50)."""
         if _trading_today():
             await self._validated_call("auc_fade", "exit")
+
+    async def _validated_gfc_exit(self) -> None:
+        """15:15:00: GF3_8's exit (its positions are held out of the square-off; it retries until 15:24:50)."""
+        if _trading_today():
+            await self._validated_call("gap_close", "exit")
 
     async def _validated_attn_entry(self) -> None:
         if _trading_today():
@@ -703,6 +710,9 @@ class PlatformScheduler:
                         night.get("stopped") or res.get("skipped"),
                         f" ({res.get('reason') or res.get('error')})" if res.get("reason") or res.get("error") else "",
                         (night.get("undrawn") or {}).get("undrawn"), (night.get("undrawn") or {}).get("total"))
+            if night.get("pruned") or night.get("prune_error"):
+                logger.info("[builder] pruned evaluated work files: {}{}", night.get("pruned"),
+                            f" (error: {night['prune_error']})" if night.get("prune_error") else "")
             if night.get("results"):
                 def _n(v):
                     return len(v) if isinstance(v, (list, tuple, dict)) else int(v or 0)

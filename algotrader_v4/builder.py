@@ -17,7 +17,11 @@ market hours). One batch:
                limit; it refuses a batch whose candidate file / snapshot does not match the registry; resumable
   3. ingest    "final_open" was appended by the run before any FINAL return; "batch_result" (summary, N_used) is
                appended after a successful run; candidates -> trials ledger (if configured); proven -> promotion
-Disk: BUILDER_MAX_MB (default 400) for <root>; at the cap nothing is written (status disk_cap); nothing is deleted.
+Disk: BUILDER_MAX_MB (default 400) for <root>; at the cap nothing is written (status disk_cap). The only deletions:
+a batch's frozen inputs once it is evaluated, and (23 Dec 2026, owner's request) the evaluation's per-unit work files
+of an INGESTED batch (`Builder.prune_evaluated`, PRUNE_WORK: discovery / planted / selection / validation / final /
+proof JSON, run.log, summary.json.gz - the result is kept in result.json.gz and the registry); the validation / FINAL
+trade files (work/trades) stay, since a later watchlist / bench registration reads them (`reference_series`).
 
 Rule versions (RULES, each pinned): builder/v1 (grammar bg1) and builder/v2 (grammar bg2 = bg1 x the stock UNIVERSE:
 NIFTY100 / NIFTY200 / TOP500 / INDEX). One registry, one N: a registry started under v1 moves to v2 once (record
@@ -358,6 +362,9 @@ RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RU
          ("builder/v33", RULE_FILE_V33, RULE_SHA256_V33))
 CURRENT_RULE_FILE, CURRENT_RULE_SHA256 = RULES[-1][1], RULES[-1][2]
 DEFAULT_MAX_MB = 400.0
+# per-unit evaluation files of an ingested batch (Builder.prune_evaluated); work/trades is kept (reference_series)
+PRUNE_WORK = ("discovery_*.json", "planted.json", "selection.json", "validation.json", "final.json", "proof.json",
+              "run.log", "summary.json.gz")
 MAX_ATTEMPTS = 3            # failed evaluation runs of one batch before it is recorded `failed` (bookkeeping, not a gate)
 NIGHT_STOP_MIN = 5 * 60 + 15   # builder/v3-v27 nightly run: no batch was STARTED at / after 05:15 IST (nor in market hours)
 # builder/v28 (14 Dec 2026, schedule only): batches start from 17:30 IST until 06:45 IST; evaluations end by 08:30 IST
@@ -582,6 +589,29 @@ class Builder:
 
     def result_path(self, bid: str) -> Path:
         return self.batch_dir(bid) / "result.json.gz"
+
+    def prune_evaluated(self) -> dict:
+        """Delete the per-unit work files (PRUNE_WORK) of every batch whose result is in the registry (ingested or
+        failed: never re-run). Idempotent; never touches candidates.json, result.json.gz or work/trades."""
+        with _LOCK:
+            st = self.state()
+            freed, batches = 0, 0
+            for bid in st["results"]:
+                work = self.batch_dir(bid) / "work"
+                if not work.is_dir():
+                    continue
+                hit = False
+                for pat in PRUNE_WORK:
+                    for f in work.glob(pat):
+                        try:
+                            if f.is_file() and not f.is_symlink():
+                                freed += f.stat().st_size
+                                f.unlink()
+                                hit = True
+                        except OSError:
+                            pass
+                batches += hit
+            return {"batches": batches, "freed_mb": round(freed / 1048576, 1)}
 
     def check_cap(self, extra: int = 0) -> None:
         if dir_bytes(self.root) + extra >= max_bytes():
@@ -1603,6 +1633,18 @@ def nightly_job(now: Optional[datetime] = None, root=None, source: str = "server
              "stopped": None}
     last: dict = {}
     fails_in_a_row = 0
+
+    def _prune():
+        try:
+            if (root / "registry.jsonl").exists():
+                r = Builder(root).prune_evaluated()
+                p = night.setdefault("pruned", {"batches": 0, "freed_mb": 0.0})
+                p["batches"] += r["batches"]
+                p["freed_mb"] = round(p["freed_mb"] + r["freed_mb"], 1)
+        except Exception as exc:
+            night["prune_error"] = f"{type(exc).__name__}: {exc}"[:200]
+
+    _prune()                     # space held by batches already ingested (earlier nights) before the first freeze
     while True:
         if len(night["batches"]) + len(night["failed"]) >= budget:
             night["stopped"] = f"night budget ({budget} batches)"
@@ -1638,6 +1680,7 @@ def nightly_job(now: Optional[datetime] = None, root=None, source: str = "server
             break
         fails_in_a_row = 0
         night["batches"].append(last.get("batch"))
+        _prune()
         t = clock()
     night["batches_run"] = len(night["batches"])
     night["finished"] = datetime.now().isoformat(timespec="seconds")

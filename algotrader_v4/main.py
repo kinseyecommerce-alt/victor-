@@ -174,6 +174,7 @@ class AgentEnablesRequest(BaseModel):
     opt_straddle_1030: bool | None = None  # VALIDATED_STRADDLE_1030_ENABLED
     opt_straddle_1200: bool | None = None  # VALIDATED_STRADDLE_1200_ENABLED
     opt_prem10: bool | None = None         # VALIDATED_PREM10_ENABLED
+    gap_close: bool | None = None          # VALIDATED_GAP_CLOSE_ENABLED
     pead_h60: bool | None = None      # VALIDATED_PEAD_ENABLED stays the master flag
 
 
