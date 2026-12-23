@@ -25,6 +25,7 @@ from agents.candidate_straddle import (ExpiryStraddleAgent, CostStopStraddleAgen
                                        Straddle1200Agent, Premium10Agent)
 from agents.candidate_supertrend import SupertrendSellAgent
 from agents.candidate_structures import JadeLizardAgent, WideCondorAgent
+from agents.candidate_gapclose import GapCloseAgent
 from agents.validated_pead import PeadCandidateAgent
 
 ALL_AGENTS: dict[str, BaseAgent] = {
@@ -47,6 +48,7 @@ ALL_AGENTS: dict[str, BaseAgent] = {
     "opt_straddle_1030": Straddle1030Agent(),      # VALIDATED_STRADDLE_1030_ENABLED (default off)
     "opt_straddle_1200": Straddle1200Agent(),      # VALIDATED_STRADDLE_1200_ENABLED (default off)
     "opt_prem10": Premium10Agent(),                # VALIDATED_PREM10_ENABLED (default off)
+    "gap_close": GapCloseAgent(),                  # VALIDATED_GAP_CLOSE_ENABLED (default off)
 }
 
 # ONE definition of "proven" (22 Nov 2026), used by the app, the API and the dashboard. A strategy is proven only if
@@ -62,7 +64,8 @@ PROVEN = {"auc_fade": False, "attn_on": False, "vrp_winged": False, "pead_h60": 
           "opt_straddle_exp": False, "opt_straddle_cost": False, "opt_straddle_re": False,
           "opt_straddle_late": False, "opt_straddle_comb": False,
           "opt_st30_sell": False, "opt_jade_exp": False, "opt_icwide_exp": False,
-          "opt_straddle_1030": False, "opt_straddle_1200": False, "opt_prem10": False}
+          "opt_straddle_1030": False, "opt_straddle_1200": False, "opt_prem10": False,
+          "gap_close": False}
 WHY_NOT_PROVEN = {
     "auc_fade": "signal and entry use the final 09:15 auction price, which is not known while pre-open orders can "
                 "be placed (not executable as tested); DSR below 0.95 at the current N",
@@ -117,4 +120,8 @@ WHY_NOT_PROVEN = {
                   "the screen, FINAL (PF 2.52), the year rule and the same-bet rule on real 1-minute option prices, but "
                   "DSR ~0 at the lab's N and it earns ~Rs 220 an expiry day (stratlab/REGULAR_BATCH4.md): not "
                   "separable from luck",
+    "gap_close": "fade of 3-8 % opening-auction gaps held to the close (GF3_8, stratlab/REGULAR_BATCH5.md: 3,303 trades "
+                 "2013-2026 on daily bars, PF 1.55, FINAL PF 1.43, 14/14 years positive) but DSR 0 at the lab's N, "
+                 "the signal uses the final auction print (not executable as tested) and it is auc_fade's bet held "
+                 "longer: not separable from luck",
 }

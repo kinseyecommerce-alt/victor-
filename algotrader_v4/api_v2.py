@@ -35,13 +35,15 @@ LABELS = {"auc_fade": "Opening-auction fade", "attn_on": "Attention overnight lo
           "opt_icwide_exp": "NIFTY expiry-day wide iron condor (1 % / 2 %)",
           "opt_straddle_1030": "NIFTY expiry-day 10:30 straddle (30 % leg stop, out 15:15)",
           "opt_straddle_1200": "NIFTY expiry-day 12:00 straddle (40 % leg stop, out 15:20)",
-          "opt_prem10": "NIFTY expiry-day Rs 10 strangle (100 % leg stop)"}
+          "opt_prem10": "NIFTY expiry-day Rs 10 strangle (100 % leg stop)",
+          "gap_close": "Auction-gap fade to the close (3-8 % gaps)"}
 READINESS_TARGET = {"auc_fade": 150, "attn_on": 100, "vrp_winged": 26, "pead_h60": None, "vrp_naked": 26,
                     "opt_ic2510": 26, "opt_wcfri": 26, "bld_promoted": 100, "opt_straddle_exp": 26,
                     "opt_straddle_cost": 26, "opt_straddle_re": 26, "opt_straddle_late": 26,
                     "opt_straddle_comb": 26,
                     "opt_st30_sell": 100, "opt_jade_exp": 26, "opt_icwide_exp": 26,
-                    "opt_straddle_1030": 26, "opt_straddle_1200": 26, "opt_prem10": 26}
+                    "opt_straddle_1030": 26, "opt_straddle_1200": 26, "opt_prem10": 26,
+                    "gap_close": 150}
 JOB_PREFIX = {"auc_fade": ("validated_open", "validated_auc_exit", "validated_store", "forward_"),
               "attn_on": ("validated_attn_entry", "validated_open", "validated_store"),
               "vrp_winged": ("validated_vrp_",), "pead_h60": ("validated_pead_",), "vrp_naked": ("validated_vrp_",),
@@ -53,7 +55,8 @@ JOB_PREFIX = {"auc_fade": ("validated_open", "validated_auc_exit", "validated_st
               "opt_st30_sell": ("validated_st30_",),
               "opt_jade_exp": ("validated_stc_",), "opt_icwide_exp": ("validated_stc_",),
               "opt_straddle_1030": ("validated_reg4_", "validated_stc_"),
-              "opt_straddle_1200": ("validated_reg4_", "validated_stc_"), "opt_prem10": ("validated_stc_",)}
+              "opt_straddle_1200": ("validated_reg4_", "validated_stc_"), "opt_prem10": ("validated_stc_",),
+              "gap_close": ("validated_open", "validated_gfc_exit", "validated_store")}
 
 
 def _agents() -> dict:

@@ -148,6 +148,12 @@ class Settings(BaseSettings):
     validated_straddle_1200_dd_kill: float = 40_000.0   # ~9 x the study's worst day (-Rs 4.4 k)
     validated_prem10_enabled: bool = False              # PREM10_SL100-exp (09:20 ~Rs 10 OTM strangle, 100 % stops)
     validated_prem10_dd_kill: float = 30_000.0          # ~10 x the study's worst day (-Rs 2.9 k)
+    # GF3_8 gap fade to the close (agents/candidate_gapclose.py, REGULAR_BATCH5.md), off by default; Rs 1 L a trade
+    validated_gap_close_enabled: bool = False
+    validated_gap_close_notional_scale: float = 1.0
+    validated_gap_close_max_gross: float = 1_200_000.0  # 10 trades x Rs 1 L + margin for share rounding
+    validated_gap_close_daily_loss_stop: float = 50_000.0   # ~1.3 x the study's worst day (-Rs 38 k)
+    validated_gap_close_dd_kill: float = 150_000.0
     # the builder's promoted strategies (agents/builder_promoted.py), off by default
     validated_builder_promoted_enabled: bool = False
     validated_builder_promoted_max_gross: float = 5_000_000.0   # all promoted strategies together, open at once
@@ -206,6 +212,9 @@ class Settings(BaseSettings):
     builder_night_batches: int = 12            # batches ONE run (17:30 or 02:30 IST, builder/v28) may run (one after
     #                                            the other; none is started from 06:45 to 17:30 IST: never in market hours)
     builder_resume_on_start: bool = True        # a start inside the 17:30-06:45 night window resumes the builder
+
+    # One-off opening-minutes scalping study on the server's minute store (open_scalp_job.py); research, no orders
+    open_scalp_study_enabled: bool = False
 
     # ── Engine: risk budget, trading states, approvals, drift, execution (see REBUILD.md) ──
     # Risk budget (risk_budget.py). RISK_BUDGET_DAILY_VOL = the book's daily P&L standard deviation budget in ₹, split

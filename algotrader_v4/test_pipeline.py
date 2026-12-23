@@ -3549,6 +3549,96 @@ run("AUC-FADE: paper_book restart same-day / crash / stale: booked once",       
 run("AUC-FADE: status, 15:40 parity audit, scheduler jobs, no Telegram",              t_va_status_parity_audit_scheduler)
 
 
+# ── GF3_8 gap fade to the close (agents/candidate_gapclose.py, REGULAR_BATCH5.md) ──
+import agents.candidate_gapclose as _gfc
+import stratlab.regular_batch5 as _RB5
+
+
+def t_gfc_selection_equals_the_study():
+    """Random days: the agent's picks (symbol, side, order) = regular_batch5.plan('GF3_8') + run_variant's ranking."""
+    rng = np.random.default_rng(11)
+    for _ in range(300):
+        S = 40
+        syms = [f"S{i:02d}" for i in range(S)]
+        pc = np.round(rng.uniform(50, 3000, S), 2)
+        o = np.round(pc * (1 + rng.uniform(-0.25, 0.25, S)), 2)
+        A = {"o": np.stack([pc, o], 1), "c": np.stack([pc, o], 1), "v": np.ones((S, 2))}
+        N = {"o": np.array([100.0, 100.0]), "c": np.array([100.0, 100.0])}
+        g, gN, pcs = _RB5.gaps(A, N)
+        sig, side, key = _RB5.plan("GF3_8", A, N, g, gN, pcs)
+        idx = sorted(np.nonzero(sig[:, 1])[0], key=lambda i: (-key[i, 1], syms[i]))[:_RB5.PER_DAY]
+        lab = [(syms[i], int(side[i, 1])) for i in idx]
+        ins = [AuctionInput(syms[i], float(pc[i]), float(o[i])) for i in range(S)]
+        got = [(p.symbol, p.side) for p in _gfc.plan_gap_close(ins)[0]]
+        assert got == lab, (got, lab)
+    p = _gfc.plan_gap_close([AuctionInput("Q", 1300.0, 1234.5)])[0][0]
+    assert (p.side, p.qty, p.exit_t) == (1, int(100_000 // 1234.5), "15:15")
+    assert _gfc.LAB_FINGERPRINT == "f74003d24528a73b9babc5f222ffbd267407768b", f"regular_batch5 changed ({_gfc.LAB_FINGERPRINT}): bump VERSION, re-pin"
+
+
+def t_gfc_enter_hold_through_squareoff_exit_1515():
+    """09:15:05 entry at the auction price (MIS, Rs 1 L); the 15:15 square-off leaves the positions to the agent;
+    the 15:15 exit books each once at the touch; off by default (kill switch)."""
+    ag = _gfc.GapCloseAgent()
+    opens = dict(_VA_OPEN, ADANIGREEN=_va_q(330.0))           # +10 %: outside 3-8 %
+    def quotes(ins):
+        t = clock_ref[0].t.time()
+        if t < time(15, 15):
+            return {s: opens[s] for s in ins if s in opens}
+        out = {"ABB": _va_q(103.0, 102.9, 103.1), "ADANIENT": _va_q(195.0, 194.9, 195.1),
+               "AMBUJACEM": _va_q(48.0, 47.9, 48.1)}
+        return {s: out[s] for s in ins if s in out}
+    clock_ref = []
+    with _va_env(_va_at(_D_va, 9, 15, 5), _VA_PC, quotes, agent=ag) as (a, clock):
+        clock_ref.append(clock)
+        old = settings.validated_gap_close_enabled
+        _bs_va.set_agent_enabled("gap_close", True)
+        with _patch.object(_gfc, "now_ist", clock), _patch.object(_gfc, "_sleep", lambda s: asyncio.sleep(0)):
+            try:
+                settings.validated_gap_close_enabled = False
+                assert asyncio.run(a.enter())["skipped"] == "kill_switch"
+                settings.validated_gap_close_enabled = True
+                r = asyncio.run(a.enter())
+                assert r == {"entered": 3, "planned": 3}, r
+                ins = {o["tradingsymbol"]: o for o in _va_orders("VAL-GFC-IN")}
+                assert {k: (o["transaction_type"], o["quantity"], o["price"], o["product"]) for k, o in ins.items()} \
+                    == {"ABB": ("SELL", 961, 104.0, "MIS"), "ADANIENT": ("BUY", 526, 190.0, "MIS"),
+                        "AMBUJACEM": ("BUY", 2127, 47.0, "MIS")}
+                from agents.base_agent import overnight_hold_qty
+                assert a.overnight_holdings()[("ABB", "MIS")] == -961
+                _te_kite_client.squareoff_all_positions(hold=a.overnight_holdings())
+                assert _va_row("ABB")["quantity"] == -961, "the square-off leaves the agent's positions"
+                clock.t = _va_at(_D_va, 15, 15, 0)
+                assert asyncio.run(a.exit()) == {"closed": 3, "open": 0}
+                rows = {t["symbol"]: t for t in _perf_va.trades if t["strategy"] == "gap_close"}
+                assert (rows["ABB"]["exit"], rows["ADANIENT"]["exit"], rows["AMBUJACEM"]["exit"]) == (103.1, 194.9, 47.9)
+                assert all(t["note"] == "15:15 exit" and t["version"] == "GF3_8/regular_batch5/v1" for t in rows.values())
+                assert all(_va_row(s)["quantity"] == 0 for s in rows)
+                assert asyncio.run(a.exit()) == {"closed": 0, "open": 0} and len(rows) == 3
+                settings.trading_mode = "LIVE"
+                a._day = {}
+                assert asyncio.run(a.enter())["skipped"] == "live_mode_refused"
+                settings.trading_mode = "PAPER"
+            finally:
+                settings.validated_gap_close_enabled = old
+
+
+def t_gfc_registered_and_scheduled():
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WNP
+    assert isinstance(_ALL["gap_close"], _gfc.GapCloseAgent) and _PR["gap_close"] is False and _WNP["gap_close"]
+    assert "gap_close" in _bs_va.VALIDATED_AGENTS
+    import config as _cfg
+    assert _cfg.Settings.model_fields["validated_gap_close_enabled"].default is False
+    import platform_scheduler as _ps_g
+    src = Path(_ps_g.__file__).read_text()
+    assert '"validated_gfc_exit", (15, 15, 0)' in src and '"gap_close", "enter", q' in src
+
+
+run("GF3_8: selection = regular_batch5 plan + ranking (300 random days), pinned",       t_gfc_selection_equals_the_study)
+run("GF3_8: auction entry, held through the square-off, 15:15 exit; off by default",   t_gfc_enter_hold_through_squareoff_exit_1515)
+run("GF3_8: registered (candidate, master flag off), 09:15 / 15:15 jobs",              t_gfc_registered_and_scheduled)
+
+
 # ── review fixes (AUC-FADE): stale store, overlapping job + catch_up ──
 import time as _time_rf
 

@@ -83,6 +83,7 @@ class PlatformScheduler:
         for _fn, _id, _t, _grace in ((self._validated_preflight, "validated_preflight", (8, 55, 0), 300),
                                      (self._validated_open, "validated_open", (9, 15, 5), 50),
                                      (self._validated_auc_exit, "validated_auc_exit", (9, 20, 0), 60),
+                                     (self._validated_gfc_exit, "validated_gfc_exit", (15, 15, 0), 300),
                                      (self._validated_attn_entry, "validated_attn_entry", (15, 21, 0), 150),
                                      (self._validated_store, "validated_store", (15, 40, 0), 600)):
             self._sched.add_job(_fn, "cron", hour=_t[0], minute=_t[1], second=_t[2], day_of_week=VALIDATED_DOW,
@@ -221,6 +222,13 @@ class PlatformScheduler:
             # minute rules): only when a family's plan of today is still missing; never inside market hours
             self._sched.add_job(self._builder_forward_retry, "cron", hour=8, minute="0,35", id="builder_forward_retry",
                                 misfire_grace_time=600, max_instances=1, coalesce=True)
+        if bool(getattr(settings, "open_scalp_study_enabled", False)):
+            # one-off research study (open_scalp_job.py): 4 minutes after a start, else 16:20 IST; a no-op in market
+            # hours and once its result exists
+            self._sched.add_job(self._open_scalp_study, "date", id="open_scalp_study",
+                                run_date=_now_ist() + timedelta(minutes=4), misfire_grace_time=600)
+            self._sched.add_job(self._open_scalp_study, "cron", hour=16, minute=20, id="open_scalp_study_daily",
+                                misfire_grace_time=3600, max_instances=1, coalesce=True)
         # engine upgrades: drawdown brake (every minute), drift monitor (after the last settlement retry)
         if self._alerts_on():
             self._sched.add_job(self._alert_morning, "cron", hour=8, minute=58, day_of_week=VALIDATED_DOW,
@@ -422,12 +430,18 @@ class PlatformScheduler:
         q = await asyncio.to_thread(VD.quotes, [f"NSE:{s}" for s in VD.UNIVERSE])
         await self._validated_call("attn_on", "exit_at_open", q)
         await self._validated_call("auc_fade", "enter", q)
+        await self._validated_call("gap_close", "enter", q)       # GF3_8: the same quote, held to 15:15
         await self._validated_call("bld_promoted", "enter")       # the builder's promoted gap fades (own quotes)
 
     async def _validated_auc_exit(self) -> None:
         """09:20:00: the auction fade's exit (it retries inside until 09:29:50)."""
         if _trading_today():
             await self._validated_call("auc_fade", "exit")
+
+    async def _validated_gfc_exit(self) -> None:
+        """15:15:00: GF3_8's exit (its positions are held out of the square-off; it retries until 15:24:50)."""
+        if _trading_today():
+            await self._validated_call("gap_close", "exit")
 
     async def _validated_attn_entry(self) -> None:
         if _trading_today():
@@ -626,6 +640,23 @@ class PlatformScheduler:
         except Exception as exc:
             logger.error("[platform] forward lab job failed: {}", exc)
 
+    async def _open_scalp_study(self) -> None:
+        """Opening-minutes scalping study (open_scalp_job.run: own process, reads the minute store, no order)."""
+        if getattr(self, "_builder_busy", False):
+            logger.info("[open_scalp] skipped: a builder run is going (next try 16:20 IST)")
+            return
+        try:
+            import open_scalp_job
+            res = await asyncio.to_thread(open_scalp_job.run)
+            if res.get("error"):
+                logger.error("[open_scalp] study failed: {}", res["error"])
+            elif res.get("skipped"):
+                logger.info("[open_scalp] skipped: {}", res["skipped"])
+            for line in res.get("lines") or []:
+                logger.info("[open_scalp] {}", line)
+        except Exception as exc:
+            logger.error("[open_scalp] study job failed: {}", exc)
+
     @staticmethod
     def _builder_data_on() -> bool:
         try:
@@ -703,6 +734,9 @@ class PlatformScheduler:
                         night.get("stopped") or res.get("skipped"),
                         f" ({res.get('reason') or res.get('error')})" if res.get("reason") or res.get("error") else "",
                         (night.get("undrawn") or {}).get("undrawn"), (night.get("undrawn") or {}).get("total"))
+            if night.get("pruned") or night.get("prune_error"):
+                logger.info("[builder] pruned evaluated work files: {}{}", night.get("pruned"),
+                            f" (error: {night['prune_error']})" if night.get("prune_error") else "")
             if night.get("results"):
                 def _n(v):
                     return len(v) if isinstance(v, (list, tuple, dict)) else int(v or 0)
