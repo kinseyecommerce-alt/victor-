@@ -6278,6 +6278,203 @@ run("regular batch 4 LIVE PATH: Rs 10 strangle strikes / 100 % stops / 15:15 exi
     t_reg4_live_path)
 
 
+# ── regular batch 9: NK_K2 / NK_K3, strangles held 2 / 3 sessions to expiry (agents/candidate_multistrangle.py) ──
+import agents.candidate_multistrangle as _NKS
+from stratlab import regular_batch9 as _RB9
+
+
+def t_nks_equals_the_study():
+    """The stop, checked minute by minute as live over several sessions, exits at the study's bar and prices
+    (regular_batch9.walk) on 300 random paths with missing bars; strikes and size are the study's own."""
+    import random as _rnd
+    import numpy as _np
+    assert _NKS.LAB_FINGERPRINT == "b28560bc87a009d5", f"regular_batch9 changed ({_NKS.LAB_FINGERPRINT}): bump VERSION"
+    for cls, k, vid in ((_NKS.StrangleK2Agent, 2, "NK_K2"), (_NKS.StrangleK3Agent, 3, "NK_K3")):
+        assert _RB9.VARIANTS[vid] == ("hold", k, "naked", cls.COMB_STOP, None) and cls.K == k and cls.LAB_ID == vid
+        assert (cls.ENTRY_T, cls.ENTRY_DEADLINE, cls.EXIT_T, cls.STOP) == (
+            _ortime(10, 20), _ortime(10, 21), _ortime(15, 15), None)
+    assert (_RB9.IN, _RB9.OUT, _RB9.NM) == (_NKS.ROE.mins("10:20"), _NKS.ROE.mins("15:15"), 375)
+    r, stops, nxt = _rnd.Random(9), 0, 0
+    days = [date(2026, 11, 13), date(2026, 11, 16), date(2026, 11, 17)]
+    T = 375 * 3
+    i0, i1 = _RB9.IN, 2 * 375 + _RB9.OUT                      # the study's minute 0 is 09:15
+    side = _np.array([-1.0, -1.0])
+    for _ in range(300):
+        o, c = _np.full((2, T), _np.nan), _np.full((2, T), _np.nan)
+        for j in range(2):
+            px = r.uniform(30, 90)
+            for t in range(T):
+                op = px
+                px = max(0.05, px * (1 + r.gauss(0.0003, 0.02)))
+                if t % 375 == 0 and t:
+                    px *= r.uniform(0.7, 1.7)
+                if t == i0 or r.random() > 0.05:
+                    o[j, t], c[j, t] = round(op, 2), round(px, 2)
+        ent, _out, x = _RB9.walk(o, c, side, i0, i1, stop=1.0)
+        ax = lambda t: _NKS.abs_minute(days[t // 375], 555 + t % 375)
+        series = [[(ax(t), float(c[j, t])) for t in range(T) if c[j, t] == c[j, t]] for j in range(2)]
+        got = _STX.comb_trigger(series, [float(e) for e in ent], 1.0, ax(i0), ax(i1))
+        if x < i1:
+            assert got == ax(x - 1), (got, x)
+            # causal: with only the bars completed by then the same decision, one bar earlier none
+            cut = [[(m, v) for m, v in s if m <= got] for s in series]
+            assert _STX.comb_trigger(cut, [float(e) for e in ent], 1.0, ax(i0), ax(i1)) == got
+            cut = [[(m, v) for m, v in s if m < got] for s in series]
+            assert _STX.comb_trigger(cut, [float(e) for e in ent], 1.0, ax(i0), ax(i1)) is None
+            stops += 1
+            nxt += x >= 375
+        else:
+            assert got is None or got == ax(i1 - 1), (got, x)
+    assert stops > 60 and nxt > 30, (stops, nxt)
+    import math as _m
+    for _ in range(200):
+        s, v, d = r.uniform(15_000, 27_000), r.uniform(9, 40), date(2026, 1, 1) + timedelta(days=r.randrange(300))
+        e = d + timedelta(days=r.randrange(2, 7))
+        sd = s * v / 100 * _m.sqrt((e - d).days / 365)
+        legs = _RB9.legs_of("naked", s, sd)
+        assert _NKS.strangle_strikes(s, v, d, e) == (legs[0][0], legs[1][0])
+        assert _STX.straddle_qty(s, _ROE.lot_size("NIFTY", d)) == _RB9.size(legs, [10.0, 10.0], s, d)
+    # the entry day: exactly K sessions before the expiry, holidays and weekends skipped (24 Nov 2026 is a holiday)
+    assert [_NKS.sessions_left(date(2026, 11, x), _STX_DAY) for x in (17, 16, 13, 12)] == [0, 1, 2, 3]
+    assert _NKS.sessions_left(date(2026, 11, 20), date(2026, 11, 25)) == 2
+
+
+def _nks_quotes(px, vix=14.0):
+    base = _stx_quotes()
+
+    def fn(ins):
+        out = {k: v for k, v in base([i for i in ins if "VIX" not in i]).items()}
+        for i in ins:
+            sym = i.split(":", 1)[1]
+            if sym == "INDIA VIX":
+                out[sym] = {"ltp": 15.0, "prev_close": vix, "open": 0, "bid": 0, "ask": 0, "volume": 0}
+            elif sym in px:
+                m = px[sym]
+                out[sym] = {"ltp": m, "open": 0, "prev_close": 0, "bid": round(m - 0.5, 2), "ask": round(m + 0.5, 2),
+                            "volume": 1000}
+        return out
+    return fn
+
+
+def t_nks_live_path():
+    """K2: nothing on other days; sold on Fri 13 Nov for the Tue 17 Nov expiry; held over the weekend and the 15:15
+    square-off; Monday's completed closes at 2 x the credit buy both legs back; otherwise 15:15 on the expiry day."""
+    import platform_scheduler as _ps
+    fri, mon = date(2026, 11, 13), date(2026, 11, 16)
+    kc, kp = _NKS.strangle_strikes(25_000.0, 14.0, fri, _STX_DAY)
+    assert (kc, kp) == (25_400, 24_600), (kc, kp)
+    ce, pe = _vs_tsym("CE", kc, _STX_DAY), _vs_tsym("PE", kp, _STX_DAY)
+    px = {ce: 40.0, pe: 50.0}
+    closes = {}
+
+    def lc(sym, first, today):
+        assert first == fri
+        return list(closes.get(sym, []))
+    am = _NKS.abs_minute
+    for scenario in ("stop", "expiry", "half", "no_bars"):
+        closes.clear()
+        with _stx_env(_vs_at(date(2026, 11, 12), 10, 20, 1), quotes=_nks_quotes(px), cls=_NKS.StrangleK2Agent) \
+                as (a, clk, p, qfn), _patch.object(_NKS, "now_ist", side_effect=lambda: clk[0]), \
+                _patch.object(_NKS, "leg_closes", side_effect=lc):
+            out = asyncio.run(a.decide_and_enter())
+            assert out["reason"] == "not_entry_day" and not a.positions(), out          # Thu = 3 sessions before
+            clk[0] = _vs_at(fri, 10, 20, 1)
+            a.reset_daily() if hasattr(a, "reset_daily") else None
+            out = asyncio.run(a.decide_and_enter())
+            assert sorted(out["opened"]) == sorted([ce, pe]), out
+            orders = _vs_orders("VAL-NK2-S")
+            assert len(orders) == 2 and all(o["product"] == "NRML" and o["quantity"] == 65 for o in orders), orders
+            st = a.structures["NK2-20261113"]
+            assert st["day"] == "2026-11-13" and st["expiry"] == "2026-11-17" and st["credit"] == 89.0
+            assert all(x.meta["expiry"] == "2026-11-17" and x.meta["stop_px"] is None for x in a.positions())
+            clk[0] = _vs_at(fri, 15, 15)
+            with _patch.object(_ps, "send_telegram", _noop_async):
+                _ps.PlatformScheduler.squareoff_book()
+            assert asyncio.run(a.exit_due()) == [] and len(a.positions()) == 2, "held overnight"
+            clk[0] = _vs_at(fri, 15, 31)
+            assert asyncio.run(a.settle_due()) == [] and asyncio.run(a.check_stops()) == []
+            # a restart over the weekend keeps the structure and its entry day
+            book = a.export_book()
+            assert book["structures"]["NK2-20261113"]["day"] == "2026-11-13"
+            clk[0] = _vs_at(mon, 9, 17, 40)
+            closes[ce] = [(am(fri, 700), 45.0), (am(mon, 555), 100.0)]
+            closes[pe] = [(am(fri, 700), 50.0), (am(mon, 555), 60.0 if scenario == "expiry" else 80.0)]
+            if scenario == "expiry":                                      # 160 < 180: no stop
+                assert asyncio.run(a.check_stops()) == [] and len(a.positions()) == 2
+                clk[0] = _vs_at(_STX_DAY, 15, 14, 40)
+                assert asyncio.run(a.check_stops()) == []
+                clk[0] = _vs_at(_STX_DAY, 15, 15, 0)
+                assert sorted(asyncio.run(a.exit_due())) == sorted([ce, pe])
+            elif scenario == "stop":
+                qfn[0] = _nks_quotes({ce: 101.0, pe: 81.0})
+                assert sorted(asyncio.run(a.check_stops())) == sorted([ce, pe])       # 180 >= 2 x 90
+                assert a.deviations.get("stop_fill_lag") == 1                          # 09:15 bar, filled 09:17
+                assert asyncio.run(a.check_stops()) == []
+            elif scenario == "half":                                      # one leg unquoted: its stop stays owed
+                qfn[0] = _nks_quotes({ce: 101.0, pe: 81.0})
+                full = qfn[0]
+                qfn[0] = lambda ins: {k: v for k, v in full(ins).items() if k != pe}
+                assert asyncio.run(a.check_stops()) == [ce] and [x.symbol for x in a.positions()] == [pe]
+                closes[pe] = [(am(mon, 556), 20.0)]
+                qfn[0] = full
+                clk[0] = _vs_at(mon, 9, 18, 40)
+                assert asyncio.run(a.check_stops()) == [pe]
+            else:                                                         # history down: the live LTP sum decides
+                closes.clear()
+                assert asyncio.run(a.check_stops()) == []
+                qfn[0] = _nks_quotes({ce: 101.0, pe: 81.0})
+                assert sorted(asyncio.run(a.check_stops())) == sorted([ce, pe])
+            assert not a.positions()
+            assert len([t for t in p.trades if t["strategy"] == "opt_strangle_k2"]) == 2
+    # a process that died between the two entry legs: the single leg is bought back at the next check, never held naked
+    with _stx_env(_vs_at(fri, 10, 20, 1), quotes=_nks_quotes(px), cls=_NKS.StrangleK2Agent) as (a, clk, p, qfn), \
+            _patch.object(_NKS, "now_ist", side_effect=lambda: clk[0]):
+        assert len(asyncio.run(a.decide_and_enter())["opened"]) == 2
+        a._positions.pop(next(x.oid for x in a.positions() if x.symbol == pe))
+        a.structures["NK2-20261113"]["status"] = "opening"
+        clk[0] = _vs_at(fri, 10, 25, 40)
+        assert asyncio.run(a.check_stops()) == [ce] and not a.positions()
+        assert a.deviations.get("partial_structure") == 1
+    # K3 enters on the Thursday; no VIX or the flag off = nothing sold
+    thu = _vs_at(date(2026, 11, 12), 10, 20, 1)
+    with _stx_env(thu, quotes=_nks_quotes({}), cls=_NKS.StrangleK3Agent) as (a, clk, p, qfn), \
+            _patch.object(_NKS, "now_ist", side_effect=lambda: clk[0]):
+        settings.validated_strangle_k3_enabled = False
+        assert asyncio.run(a.decide_and_enter())["opened"] == [] and not a.positions()
+        settings.validated_strangle_k3_enabled = True
+        assert len(asyncio.run(a.decide_and_enter())["opened"]) == 2 and len(_vs_orders("VAL-NK3-S")) == 2
+    with _stx_env(thu, quotes=_nks_quotes({}, vix=0), cls=_NKS.StrangleK3Agent) as (a, clk, p, qfn), \
+            _patch.object(_NKS, "now_ist", side_effect=lambda: clk[0]), \
+            _patch.object(_VS, "vix_prev_close_hist", side_effect=lambda d: None):
+        assert asyncio.run(a.decide_and_enter())["reason"] == "no_data:vix" and not a.positions()
+    with _stx_env(thu, quotes=_nks_quotes({}), cls=_NKS.StrangleK3Agent) as (a, clk, p, qfn), \
+            _patch.object(_NKS, "now_ist", side_effect=lambda: clk[0]):
+        settings.trading_mode = "LIVE"
+        assert asyncio.run(a.decide_and_enter())["reason"] == "live_mode_refused" and not a.positions()
+
+
+def t_nks_registered_and_scheduled():
+    import config as _cfg
+    import platform_scheduler as _ps
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WNP
+    from agents.validated_base import _TAG_AGENT
+    from sebi_compliance import sebi_compliance as _sc  # noqa: F401
+    src = open(_ps.__file__).read()
+    for n, cls in (("opt_strangle_k2", _NKS.StrangleK2Agent), ("opt_strangle_k3", _NKS.StrangleK3Agent)):
+        assert isinstance(_ALL[n], cls) and _PR[n] is False and "UNLIMITED" in _WNP[n]
+        assert n in _bs_va.VALIDATED_AGENTS and n in _ps.OPTION_AGENTS and n in _ps.NK_STRANGLES
+        assert _cfg.Settings.model_fields[f"validated_{cls.SETTING}_enabled"].default is False
+        assert dict(_TAG_AGENT)[cls.TAG] == n and _ALL[n].dd_limit() == 85_000.0
+    for j in ("validated_nks_entry", "validated_nks_stops", "validated_nks_exit"):
+        assert f'id="{j}"' in src, j
+
+
+run("regular batch 9 (NK_K2, NK_K3): multi-day stop, strikes, size, entry day == regular_batch9", t_nks_equals_the_study)
+run("regular batch 9 LIVE PATH: entry day, overnight hold, combined stop, expiry exit, retries, off by default",
+    t_nks_live_path)
+run("regular batch 9: registered (candidates, master flags off), entry / stop / exit jobs", t_nks_registered_and_scheduled)
+
+
 import agents.candidate_supertrend as _STT
 from stratlab import regular_intraday_tf as _RIT
 

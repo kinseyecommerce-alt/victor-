@@ -37,14 +37,16 @@ LABELS = {"auc_fade": "Opening-auction fade", "attn_on": "Attention overnight lo
           "opt_straddle_1200": "NIFTY expiry-day 12:00 straddle (40 % leg stop, out 15:20)",
           "opt_prem10": "NIFTY expiry-day Rs 10 strangle (100 % leg stop)",
           "gap_close": "Auction-gap fade to the close (3-8 % gaps)",
-          "gap_half": "Auction-gap fade to half the gap (2-8 % gaps, 15 min)"}
+          "gap_half": "Auction-gap fade to half the gap (2-8 % gaps, 15 min)",
+          "opt_strangle_k2": "NIFTY strangle 2 sessions before expiry (stop = credit)",
+          "opt_strangle_k3": "NIFTY strangle 3 sessions before expiry (stop = credit)"}
 READINESS_TARGET = {"auc_fade": 150, "attn_on": 100, "vrp_winged": 26, "pead_h60": None, "vrp_naked": 26,
                     "opt_ic2510": 26, "opt_wcfri": 26, "bld_promoted": 100, "opt_straddle_exp": 26,
                     "opt_straddle_cost": 26, "opt_straddle_re": 26, "opt_straddle_late": 26,
                     "opt_straddle_comb": 26,
                     "opt_st30_sell": 100, "opt_jade_exp": 26, "opt_icwide_exp": 26,
                     "opt_straddle_1030": 26, "opt_straddle_1200": 26, "opt_prem10": 26,
-                    "gap_close": 150, "gap_half": 150}
+                    "gap_close": 150, "gap_half": 150, "opt_strangle_k2": 26, "opt_strangle_k3": 26}
 JOB_PREFIX = {"auc_fade": ("validated_open", "validated_auc_exit", "validated_store", "forward_"),
               "attn_on": ("validated_attn_entry", "validated_open", "validated_store"),
               "vrp_winged": ("validated_vrp_",), "pead_h60": ("validated_pead_",), "vrp_naked": ("validated_vrp_",),
@@ -58,7 +60,8 @@ JOB_PREFIX = {"auc_fade": ("validated_open", "validated_auc_exit", "validated_st
               "opt_straddle_1030": ("validated_reg4_", "validated_stc_"),
               "opt_straddle_1200": ("validated_reg4_", "validated_stc_"), "opt_prem10": ("validated_stc_",),
               "gap_close": ("validated_open", "validated_gfc_exit", "validated_store"),
-              "gap_half": ("validated_open", "validated_gfh_")}
+              "gap_half": ("validated_open", "validated_gfh_"),
+              "opt_strangle_k2": ("validated_nks_",), "opt_strangle_k3": ("validated_nks_",)}
 
 
 def _agents() -> dict:

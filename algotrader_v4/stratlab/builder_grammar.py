@@ -95,11 +95,13 @@ GRAMMAR_V27 = "bg27"
 GRAMMAR_V28 = "bg28"
 GRAMMAR_V29 = "bg29"
 GRAMMAR_V30 = "bg30"
+GRAMMAR_V31 = "bg31"
 VERSIONS = (GRAMMAR_V1, GRAMMAR_V2, GRAMMAR_V3, GRAMMAR_V4, GRAMMAR_V5, GRAMMAR_V6, GRAMMAR_V7, GRAMMAR_V8,
             GRAMMAR_V9, GRAMMAR_V10, GRAMMAR_V11, GRAMMAR_V12, GRAMMAR_V13, GRAMMAR_V14, GRAMMAR_V15,
             GRAMMAR_V16, GRAMMAR_V17, GRAMMAR_V18, GRAMMAR_V19, GRAMMAR_V20, GRAMMAR_V21, GRAMMAR_V22, GRAMMAR_V23,
-            GRAMMAR_V24, GRAMMAR_V25, GRAMMAR_V26, GRAMMAR_V27, GRAMMAR_V28, GRAMMAR_V29, GRAMMAR_V30)
-GRAMMAR_VERSION = GRAMMAR_V30             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
+            GRAMMAR_V24, GRAMMAR_V25, GRAMMAR_V26, GRAMMAR_V27, GRAMMAR_V28, GRAMMAR_V29, GRAMMAR_V30,
+            GRAMMAR_V31)
+GRAMMAR_VERSION = GRAMMAR_V31             # the current version (new batches); bg1 / bg2 / bg3 stay reproducible byte for byte
 # bg4 (builder/v4, 25 Nov 2026): bg3 + TRAILING-STOP exits for every minute-grid stock sentence of intraday and scalping
 #   trail / trail_min        a stop x % behind the best price since entry (long: the highest high; short: the lowest
 #                            low), moved after each bar closes (never inside a bar)
@@ -1103,6 +1105,87 @@ BLOCKS_BG30_BN = [   # the BANKNIFTY agent: the same index blocks on BANK NIFTY'
     for b in BLOCKS_BG30_IDX]
 BG30_BLOCKS = frozenset(b.name for b in BLOCKS_BG30 + BLOCKS_BG30_IDX + BLOCKS_BG30_BN)
 BLOCK.update({b.name: b for b in BLOCKS_BG30 + BLOCKS_BG30_IDX + BLOCKS_BG30_BN})
+# builder/v34 (bg31, 24 Dec 2026): more classic oscillators and bar patterns still missing from the grammar - Stochastic
+# RSI, Awesome Oscillator, True Strength Index, Ultimate Oscillator, Kaufman's adaptive moving average, key-reversal
+# days, volume climaxes and wide-range bars on the daily stock grid; Stochastic RSI / TSI / KAMA on the index closes
+# (NIFTY 50; BANK NIFTY's own closes for the BANKNIFTY agent). Daily OHLCV and index closes only (every bundle already
+# holds them); decided in the evening of t from data dated <= t, entered at the next open.
+S_IND31 = ("Oscillator turns out of an extreme (Stochastic RSI, Ultimate Oscillator) and momentum crossovers (Awesome "
+           "Oscillator, True Strength Index, an adaptive average) mark where a swing starts; a key-reversal day, a "
+           "volume climax and a wide-range bar show one side exhausted or taking control. Common rules of public "
+           "trading repositories and textbooks; no published result used.")
+BLOCKS_BG31 = [   # daily stock: swing, futures (both sides), intraday next morning
+    _b("stochrsi_up", "daily", "be:r_stochrsi", {"lvl": (20, 30), "trend": ("any", "sma200"), "mode": ("up",)}, "",
+       "long", S_IND31, "Stochastic RSI(14, 14, 3) %K crosses back above {lvl} today (trend {trend}: sma200 = close "
+       "above its 200-session mean)"),
+    _b("stochrsi_down", "daily", "be:r_stochrsi", {"lvl": (20, 30), "trend": ("any", "sma200"), "mode": ("down",)},
+       "", "short", S_IND31, "Stochastic RSI(14, 14, 3) %K crosses back below 100 - {lvl} today (trend {trend}: sma200 "
+       "= close below its 200-session mean)"),
+    _b("awesome_up", "daily", "be:r_awesome", {"kind": ("zero", "saucer"), "trend": ("any", "sma50"), "mode": ("up",)},
+       "", "long", S_IND31, "Awesome Oscillator (SMA5 - SMA34 of the bar midpoint), kind {kind}: zero = crosses above "
+       "zero today; saucer = above zero, two falling sessions, then up today (trend {trend})"),
+    _b("awesome_down", "daily", "be:r_awesome", {"kind": ("zero", "saucer"), "trend": ("any", "sma50"),
+                                                 "mode": ("down",)},
+       "", "short", S_IND31, "Awesome Oscillator, kind {kind}: zero = crosses below zero today; saucer = below zero, "
+       "two rising sessions, then down today (trend {trend})"),
+    _b("tsi_up", "daily", "be:r_tsi", {"sig": (7, 13), "zero": ("any", "trend"), "mode": ("up",)}, "", "long",
+       S_IND31, "True Strength Index(25, 13) crosses above its {sig}-session signal today (zero {zero}: trend = only "
+       "while the TSI > 0)"),
+    _b("tsi_down", "daily", "be:r_tsi", {"sig": (7, 13), "zero": ("any", "trend"), "mode": ("down",)}, "", "short",
+       S_IND31, "True Strength Index(25, 13) crosses below its {sig}-session signal today (zero {zero}: trend = only "
+       "while the TSI < 0)"),
+    _b("uo_up", "daily", "be:r_uo", {"lvl": (30, 35), "trend": ("any", "sma200"), "mode": ("up",)}, "", "long",
+       S_IND31, "Ultimate Oscillator(7, 14, 28) crosses back above {lvl} today (trend {trend})"),
+    _b("uo_down", "daily", "be:r_uo", {"lvl": (30, 35), "trend": ("any", "sma200"), "mode": ("down",)}, "", "short",
+       S_IND31, "Ultimate Oscillator(7, 14, 28) crosses back below 100 - {lvl} today (trend {trend})"),
+    _b("kama_up", "daily", "be:r_kama", {"n": (10, 20), "trend": ("any", "sma200"), "mode": ("up",)}, "", "long",
+       S_IND31, "the close crosses above Kaufman's adaptive moving average KAMA({n}, 2, 30) today (trend {trend})"),
+    _b("kama_down", "daily", "be:r_kama", {"n": (10, 20), "trend": ("any", "sma200"), "mode": ("down",)}, "", "short",
+       S_IND31, "the close crosses below KAMA({n}, 2, 30) today (trend {trend})"),
+    _b("keyrev_up", "daily", "be:r_keyrev", {"n": (5, 10), "conf": ("close", "high"), "mode": ("up",)}, "", "long",
+       S_IND31, "key-reversal day: today's low is below the lowest low of the previous {n} sessions and the close is "
+       "above yesterday's {conf}"),
+    _b("keyrev_down", "daily", "be:r_keyrev", {"n": (5, 10), "conf": ("close", "high"), "mode": ("down",)}, "",
+       "short", S_IND31, "key-reversal day: today's high is above the highest high of the previous {n} sessions and "
+       "the close is below yesterday's close (conf close) / yesterday's low (conf high); conf {conf}"),
+    _b("climax_up", "daily", "be:r_climax", {"n": (50, 100), "pos": (0.5, 0.67), "mode": ("up",)}, "", "long",
+       S_IND31, "selling climax: today's volume is above each of the previous {n} sessions', the close is below "
+       "yesterday's and at least {pos} of the day's range above the low"),
+    _b("climax_down", "daily", "be:r_climax", {"n": (50, 100), "pos": (0.5, 0.67), "mode": ("down",)}, "", "short",
+       S_IND31, "buying climax: today's volume is above each of the previous {n} sessions', the close is above "
+       "yesterday's and at least {pos} of the day's range below the high"),
+    _b("wide_range_up", "daily", "be:r_wide_range", {"n": (7, 20), "trend": ("any", "sma50"), "mode": ("up",)}, "",
+       "long", S_IND31, "wide-range bar: today's range is wider than each of the previous {n} sessions', the close is "
+       "in its top quarter and above yesterday's high (trend {trend})"),
+    _b("wide_range_down", "daily", "be:r_wide_range", {"n": (7, 20), "trend": ("any", "sma50"), "mode": ("down",)},
+       "", "short", S_IND31, "wide-range bar: today's range is wider than each of the previous {n} sessions', the "
+       "close is in its bottom quarter and below yesterday's low (trend {trend})"),
+]
+BLOCKS_BG31_IDX = [   # NIFTY 50 closes: options (directional structures) + NIFTY / BANKNIFTY futures
+    _b("idx_stochrsi_up", "idx_daily", "be:r_idx_stochrsi", {"lvl": (20, 30), "trend": ("any", "sma200"),
+                                                             "mode": ("up",)},
+       "", "long", S_IND31, "NIFTY 50's Stochastic RSI(14, 14, 3) %K crosses back above {lvl} today (trend {trend})"),
+    _b("idx_stochrsi_down", "idx_daily", "be:r_idx_stochrsi", {"lvl": (20, 30), "trend": ("any", "sma200"),
+                                                               "mode": ("down",)},
+       "", "short", S_IND31, "NIFTY 50's Stochastic RSI(14, 14, 3) %K crosses back below 100 - {lvl} today (trend "
+       "{trend})"),
+    _b("idx_tsi_up", "idx_daily", "be:r_idx_tsi", {"sig": (7, 13), "zero": ("any", "trend"), "mode": ("up",)}, "",
+       "long", S_IND31, "NIFTY 50's True Strength Index(25, 13) crosses above its {sig}-session signal today (zero "
+       "{zero})"),
+    _b("idx_tsi_down", "idx_daily", "be:r_idx_tsi", {"sig": (7, 13), "zero": ("any", "trend"), "mode": ("down",)},
+       "", "short", S_IND31, "NIFTY 50's True Strength Index(25, 13) crosses below its {sig}-session signal today "
+       "(zero {zero})"),
+    _b("idx_kama_up", "idx_daily", "be:r_idx_kama", {"n": (10, 20), "trend": ("any", "sma200"), "mode": ("up",)}, "",
+       "long", S_IND31, "NIFTY 50's close crosses above KAMA({n}, 2, 30) today (trend {trend})"),
+    _b("idx_kama_down", "idx_daily", "be:r_idx_kama", {"n": (10, 20), "trend": ("any", "sma200"), "mode": ("down",)},
+       "", "short", S_IND31, "NIFTY 50's close crosses below KAMA({n}, 2, 30) today (trend {trend})"),
+]
+BLOCKS_BG31_BN = [   # the BANKNIFTY agent: the same index blocks on BANK NIFTY's own closes
+    dataclasses.replace(b, name="bn_" + b.name, fn="be:r_bn_" + b.fn[5:],
+                        text=b.text.replace("NIFTY 50", "BANK NIFTY"))
+    for b in BLOCKS_BG31_IDX]
+BG31_BLOCKS = frozenset(b.name for b in BLOCKS_BG31 + BLOCKS_BG31_IDX + BLOCKS_BG31_BN)
+BLOCK.update({b.name: b for b in BLOCKS_BG31 + BLOCKS_BG31_IDX + BLOCKS_BG31_BN})
 # builder/v11 (bg11): the futures agent's BUY side. Until bg10 the futures agent took only the sell / against / day
 # side of the daily stock blocks; every long-only daily stock block (bg1 .. bg10; scheduled-event blocks excluded:
 # a stock future carries no dividend and the event exits are CNC-specific) is added as a stock-FUTURES long.
@@ -1190,6 +1273,8 @@ class Candidate:
 
     @property
     def version(self) -> str:
+        if self.block in BG31_BLOCKS:
+            return GRAMMAR_V31                # a bg31 block exists only in bg31 (every agent): always a new candidate
         if self.block in BG30_BLOCKS:
             return GRAMMAR_V30                # a bg30 block exists only in bg30 (every agent): always a new candidate
         if self.block in BG29_BLOCKS or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS
@@ -1271,7 +1356,8 @@ class Candidate:
         """The bg1 key of the SAME sentence: a bg2 candidate whose universe is the one bg1 used implicitly is the bg1
         candidate (never drawn again once its bg1 key was drawn). None when the universe is new (no bg1 twin)."""
         if self.structure.split(":")[0] in OPTION_STRUCTURES_BG24 + OPTION_STRUCTURES_BG25 or \
-                self.version in (GRAMMAR_V26, GRAMMAR_V27, GRAMMAR_V28, GRAMMAR_V29, GRAMMAR_V30):
+                self.version in (GRAMMAR_V26, GRAMMAR_V27, GRAMMAR_V28, GRAMMAR_V29, GRAMMAR_V30,
+                                 GRAMMAR_V31):
             return None                      # bg24 OTM option buying is new: no twin in bg1 / bg2
         if self.size or (self.exit and self.exit[0] in TRAIL_KINDS + ATR_KINDS) or self.block in BG6_BLOCKS | BG7_BLOCKS | BG8_BLOCKS | BG9_BLOCKS | BG10_BLOCKS | BG12_BLOCKS | BG14_BLOCKS | BG15_BLOCKS | BG16_BLOCKS | BG17_BLOCKS | BG18_BLOCKS | BG19_BLOCKS | BG20_BLOCKS | BG21_BLOCKS | BG22_BLOCKS | BG23_BLOCKS or (
                 self.agent == "futures" and self.instrument == "STOCKS" and self.block in BG11_FUT_LONG):
@@ -1411,6 +1497,8 @@ def grammar(agent: str, version: str | None = None) -> list:
     version = version or GRAMMAR_VERSION
     if agent == AGENT_BN:
         return _grammar_bn(version)
+    if version == GRAMMAR_V31:
+        return _grammar_bg31(agent)
     if version == GRAMMAR_V30:
         return _grammar_bg30(agent)
     if version == GRAMMAR_V29:
@@ -1594,6 +1682,8 @@ def _grammar_bn(version: str) -> list:
                bg26's BLOCKS_BG26_IDXMIN x the scalping exits (bg26's own index-minute exits stay the futures agent's)"""
     if VERSIONS.index(version) < VERSIONS.index(GRAMMAR_V27):
         return []
+    if VERSIONS.index(version) >= VERSIONS.index(GRAMMAR_V31):
+        return _grammar_bn(GRAMMAR_V30) + _grammar_bn_bg31()
     if VERSIONS.index(version) >= VERSIONS.index(GRAMMAR_V30):
         return _grammar_bn(GRAMMAR_V29) + _grammar_bn_bg30()
     if VERSIONS.index(version) >= VERSIONS.index(GRAMMAR_V29):
@@ -1819,6 +1909,50 @@ def _grammar_bg30(agent: str) -> list:
         rows += _bg29_idx_rows(agent, BLOCKS_BG30_IDX, ("NIFTY", "BANKNIFTY"))
     if agent == "intraday":
         for b in BLOCKS_BG30:
+            for p in b.combos():
+                for en in ("o0915", "o0920"):
+                    for ex in _exits(agent):
+                        if ex[0] == "time" and ENTRY_MIN[ex[1]] <= ENTRY_MIN[en] + 30:
+                            continue
+                        rows.append(("STOCKS", "mis", b.name, p, en, ex, ""))
+    extra = []
+    for row in rows:
+        for u in universes_for(agent, row[2], row[0]):
+            extra.append(row + (u, size_regime(agent, row[2], row[3], row[0])))
+    return base + extra
+
+
+def _grammar_bn_bg31() -> list:
+    """The BANKNIFTY agent's bg31 sentences: BLOCKS_BG31_BN (BANK NIFTY's own closes) as BANKNIFTY futures (1 lot) and
+    options (c10), the bg29 index layout."""
+    return [row + ("INDEX", SIZE_C10 if row[1] == "opt" else SIZE_LEGACY)
+            for row in _bg29_idx_rows(AGENT_BN, BLOCKS_BG31_BN, ("BANKNIFTY",))]
+
+
+def _grammar_bg31(agent: str) -> list:
+    """bg30 byte for byte, then (builder/v34):
+      swing      BLOCKS_BG31 under bg1's daily rules (both sides, every exit)
+      futures    BLOCKS_BG31 sell side under bg1's rules + buy side as stock-futures longs; BLOCKS_BG31_IDX as NIFTY /
+                 BANKNIFTY futures (every futures exit)
+      intraday   BLOCKS_BG31 the next morning (09:15 / 09:20, every intraday exit)
+      options    BLOCKS_BG31_IDX on NIFTY / BANKNIFTY, BG28_DIRECTIONAL, weekly / monthly, every exit
+      scalping   nothing
+    (the BANKNIFTY agent: _grammar_bn_bg31)"""
+    base = grammar(agent, GRAMMAR_V30)
+    rows = []
+    if agent in ("swing", "futures"):
+        rows += _grammar_bg1(agent, BLOCKS_BG31)
+    if agent == "futures":
+        for b in BLOCKS_BG31:
+            if b.side != "long":
+                continue
+            for p in b.combos():
+                for ex in _exits(agent):
+                    rows.append(("STOCKS", "fut", b.name, p, "next_open", ex, ""))
+    if agent in ("futures", "options"):
+        rows += _bg29_idx_rows(agent, BLOCKS_BG31_IDX, ("NIFTY", "BANKNIFTY"))
+    if agent == "intraday":
+        for b in BLOCKS_BG31:
             for p in b.combos():
                 for en in ("o0915", "o0920"):
                     for ex in _exits(agent):

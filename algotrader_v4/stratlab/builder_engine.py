@@ -2971,6 +2971,233 @@ BG30_EXTRA = {f.__name__: f for f in (
     r_aroon, r_trix, r_vortex, r_hull, r_cmf, r_force, r_idx_trix, r_idx_hull, r_idx_roc, r_bn_idx_trix,
     r_bn_idx_hull, r_bn_idx_roc)}
 
+
+# ── builder/v34 (bg31): Stochastic RSI, Awesome Oscillator, True Strength Index, Ultimate Oscillator, Kaufman's
+# adaptive moving average, key-reversal days, volume climaxes and wide-range bars (daily stocks) and Stochastic RSI /
+# TSI / KAMA turns on the index closes. Every value at session t uses sessions <= t only.
+def _stochrsi_k(c) -> np.ndarray:
+    """Stochastic RSI %K: the 3-session mean of 100 x (RSI(14) - its 14-session low) / (its 14-session high - low);
+    NaN while the RSI range is zero or a value is missing."""
+    r = rsi_n(c, 14)
+    lo, hi = _roll(r, 14, "min", 14), _roll(r, 14, "max", 14)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        st = 100.0 * (r - lo) / np.where(hi - lo > 0, hi - lo, np.nan)
+    return _roll(st, 3, "mean", 3)
+
+
+def _tsi(c) -> np.ndarray:
+    """True Strength Index(25, 13) = 100 x EMA13(EMA25(close change)) / EMA13(EMA25(|close change|))."""
+    c = np.asarray(c, float)
+    m = c - _lagged(c, 1)
+    num, den = _ema(_ema(m, 25), 13), _ema(_ema(np.abs(m), 25), 13)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return 100.0 * num / np.where(den > 0, den, np.nan)
+
+
+def _kama(c, n: int) -> np.ndarray:
+    """Kaufman's adaptive moving average KAMA(n, 2, 30): efficiency ratio = |close - close n sessions ago| / the sum
+    of the last n absolute one-session changes; smoothing = (ER x (2/3 - 2/31) + 2/31)^2; seeded with the previous
+    close on the first session the ratio exists. A session without a ratio keeps the last value and is NaN."""
+    c = np.asarray(c, float)
+    n = int(n)
+    vol = _roll(np.abs(c - _lagged(c, 1)), n, "sum", n)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        er = np.abs(c - _lagged(c, n)) / np.where(vol > 0, vol, np.nan)
+    er = np.where(np.isfinite(er), er, np.where(np.isfinite(vol) & (vol == 0), 0.0, np.nan))
+    sc = (er * (2.0 / 3.0 - 2.0 / 31.0) + 2.0 / 31.0) ** 2
+    out = np.full(c.shape, np.nan)
+    prev = np.full(c.shape[0], np.nan)
+    for t in range(1, c.shape[1]):
+        ok = np.isfinite(sc[:, t]) & np.isfinite(c[:, t])
+        seed = ok & ~np.isfinite(prev)
+        prev = np.where(seed, c[:, t - 1], prev)
+        ok &= np.isfinite(prev)
+        prev = np.where(ok, prev + sc[:, t] * (c[:, t] - prev), prev)
+        out[:, t] = np.where(ok, prev, np.nan)
+    return out
+
+
+def _stochrsi_sig(c, lvl: float, trend: str, mode: str, ok):
+    k = _stochrsi_k(c)
+    k1 = _lagged(k, 1)
+    ok = ok & np.isfinite(k) & np.isfinite(k1)
+    with np.errstate(invalid="ignore"):
+        if mode == "up":
+            return F._out(ok & (k > lvl) & (k1 <= lvl) & _trend_ok(c, trend, 1), 1, _fin(k - k1))
+        hi = 100.0 - lvl
+        return F._out(ok & (k < hi) & (k1 >= hi) & _trend_ok(c, trend, -1), -1, _fin(k1 - k))
+
+
+def _tsi_sig(c, sig: int, zero: str, mode: str, ok):
+    t = _tsi(c)
+    h = t - _ema(t, int(sig))
+    h1 = _lagged(h, 1)
+    ok = ok & np.isfinite(h) & np.isfinite(h1)
+    with np.errstate(invalid="ignore"):
+        if mode == "up":
+            return F._out(ok & (h > 0) & (h1 <= 0) & ((zero == "any") | (t > 0)), 1, _fin(np.abs(h)))
+        return F._out(ok & (h < 0) & (h1 >= 0) & ((zero == "any") | (t < 0)), -1, _fin(np.abs(h)))
+
+
+def _kama_sig(c, n: int, trend: str, mode: str, ok):
+    c = np.asarray(c, float)
+    d = c - _kama(c, int(n))
+    d1 = _lagged(d, 1)
+    ok = ok & np.isfinite(d) & np.isfinite(d1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rk = _fin(np.abs(d) / c)
+        if mode == "up":
+            return F._out(ok & (d > 0) & (d1 <= 0) & _trend_ok(c, trend, 1), 1, rk)
+        return F._out(ok & (d < 0) & (d1 >= 0) & _trend_ok(c, trend, -1), -1, rk)
+
+
+def r_stochrsi(ctx, lvl: float, trend: str, mode: str):
+    """Stochastic RSI(14, 14, 3): %K crosses back above lvl today (up: long) / back below 100 - lvl (down: short),
+    with the trend filter."""
+    P = ctx.daily
+    return _stochrsi_sig(np.asarray(P.c, float), lvl, trend, mode, ca_clean(P, _trend_clean_n(trend, 32)))
+
+
+def r_tsi(ctx, sig: int, zero: str, mode: str):
+    """True Strength Index(25, 13) crosses its sig-session EMA signal today (up: above -> long / down: below -> short);
+    zero "trend" = only while the TSI is on the trade's side of zero."""
+    P = ctx.daily
+    return _tsi_sig(P.c, sig, zero, mode, ca_clean(P, 25 + 13 + int(sig) + 2))
+
+
+def r_kama(ctx, n: int, trend: str, mode: str):
+    """The close crosses above KAMA(n, 2, 30) today (up: long) / below it (down: short), with the trend filter."""
+    P = ctx.daily
+    return _kama_sig(P.c, n, trend, mode, ca_clean(P, _trend_clean_n(trend, int(n) + 2)))
+
+
+def r_awesome(ctx, kind: str, trend: str, mode: str):
+    """Awesome Oscillator = SMA5 - SMA34 of the bar's midpoint (high + low) / 2. kind "zero": crosses above zero today
+    (up: long) / below (down: short); kind "saucer": above zero, two falling sessions, then up today (up) / the mirror
+    below zero (down); with the trend filter."""
+    P = ctx.daily
+    h, l, c = (np.asarray(a, float) for a in (P.h, P.l, P.c))
+    mp = (h + l) / 2.0
+    ao = _roll(mp, 5, "mean", 5) - _roll(mp, 34, "mean", 34)
+    a1, a2, a3 = _lagged(ao, 1), _lagged(ao, 2), _lagged(ao, 3)
+    ok = ca_clean(P, _trend_clean_n(trend, 38)) & np.isfinite(ao) & np.isfinite(a3)
+    s = 1 if mode == "up" else -1
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rk = _fin(np.abs(ao - a1) / c)
+        if kind == "zero":
+            hit = (s * ao > 0) & (s * a1 <= 0)
+        else:
+            hit = (s * ao > 0) & (s * (ao - a1) > 0) & (s * (a1 - a2) < 0) & (s * (a2 - a3) < 0)
+        return F._out(ok & hit & _trend_ok(c, trend, s), s, rk)
+
+
+def r_uo(ctx, lvl: float, trend: str, mode: str):
+    """Ultimate Oscillator(7, 14, 28) = 100 x (4 x A7 + 2 x A14 + A28) / 7, A_n = sum(close - true low) / sum(true
+    range) over n sessions (true low = min(low, previous close)): crosses back above lvl today (up: long) / back below
+    100 - lvl (down: short), with the trend filter."""
+    P = ctx.daily
+    h, l, c = (np.asarray(a, float) for a in (P.h, P.l, P.c))
+    pc = _lagged(c, 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        tl = np.where(np.isfinite(pc) & np.isfinite(l), np.minimum(l, pc), np.nan)
+        th = np.where(np.isfinite(pc) & np.isfinite(h), np.maximum(h, pc), np.nan)
+        bp, tr = c - tl, th - tl
+        av = []
+        for n in (7, 14, 28):
+            st = _roll(tr, n, "sum", n)
+            av.append(_roll(bp, n, "sum", n) / np.where(st > 0, st, np.nan))
+        uo = 100.0 * (4.0 * av[0] + 2.0 * av[1] + av[2]) / 7.0
+    u1 = _lagged(uo, 1)
+    ok = ca_clean(P, _trend_clean_n(trend, 30)) & np.isfinite(uo) & np.isfinite(u1)
+    with np.errstate(invalid="ignore"):
+        if mode == "up":
+            return F._out(ok & (uo > lvl) & (u1 <= lvl) & _trend_ok(c, trend, 1), 1, _fin(uo - u1))
+        hi = 100.0 - lvl
+        return F._out(ok & (uo < hi) & (u1 >= hi) & _trend_ok(c, trend, -1), -1, _fin(u1 - uo))
+
+
+def r_keyrev(ctx, n: int, conf: str, mode: str):
+    """Key-reversal day: today's low is below the lowest low of the previous n sessions and the close is above
+    yesterday's close (conf "close") / yesterday's high (conf "high") (up: long); the mirror at an n-session high
+    (down: short)."""
+    P = ctx.daily
+    n = int(n)
+    h, l, c = (np.asarray(a, float) for a in (P.h, P.l, P.c))
+    lo = _roll(l, n, "min", n, include_current=False)
+    hi = _roll(h, n, "max", n, include_current=False)
+    pc, ph, pl = _lagged(c, 1), _lagged(h, 1), _lagged(l, 1)
+    ok = ca_clean(P, n + 1) & np.isfinite(lo) & np.isfinite(hi) & np.isfinite(c) & np.isfinite(pc)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "up":
+            ref = pc if conf == "close" else ph
+            return F._out(ok & (l < lo) & (c > ref), 1, _fin((c - l) / c))
+        ref = pc if conf == "close" else pl
+        return F._out(ok & (h > hi) & (c < ref), -1, _fin((h - c) / c))
+
+
+def r_climax(ctx, n: int, pos: float, mode: str):
+    """Volume climax: today's volume is higher than each of the previous n sessions'; a DOWN day (close below
+    yesterday's) with (close - low) / (high - low) >= pos (up: selling climax, long) / an UP day with
+    (high - close) / (high - low) >= pos (down: buying climax, short)."""
+    P = ctx.daily
+    n = int(n)
+    h, l, c, v = (np.asarray(a, float) for a in (P.h, P.l, P.c, P.v))
+    vmax = _roll(v, n, "max", n, include_current=False)
+    vm = _roll(v, 20, "mean", 20, include_current=False)
+    pc = _lagged(c, 1)
+    rng = h - l
+    ok = ca_clean(P, n + 1) & np.isfinite(vmax) & np.isfinite(vm) & np.isfinite(pc) & np.isfinite(rng) & (rng > 0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rk = _fin(v / np.where(vm > 0, vm, np.nan))
+        if mode == "up":
+            return F._out(ok & (v > vmax) & (c < pc) & ((c - l) / rng >= pos - 1e-12), 1, rk)
+        return F._out(ok & (v > vmax) & (c > pc) & ((h - c) / rng >= pos - 1e-12), -1, rk)
+
+
+def r_wide_range(ctx, n: int, trend: str, mode: str):
+    """Wide-range bar: today's range (high - low) is wider than each of the previous n sessions', the close is in the
+    top quarter of it and above yesterday's high (up: long) / in the bottom quarter and below yesterday's low (down:
+    short), with the trend filter."""
+    P = ctx.daily
+    n = int(n)
+    h, l, c = (np.asarray(a, float) for a in (P.h, P.l, P.c))
+    rng = h - l
+    rmax = _roll(rng, n, "max", n, include_current=False)
+    ph, pl = _lagged(h, 1), _lagged(l, 1)
+    ok = ca_clean(P, _trend_clean_n(trend, n + 1)) & np.isfinite(rmax) & np.isfinite(rng) & (rng > 0) & np.isfinite(c)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rk = _fin(rng / rmax)
+        if mode == "up":
+            return F._out(ok & (rng > rmax) & ((c - l) / rng >= 0.75 - 1e-12) & (c > ph) & _trend_ok(c, trend, 1), 1, rk)
+        return F._out(ok & (rng > rmax) & ((h - c) / rng >= 0.75 - 1e-12) & (c < pl) & _trend_ok(c, trend, -1), -1, rk)
+
+
+def r_idx_stochrsi(ctx, lvl: float, trend: str, mode: str):
+    """r_stochrsi on the index close (NIFTY 50; BANK NIFTY through _on_bank)."""
+    _o, c = _nifty(ctx)
+    return _stochrsi_sig(c[None, :], lvl, trend, mode, True)
+
+
+def r_idx_tsi(ctx, sig: int, zero: str, mode: str):
+    """r_tsi on the index close."""
+    _o, c = _nifty(ctx)
+    return _tsi_sig(c[None, :], sig, zero, mode, True)
+
+
+def r_idx_kama(ctx, n: int, trend: str, mode: str):
+    """r_kama on the index close."""
+    _o, c = _nifty(ctx)
+    return _kama_sig(c[None, :], n, trend, mode, True)
+
+
+r_bn_idx_stochrsi = _on_bank(r_idx_stochrsi)
+r_bn_idx_tsi = _on_bank(r_idx_tsi)
+r_bn_idx_kama = _on_bank(r_idx_kama)
+
+BG31_EXTRA = {f.__name__: f for f in (
+    r_stochrsi, r_tsi, r_kama, r_awesome, r_uo, r_keyrev, r_climax, r_wide_range, r_idx_stochrsi, r_idx_tsi,
+    r_idx_kama, r_bn_idx_stochrsi, r_bn_idx_tsi, r_bn_idx_kama)}
+
 EXTRA = {**BANK_EXTRA, "r_bn_rel": r_bn_rel, "r_idx_min_rel_open": r_idx_min_rel_open,
          "r_idx_min_rel_open30": r_idx_min_rel_open30, "r_vol_shock": r_vol_shock, "r_vix_spike_index": r_vix_spike_index, "r_nifty_move": r_nifty_move,
          "r_index_gap": r_index_gap, "r_st_reversal": r_st_reversal, "r_high52": r_high52, "r_mom12_1": r_mom12_1,
@@ -3008,7 +3235,7 @@ EXTRA = {**BANK_EXTRA, "r_bn_rel": r_bn_rel, "r_idx_min_rel_open": r_idx_min_rel
          "r_idx_min_open15": r_idx_min_open15, "r_idx_min_ohl": r_idx_min_ohl,
          "r_idx_min_candle2": r_idx_min_candle2, "r_idx_min_aft_trend": r_idx_min_aft_trend,
          "r_fii_long_share": r_fii_long_share, "r_fii_opt_bias": r_fii_opt_bias, "r_fii_stk_fut": r_fii_stk_fut,
-         "r_pro_flow": r_pro_flow, "r_deliv_oi": r_deliv_oi, "r_inst_streak": r_inst_streak, **BG29_EXTRA, **BG30_EXTRA}
+         "r_pro_flow": r_pro_flow, "r_deliv_oi": r_deliv_oi, "r_inst_streak": r_inst_streak, **BG29_EXTRA, **BG30_EXTRA, **BG31_EXTRA}
 
 
 def block_fn(name: str):

@@ -176,6 +176,8 @@ class AgentEnablesRequest(BaseModel):
     opt_prem10: bool | None = None         # VALIDATED_PREM10_ENABLED
     gap_close: bool | None = None          # VALIDATED_GAP_CLOSE_ENABLED
     gap_half: bool | None = None           # VALIDATED_GAP_HALF_ENABLED
+    opt_strangle_k2: bool | None = None    # VALIDATED_STRANGLE_K2_ENABLED
+    opt_strangle_k3: bool | None = None    # VALIDATED_STRANGLE_K3_ENABLED
     pead_h60: bool | None = None      # VALIDATED_PEAD_ENABLED stays the master flag
 
 

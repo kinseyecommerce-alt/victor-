@@ -59,6 +59,8 @@ APPROVED_ALGO_IDS: dict[str, str] = {
     "opt_prem10": "ALGO-P10-025",
     "gap_close": "ALGO-GFC-026",
     "gap_half": "ALGO-GFH-027",
+    "opt_strangle_k2": "ALGO-NK2-028",
+    "opt_strangle_k3": "ALGO-NK3-029",
 }
 
 _STRATEGY_DISCLOSURES: dict[str, dict] = {
