@@ -243,6 +243,13 @@ class PlatformScheduler:
                                 run_date=_now_ist() + timedelta(minutes=4), misfire_grace_time=600)
             self._sched.add_job(self._open_scalp_study, "cron", hour=16, minute=20, id="open_scalp_study_daily",
                                 misfire_grace_time=3600, max_instances=1, coalesce=True)
+        if bool(getattr(settings, "regular_batch10_study_enabled", False)):
+            # one-off whole-day stock study (stratlab/regular_batch10.py): same rules, 1 minute after a
+            # start (before a resumed builder run takes the machine at 3 minutes: on a holiday that runs all day) or 16:30
+            self._sched.add_job(self._batch10_study, "date", id="batch10_study",
+                                run_date=_now_ist() + timedelta(minutes=1), misfire_grace_time=600)
+            self._sched.add_job(self._batch10_study, "cron", hour=16, minute=30, id="batch10_study_daily",
+                                misfire_grace_time=3600, max_instances=1, coalesce=True)
         # engine upgrades: drawdown brake (every minute), drift monitor (after the last settlement retry)
         if self._alerts_on():
             self._sched.add_job(self._alert_morning, "cron", hour=8, minute=58, day_of_week=VALIDATED_DOW,
@@ -684,22 +691,25 @@ class PlatformScheduler:
         except Exception as exc:
             logger.error("[platform] forward lab job failed: {}", exc)
 
-    async def _open_scalp_study(self) -> None:
-        """Opening-minutes scalping study (open_scalp_job.run: own process, reads the minute store, no order)."""
+    async def _batch10_study(self) -> None:
+        await self._open_scalp_study("batch10")
+
+    async def _open_scalp_study(self, study: str = "open_scalp") -> None:
+        """A one-off study (open_scalp_job.run: own process, reads the minute store, no order)."""
         if getattr(self, "_builder_busy", False):
-            logger.info("[open_scalp] skipped: a builder run is going (next try 16:20 IST)")
+            logger.info("[{}] skipped: a builder run is going (next try after 16:20 IST)", study)
             return
         try:
             import open_scalp_job
-            res = await asyncio.to_thread(open_scalp_job.run)
+            res = await asyncio.to_thread(open_scalp_job.run, study=study)
             if res.get("error"):
-                logger.error("[open_scalp] study failed: {}", res["error"])
+                logger.error("[{}] study failed: {}", study, res["error"])
             elif res.get("skipped"):
-                logger.info("[open_scalp] skipped: {}", res["skipped"])
+                logger.info("[{}] skipped: {}", study, res["skipped"])
             for line in res.get("lines") or []:
-                logger.info("[open_scalp] {}", line)
+                logger.info("[{}] {}", study, line)
         except Exception as exc:
-            logger.error("[open_scalp] study job failed: {}", exc)
+            logger.error("[{}] study job failed: {}", study, exc)
 
     @staticmethod
     def _builder_data_on() -> bool:

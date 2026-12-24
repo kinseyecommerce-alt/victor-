@@ -226,6 +226,8 @@ class Settings(BaseSettings):
 
     # One-off opening-minutes scalping study on the server's minute store (open_scalp_job.py); research, no orders
     open_scalp_study_enabled: bool = False
+    # One-off whole-day stock study (stratlab/regular_batch10.py), same job; research, no orders
+    regular_batch10_study_enabled: bool = False
 
     # ── Engine: risk budget, trading states, approvals, drift, execution (see REBUILD.md) ──
     # Risk budget (risk_budget.py). RISK_BUDGET_DAILY_VOL = the book's daily P&L standard deviation budget in ₹, split
