@@ -148,6 +148,11 @@ class Settings(BaseSettings):
     validated_straddle_1200_dd_kill: float = 40_000.0   # ~9 x the study's worst day (-Rs 4.4 k)
     validated_prem10_enabled: bool = False              # PREM10_SL100-exp (09:20 ~Rs 10 OTM strangle, 100 % stops)
     validated_prem10_dd_kill: float = 30_000.0          # ~10 x the study's worst day (-Rs 2.9 k)
+    # regular batch 9 (agents/candidate_multistrangle.py, stratlab/REGULAR_BATCH9.md): PAPER only, off by default
+    validated_strangle_k2_enabled: bool = False         # NK_K2 (1 sd strangle 2 sessions before expiry, 100 % credit stop)
+    validated_strangle_k2_dd_kill: float = 85_000.0     # ~1.5 x the study's worst drawdown (Rs 50 k)
+    validated_strangle_k3_enabled: bool = False         # NK_K3 (the same, 3 sessions before expiry)
+    validated_strangle_k3_dd_kill: float = 85_000.0     # ~1.5 x the study's worst drawdown (Rs 56 k)
     # GF3_8 gap fade to the close (agents/candidate_gapclose.py, REGULAR_BATCH5.md), off by default; Rs 1 L a trade
     validated_gap_close_enabled: bool = False
     validated_gap_close_notional_scale: float = 1.0

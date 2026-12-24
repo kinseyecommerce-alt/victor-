@@ -201,6 +201,7 @@ class ExpiryStraddleAgent(ValidatedAgent):
     SL_TO_COST = False                       # after the first leg's stop, the other leg's stop moves to its entry
     REENTRY_T: Optional[dtime] = None        # a fresh ATM straddle at this time when BOTH legs stopped before it
     REENTRY_DEADLINE: Optional[dtime] = None
+    NOT_DAY = "not_expiry_day"               # the info reason on a day this rule does not enter
     WHY_NOT = "DSR 0.01 at the lab's N (needs 0.95); paper measurement only"
     LAB_EXPECTATION = {
         "ALL": {"n": 259, "net": 155000, "pf": 1.51, "net_per_trade": 598, "cost_per_trade": 113},
@@ -258,8 +259,8 @@ class ExpiryStraddleAgent(ValidatedAgent):
             self._error("expiry lookup", exc)
             return skip("no_contract")
         if not expiry:
-            self._log("entry", "*", "info", "not_expiry_day")
-            out["reason"] = "not_expiry_day"
+            self._log("entry", "*", "info", self.NOT_DAY)
+            out["reason"] = self.NOT_DAY
             self.mark_done("entry")
             return out
         if t >= self.ENTRY_DEADLINE:
@@ -287,7 +288,7 @@ class ExpiryStraddleAgent(ValidatedAgent):
         if spot <= 0:
             return "no_data:spot"
         k = atm_strike(spot)
-        picked = await self._pick_legs(today, k)
+        picked = await self._pick_legs(today, k, spot)
         if isinstance(picked, str):
             return picked
         ce, pe = picked
@@ -328,17 +329,17 @@ class ExpiryStraddleAgent(ValidatedAgent):
                               key=int(round(float(c.strike))))
             filled.append(self._open(pt, "NRML", "NFO", fill, oid, overnight=True, group=gid,
                                      meta={"opt": opt, "strike": int(round(float(c.strike))),
-                                           "expiry": today.isoformat(), "spot": spot,
+                                           "expiry": c.expiry.isoformat(), "spot": spot,
                                            "stop_px": stop_level(ref, self.STOP) if self.STOP is not None else None,
                                            "stop_from": entry_m}))
         self.structures[gid]["status"] = "open"
         out["opened"] = [p.symbol for p in filled]
         out["gid"] = gid
-        logger.info("[{}] {} sold ATM {} straddle x{} (spot {:.2f}): {}", self.name, gid, k, qty, spot,
+        logger.info("[{}] {} sold (ATM {}) x{} (spot {:.2f}): {}", self.name, gid, k, qty, spot,
                     ", ".join(f"{p.symbol} @ {p.entry_px:.2f} stop {p.meta.get('stop_px')}" for p in filled))
         return ""
 
-    async def _pick_legs(self, today: date, k: int):
+    async def _pick_legs(self, today: date, k: int, spot: float = 0.0):
         """The two legs to sell: today's ATM CE + PE (strike k); a str = the skip reason."""
         import options_resolver as ORS
         ce = ORS.resolve_exact(UNDERLYING, today, k, "CE")
@@ -890,7 +891,7 @@ class Premium10Agent(ExpiryStraddleAgent):
                              "a leg left open past 15:30 settles at intrinsic (missed_exit)"],
     }
 
-    async def _pick_legs(self, today: date, k: int):
+    async def _pick_legs(self, today: date, k: int, spot: float = 0.0):
         import options_resolver as ORS
         step = int(ROE.STEP["NIFTY"])
         q = await asyncio.to_thread(VD.quotes, [f"NSE:{SPOT_QUOTE}"])

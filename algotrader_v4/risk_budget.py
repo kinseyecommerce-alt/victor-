@@ -206,6 +206,8 @@ def _hard_caps(a) -> dict:
              "opt_prem10": {"dd_kill": settings.validated_prem10_dd_kill},
              "gap_close": {"max_gross": settings.validated_gap_close_max_gross},
              "gap_half": {"max_gross": settings.validated_gap_half_max_gross},
+             "opt_strangle_k2": {"dd_kill": settings.validated_strangle_k2_dd_kill},
+             "opt_strangle_k3": {"dd_kill": settings.validated_strangle_k3_dd_kill},
              "pead_h60": {"max_gross": settings.validated_pead_max_gross,
                           "max_positions": settings.validated_pead_max_positions}}.get(n, {})
     return {**st, **extra}

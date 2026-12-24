@@ -311,6 +311,26 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   Settings `VALIDATED_GAP_HALF_ENABLED` (default false), `_MAX_GROSS` 55 L, `_DAILY_LOSS_STOP` 150,000, `_DD_KILL`
   500,000. PAPER only.
 
+#### Candidate agents: regular batch 9 multi-day strangles (`agents/candidate_multistrangle.py`, keys `opt_strangle_k2`, `opt_strangle_k3`)
+
+- Added 24 Dec 2026 at the owner's request ("Yes build both strangle agents and deploy"): NK_K2 / NK_K3 of
+  `stratlab/regular_batch9.py` (`stratlab/REGULAR_BATCH9.md`; real 1-minute NIFTY option prices 2021-26, 259 / 254
+  trades +Rs 2.23 L PF 1.49 / +Rs 2.68 L PF 1.57, FINAL PF 1.69 / 1.22; DSR ~0 -> NOT PROVEN). 10:20 on the session
+  exactly K = 2 / 3 trading sessions before Kite's nearest NIFTY expiry (`sessions_left`; other days `not_entry_day`):
+  sell the 1 sd strangle (`strangle_strikes` = the study's `legs_of`, VIX = the quote's previous close, fallback Kite day
+  candle), Rs 5 L margin (`straddle_qty`), NRML, held overnight. Stop: BOTH legs out once a completed 1-minute close
+  puts the summed price at >= 2 x the entry's (loss = the credit): `candidate_straddle.comb_trigger` on one minute axis
+  over all held sessions (`abs_minute`, `leg_closes` from the entry day), so a trigger missed while the app was down still
+  counts; the live LTP sum decides only while a leg has no bar of today; a leg whose stop fill failed stays owed
+  (`stopping`). Else 15:15 on the expiry day; after 15:30 intrinsic settlement (`settle_due`).
+- UNLIMITED RISK, no stop while the market is closed (worst study trades 6-7 x the credit). The VIX brake is not applied
+  (not in the tested rule). The other rule that passed (ON_STG_T1, overnight strangle) was not built: thinnest edge.
+- Subclass of `ExpiryStraddleAgent` (hooks `_expiry_today`, `NOT_DAY`, `_pick_legs(today, k, spot)`; legs carry their
+  contract's own expiry). Jobs `validated_nks_entry` 10:20:01, `validated_nks_stops` every market minute :40,
+  `validated_nks_exit` 15:15-15:25 (`platform_scheduler.NK_STRANGLES`); in `OPTION_AGENTS`. Tests `t_nks_*` (300 random
+  multi-day paths against `regular_batch9.walk`). Settings `VALIDATED_STRANGLE_K2_ENABLED` / `_K3_ENABLED` (default
+  false), `_DD_KILL` 85,000. PAPER only.
+
 #### Candidate agent: the builder's promoted strategies (`agents/builder_promoted.py`, key `bld_promoted`)
 
 - Added 25 Nov 2026: reads `builder.Builder(...).state()["promoted"]` at run time and trades every promoted strategy
