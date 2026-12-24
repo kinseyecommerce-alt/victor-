@@ -15,7 +15,10 @@ more than 98 % of the matched bars. 24 Dec 2026 itself is not in the data.
   (+Rs 13.5 L and +Rs 14.5 L), but on 39 trades only (31 in DISCOVERY, 40 needed); three trades make 80 % / 90 % of the
   profit; the same rules at 09:45 and 11:15 are weak or lose; and on NIFTY the same rules lose Rs 8.1 L / Rs 10.1 L.
 - Fading the move (R_CS_1015) loses heavily on SENSEX.
-- On ordinary days (family C) the spread seller loses and the buyers fail; all three lose on NIFTY.
+- On every session (family C) the spread seller loses; the two buyers make a little on SENSEX (PF 1.25 / 1.10) with 121 of the
+  150 trades needed; all three lose on NIFTY.
+- A move of 0.4 % by the decision time came on only 21 .. 45 of the 144 expiry days, so families B and D could not reach the
+  minimum count: "too few trades" means not shown to work, not shown to fail.
 
 | passer | trades | net (1 lot of 20) | average a day | win rate | worst day | worst drawdown |
 |---|---:|---:|---:|---:|---:|---:|
