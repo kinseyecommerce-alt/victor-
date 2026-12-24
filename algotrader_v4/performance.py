@@ -57,6 +57,8 @@ STRATEGY_LABELS = {
     "gap_half": "Auction-gap fade to half the gap (candidate)",
     "opt_strangle_k2": "NIFTY strangle 2 sessions before expiry (candidate)",
     "opt_strangle_k3": "NIFTY strangle 3 sessions before expiry (candidate)",
+    "opt_sensex_1030": "SENSEX expiry-day 10:30 straddle (candidate)",
+    "opt_sensex_1200": "SENSEX expiry-day 12:00 straddle (candidate)",
     "pead_h60": "Post-earnings drift 60d (candidate)",
 }
 

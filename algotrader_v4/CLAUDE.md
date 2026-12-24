@@ -279,6 +279,21 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   Settings `VALIDATED_STRADDLE_1030_ENABLED` (`_DD_KILL` 60,000) / `VALIDATED_STRADDLE_1200_ENABLED` (40,000) /
   `VALIDATED_PREM10_ENABLED` (30,000), default false. PAPER only.
 
+#### Candidate agents: SENSEX expiry-day straddles (`agents/candidate_sensex.py`, keys `opt_sensex_1030`, `opt_sensex_1200`)
+
+- Added 24 Dec 2026 at the owner's request ("Yes build both sensex agents"): A_1030 / A_1200 of `stratlab/regular_sensex.py`
+  (`stratlab/REGULAR_SENSEX.md`; real 1-minute BSE option prices, 144 expiry days 2023-08..2026-07; +Rs 79 k PF 1.67 /
+  +Rs 93 k PF 2.21 at 1 lot, FINAL PF 2.29 / 2.02; short history, DSR 0 -> NOT PROVEN). SENSEX ATM straddle sold at 10:30
+  (30 % leg stops) / 12:00 (40 %), BOTH out at 15:15.
+- `ExpiryStraddleAgent` now takes its underlying from class attributes (`UNDERLYING`, `EXCHANGE`, `SPOT_EXCHANGE`,
+  `SPOT_QUOTE`) and hooks (`_atm`, `_qty`, `_default_lot`, `_settle_close`); NIFTY's values are the defaults, its behaviour
+  is unchanged. SENSEX: contracts from Kite's BFO master (`options_resolver._instruments("BFO")`, only for
+  `listed_expiries` / `resolve_exact`), spot `BSE:SENSEX`, 100-point grid, 1,000 units a leg at most. An empty BFO master is
+  an error (`no_contract`), never "not an expiry day".
+- Jobs `validated_reg4_opt_sensex_1030` / `_1200` (`REG4_LATE`), stops and exit with `validated_stc_str_*`. Settings
+  `VALIDATED_SENSEX_1030_ENABLED` / `VALIDATED_SENSEX_1200_ENABLED` (default false), `_DD_KILL` 50,000 each. PAPER only.
+  Tests `t_sensex_*`.
+
 #### Candidate agent: GF3_8 gap fade to the close (`agents/candidate_gapclose.py`, key `gap_close`)
 
 - Added 23 Dec 2026 at the owner's request ("find like auc fade more" -> "Yes build both and deploy"): GF3_8 of

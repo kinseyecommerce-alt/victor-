@@ -55,10 +55,13 @@ class OptionContract:
     live:          bool       # True = from the Kite instrument master
 
 
-def _instruments() -> list[dict]:
+_BFO = ("SENSEX",)            # underlyings listed on BSE's derivatives segment (agents/candidate_sensex.py)
+
+
+def _instruments(exchange: str = "NFO") -> list[dict]:
     from kite_client import kite_client
     try:
-        return kite_client.get_instruments("NFO")
+        return kite_client.get_instruments(exchange)
     except Exception:
         return []
 
@@ -137,7 +140,8 @@ def resolve_nearest(underlying: str, spot: float, option_type: str, target_strik
 
 
 def _option_rows(und: str) -> list[dict]:
-    return [i for i in _instruments() if i.get("name") == und and i.get("instrument_type") in ("CE", "PE")
+    rows = _instruments("BFO") if und in _BFO else _instruments()
+    return [i for i in rows if i.get("name") == und and i.get("instrument_type") in ("CE", "PE")
             and str(i.get("segment", "")).endswith("OPT")]
 
 

@@ -50,10 +50,11 @@ OPTION_AGENTS = ("vrp_winged", "vrp_naked", "opt_ic2510", "opt_wcfri",
                  "opt_straddle_exp", "opt_straddle_cost", "opt_straddle_re", "opt_straddle_late",
                  "opt_straddle_comb", "opt_st30_sell", "opt_jade_exp", "opt_icwide_exp",
                  "opt_straddle_1030", "opt_straddle_1200", "opt_prem10", "opt_strangle_k2", "opt_strangle_k3",
-                 "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
+                 "opt_sensex_1030", "opt_sensex_1200", "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
 REG_0920 = ("opt_straddle_cost", "opt_straddle_re", "opt_straddle_comb",
             "opt_jade_exp", "opt_icwide_exp", "opt_prem10")                    # 09:20 expiry-day entries (+ structures)
-REG4_LATE = {"opt_straddle_1030": (10, 30), "opt_straddle_1200": (12, 0)}       # batch 4: entry at (hour, minute)
+REG4_LATE = {"opt_straddle_1030": (10, 30), "opt_straddle_1200": (12, 0),       # batch 4: entry at (hour, minute)
+             "opt_sensex_1030": (10, 30), "opt_sensex_1200": (12, 0)}           # the same on SENSEX expiry days
 REG_STRADDLES = REG_0920 + ("opt_straddle_late",) + tuple(REG4_LATE)         # their stops + exits (and 14:30 stl's)
 NK_STRANGLES = ("opt_strangle_k2", "opt_strangle_k3")                        # batch 9: held 2 / 3 sessions to expiry
 VALIDATED_DOW = "mon-sun"    # validated jobs gate on is_trading_day (weekend Budget sessions included)

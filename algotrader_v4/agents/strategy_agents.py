@@ -28,6 +28,7 @@ from agents.candidate_structures import JadeLizardAgent, WideCondorAgent
 from agents.candidate_gapclose import GapCloseAgent
 from agents.candidate_gaphalf import GapHalfAgent
 from agents.candidate_multistrangle import StrangleK2Agent, StrangleK3Agent
+from agents.candidate_sensex import Sensex1030Agent, Sensex1200Agent
 from agents.validated_pead import PeadCandidateAgent
 
 ALL_AGENTS: dict[str, BaseAgent] = {
@@ -54,6 +55,8 @@ ALL_AGENTS: dict[str, BaseAgent] = {
     "gap_half": GapHalfAgent(),                    # VALIDATED_GAP_HALF_ENABLED (default off)
     "opt_strangle_k2": StrangleK2Agent(),          # VALIDATED_STRANGLE_K2_ENABLED (default off)
     "opt_strangle_k3": StrangleK3Agent(),          # VALIDATED_STRANGLE_K3_ENABLED (default off)
+    "opt_sensex_1030": Sensex1030Agent(),          # VALIDATED_SENSEX_1030_ENABLED (default off)
+    "opt_sensex_1200": Sensex1200Agent(),          # VALIDATED_SENSEX_1200_ENABLED (default off)
 }
 
 # ONE definition of "proven" (22 Nov 2026), used by the app, the API and the dashboard. A strategy is proven only if
@@ -71,7 +74,8 @@ PROVEN = {"auc_fade": False, "attn_on": False, "vrp_winged": False, "pead_h60": 
           "opt_st30_sell": False, "opt_jade_exp": False, "opt_icwide_exp": False,
           "opt_straddle_1030": False, "opt_straddle_1200": False, "opt_prem10": False,
           "gap_close": False, "gap_half": False,
-          "opt_strangle_k2": False, "opt_strangle_k3": False}
+          "opt_strangle_k2": False, "opt_strangle_k3": False,
+          "opt_sensex_1030": False, "opt_sensex_1200": False}
 WHY_NOT_PROVEN = {
     "auc_fade": "signal and entry use the final 09:15 auction price, which is not known while pre-open orders can "
                 "be placed (not executable as tested); DSR below 0.95 at the current N",
@@ -137,6 +141,12 @@ WHY_NOT_PROVEN = {
     "opt_strangle_k2": "1 sd NIFTY strangle sold 2 sessions before expiry, out at a loss of the credit or on expiry day "
                        "(NK_K2, stratlab/REGULAR_BATCH9.md: 259 trades on real 1-minute prices, PF 1.49, FINAL PF 1.69) "
                        "but DSR ~0 at the lab's N and UNLIMITED overnight risk: not separable from luck",
+    "opt_sensex_1030": "expiry-day SENSEX ATM straddle sold at 10:30 (30 % leg stops, out 15:15): passed the screen, FINAL "
+                       "(PF 2.29) and the year rule on real 1-minute option prices, but on 144 expiry days only and DSR 0 "
+                       "at the lab's N (stratlab/REGULAR_SENSEX.md): not separable from luck",
+    "opt_sensex_1200": "expiry-day SENSEX ATM straddle sold at 12:00 (40 % leg stops, out 15:15): passed the screen, FINAL "
+                       "(PF 2.02) and the year rule on real 1-minute option prices, but on 144 expiry days only and DSR 0 "
+                       "at the lab's N (stratlab/REGULAR_SENSEX.md): not separable from luck",
     "opt_strangle_k3": "1 sd NIFTY strangle sold 3 sessions before expiry, out at a loss of the credit or on expiry day "
                        "(NK_K3, stratlab/REGULAR_BATCH9.md: 254 trades on real 1-minute prices, PF 1.57, FINAL PF 1.22) "
                        "but DSR ~0 at the lab's N and UNLIMITED overnight risk: not separable from luck",
