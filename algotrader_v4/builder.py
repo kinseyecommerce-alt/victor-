@@ -330,6 +330,8 @@ RULE_FILE_V32 = HERE / "builder_rule_v32.json"
 RULE_SHA256_V32 = "c57a81e82d8b7c3eec4550bd6827c60a21d91d9d9339bd14ac7ac4085b855154"
 RULE_FILE_V33 = HERE / "builder_rule_v33.json"
 RULE_SHA256_V33 = "5736800145b2d7557128bc4be597e37bf347596f0a18cfc6a8d7922f26ce1009"
+RULE_FILE_V34 = HERE / "builder_rule_v34.json"
+RULE_SHA256_V34 = "e59bd197a9d7fcb948cf86865aa9c1737a8f5dcaf6a3f6c36cf092143a972f3d"
 # the pinned versions in order: a registry may only move forward along this chain (record "rule_upgrade")
 RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RULE_SHA256_V2),
          ("builder/v3", RULE_FILE_V3, RULE_SHA256_V3), ("builder/v4", RULE_FILE_V4, RULE_SHA256_V4),
@@ -359,7 +361,8 @@ RULES = (("builder/v1", RULE_FILE, RULE_SHA256), ("builder/v2", RULE_FILE_V2, RU
          ("builder/v30", RULE_FILE_V30, RULE_SHA256_V30),
          ("builder/v31", RULE_FILE_V31, RULE_SHA256_V31),
          ("builder/v32", RULE_FILE_V32, RULE_SHA256_V32),
-         ("builder/v33", RULE_FILE_V33, RULE_SHA256_V33))
+         ("builder/v33", RULE_FILE_V33, RULE_SHA256_V33),
+         ("builder/v34", RULE_FILE_V34, RULE_SHA256_V34))
 CURRENT_RULE_FILE, CURRENT_RULE_SHA256 = RULES[-1][1], RULES[-1][2]
 DEFAULT_MAX_MB = 400.0
 # per-unit evaluation files of an ingested batch (Builder.prune_evaluated); work/trades is kept (reference_series)
