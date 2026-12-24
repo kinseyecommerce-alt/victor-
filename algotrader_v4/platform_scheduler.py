@@ -251,6 +251,15 @@ class PlatformScheduler:
                                 run_date=_now_ist() + timedelta(minutes=1), misfire_grace_time=600)
             self._sched.add_job(self._batch10_study, "cron", hour=16, minute=30, id="batch10_study_daily",
                                 misfire_grace_time=3600, max_instances=1, coalesce=True)
+        if bool(getattr(settings, "stock_quote_recorder_enabled", False)):
+            # stock-option bid / ask every 5 minutes 09:20-15:15 (stock_quote_recorder.py), at second 40: after the
+            # agents' entries (0-2 s) and stop checks (15 s); a missed run is skipped
+            for jid, hh, mm in (("stock_quotes_first", 9, "20-55/5"), ("stock_quotes", "10-14", "*/5"),
+                                ("stock_quotes_last", 15, "0-15/5")):
+                self._sched.add_job(self._stock_quotes, "cron", hour=hh, minute=mm, second=40, id=jid,
+                                    day_of_week=VALIDATED_DOW, misfire_grace_time=30, max_instances=1, coalesce=True)
+            self._sched.add_job(self._stock_quotes_summary, "cron", hour=15, minute=32, day_of_week=VALIDATED_DOW,
+                                id="stock_quotes_summary", misfire_grace_time=3600)
         # engine upgrades: drawdown brake (every minute), drift monitor (after the last settlement retry)
         if self._alerts_on():
             self._sched.add_job(self._alert_morning, "cron", hour=8, minute=58, day_of_week=VALIDATED_DOW,
@@ -691,6 +700,14 @@ class PlatformScheduler:
                     await send_telegram(text)
         except Exception as exc:
             logger.error("[platform] forward lab job failed: {}", exc)
+
+    async def _stock_quotes(self) -> None:
+        import stock_quote_recorder
+        await asyncio.to_thread(stock_quote_recorder.run_snapshot)
+
+    async def _stock_quotes_summary(self) -> None:
+        import stock_quote_recorder
+        await asyncio.to_thread(stock_quote_recorder.run_summary)
 
     async def _batch10_study(self) -> None:
         await self._open_scalp_study("batch10")
