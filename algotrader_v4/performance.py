@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import threading
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -24,6 +23,7 @@ from typing import Optional
 
 from loguru import logger
 
+import safe_store
 from config import settings
 from costs import trade_cost
 from ist_clock import now_ist
@@ -81,6 +81,12 @@ def _version(strategy: str) -> str:
         return "v1"
 
 
+def _valid(d) -> bool:
+    return (isinstance(d, dict) and isinstance(d.get("trades", []), list)
+            and all(isinstance(t, dict) for t in d.get("trades", []))
+            and all(isinstance(d.get(k, {}), dict) for k in ("days", "pruned", "enabled_since")))
+
+
 class Performance:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -96,11 +102,11 @@ class Performance:
     # ── persistence ──────────────────────────────────────────────────────
     def _load(self) -> None:
         try:
-            d = json.loads(FILE.read_text())
-        except FileNotFoundError:
+            d = safe_store.read(FILE, _valid)
+        except Exception as exc:                 # the damaged file is kept as performance.damaged-*.json
+            logger.error("[perf] trade history unreadable, starting empty: {}", exc)
             return
-        except Exception as exc:
-            logger.error("[perf] state unreadable: {}", exc)
+        if d is None:
             return
         self.trades = d.get("trades", [])[-MAX_TRADES:]
         self.days = d.get("days", {})
@@ -110,12 +116,8 @@ class Performance:
 
     def _save(self) -> None:
         try:
-            FILE.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=FILE.parent, prefix=".perf.")
-            with os.fdopen(fd, "w") as f:
-                json.dump({**self._extra, "trades": self.trades[-MAX_TRADES:], "days": self.days,
-                           "pruned": self.pruned, "enabled_since": self.enabled_since}, f)
-            os.replace(tmp, FILE)
+            safe_store.write(FILE, json.dumps({**self._extra, "trades": self.trades[-MAX_TRADES:], "days": self.days,
+                                               "pruned": self.pruned, "enabled_since": self.enabled_since}))
         except Exception as exc:
             logger.error("[perf] could not save: {}", exc)
 

@@ -32,7 +32,7 @@ from typing import Literal
 
 import bot_state
 import ist_clock as _ic
-from auth import authenticate, create_token, decode_token, hash_password
+from auth import authenticate, create_token, decode_token, hash_password, login_guard, same
 from config import settings
 from ist_clock import is_market_open, now_ist
 from kite_client import kite_client
@@ -68,18 +68,22 @@ app.add_middleware(
 )
 
 
-# ── API key / JWT gate (all mutating routes + sensitive GETs) ─────────────────
-_EXEMPT_PATHS = frozenset({"/health", "/health/strict", "/openapi.json", "/auth/login-url", "/config/validate", "/v2/health"})
-_EXEMPT_PREFIXES = ("/swagger-static",)
-_SENSITIVE_GETS = frozenset({"/portfolio/positions", "/portfolio/orders", "/sebi/audit-log",
-                             "/settings/credentials/status", "/docs", "/redoc"})
-_SENSITIVE_PREFIXES = ("/v2/",)
+# ── API key / JWT gate: everything needs a sign-in except the pages below ─────
+_PUBLIC_GETS = frozenset({"/", "/login", "/dashboard", "/health", "/health/strict", "/v2/health", "/openapi.json",
+                          "/auth/kite/callback"})
+_PUBLIC_PREFIXES = ("/assets/", "/static/", "/swagger-static/")
+_LOGIN_POSTS = frozenset({"/auth/login"})
+_READS = ("GET", "HEAD")
+NOT_SAVED = ("Done and in force now, but it could NOT be saved (is the disk full?): a restart of the server would "
+             "forget it. Free some space, then do it again.")
 
 
 def _authorised(request: Request) -> bool:
     api_key = request.headers.get("X-API-Key", "")
     auth_hdr = request.headers.get("Authorization", "")
-    if api_key and api_key == settings.api_key:
+    if same(api_key, settings.api_key):
+        return True
+    if request.method in _READS and same(api_key, settings.view_key):
         return True
     return bool(auth_hdr.startswith("Bearer ") and settings.jwt_secret_key and decode_token(auth_hdr[7:]))
 
@@ -87,11 +91,11 @@ def _authorised(request: Request) -> bool:
 @app.middleware("http")
 async def _api_key_gate(request: Request, call_next):
     path = request.url.path
-    mutates = request.method in ("POST", "PUT", "PATCH", "DELETE")
-    sensitive = path in _SENSITIVE_GETS or any(path.startswith(p) for p in _SENSITIVE_PREFIXES)
-    exempt = (path in _EXEMPT_PATHS or path in ("/auth/login", "/login")
-              or any(path.startswith(p) for p in _EXEMPT_PREFIXES))
-    if (mutates or sensitive) and not exempt and settings.api_key and not _authorised(request):
+    if request.method in _READS:
+        public = path in _PUBLIC_GETS or path.startswith(_PUBLIC_PREFIXES)
+    else:
+        public = request.method == "OPTIONS" or path in _LOGIN_POSTS
+    if not public and settings.api_key and not _authorised(request):
         return JSONResponse({"detail": "Unauthorized: provide X-API-Key or Bearer token"}, status_code=401)
     return await call_next(request)
 
@@ -117,7 +121,8 @@ _RATE_LIMITS = {"/orders/squareoff": 6, "/v2/trading-state": 30, "/v2/approvals"
 
 @app.middleware("http")
 async def _rate_limiter(request: Request, call_next):
-    if request.method == "POST":
+    # calls without a valid sign-in are refused by the gate and never counted: a stranger cannot use up the limit
+    if request.method == "POST" and (not settings.api_key or _authorised(request)):
         for path, limit in _RATE_LIMITS.items():
             if request.url.path.startswith(path):
                 key = f"{request.client.host if request.client else 'unknown'}:{path}"
@@ -229,10 +234,16 @@ def root_redirect():
 
 # ── App auth (JWT) ────────────────────────────────────────────────────────────
 @app.post("/auth/login", tags=["Auth"])
-def app_login(form: OAuth2PasswordRequestForm = Depends()):
+def app_login(request: Request, form: OAuth2PasswordRequestForm = Depends()):
+    # behind Railway's proxy the socket address is the proxy's; the proxy puts the caller's address in X-Real-IP
+    caller = request.headers.get("X-Real-IP") or (request.client.host if request.client else "unknown")
+    if not login_guard.start(caller):
+        raise HTTPException(status_code=429, detail="Too many wrong passwords: wait 15 minutes, then try again",
+                            headers={"Retry-After": str(int(login_guard.WINDOW_S))})
     if not authenticate(form.username, form.password):
         raise HTTPException(status_code=401, detail="Incorrect username or password",
                             headers={"WWW-Authenticate": "Bearer"})
+    login_guard.success(caller)
     token, expires_in = create_token(form.username)
     return {"access_token": token, "token_type": "bearer", "expires_in": expires_in}
 
@@ -244,7 +255,7 @@ def me(request: Request):
         user = decode_token(auth[7:])
         if user:
             return {"user": user, "auth_method": "jwt"}
-    if request.headers.get("X-API-Key") == settings.api_key and settings.api_key:
+    if same(request.headers.get("X-API-Key", ""), settings.api_key):
         return {"user": "api-key-user", "auth_method": "api_key"}
     raise HTTPException(401, "Not authenticated")
 
@@ -360,16 +371,20 @@ def connection_status():
 
 
 @app.get("/health", tags=["System"])
-def health():
+def health(request: Request):
+    """Public. Which agents run is shown only to a signed-in caller; everyone else gets counts."""
     import alerts
     from platform_scheduler import platform_scheduler
     h = alerts.health_summary()
+    names = {"agents": {n: a.state.running for n, a in ALL_AGENTS.items()},
+             "agent_enabled": dict(bot_state._agent_enabled)}
     return {"status": "ok" if h["healthy"] else "degraded", "failing": h["failing"], "checks": h["checks"],
             "version": VERSION, "mode": settings.trading_mode,
             "market_data_source": tick_engine.data_source(), "market_open": is_market_open(),
             "bot": "running" if platform_scheduler.bot_running() else "stopped",
-            "agents": {n: a.state.running for n, a in ALL_AGENTS.items()},
-            "agent_enabled": dict(bot_state._agent_enabled),
+            "agents_on": sum(1 for v in bot_state._agent_enabled.values() if v),
+            "open_positions": sum(len(a.positions()) for a in ALL_AGENTS.values() if hasattr(a, "positions")),
+            **(names if not settings.api_key or _authorised(request) else {}),
             "time": now_ist().strftime("%H:%M:%S IST")}
 
 
@@ -405,7 +420,10 @@ async def start_bot(_body: dict | None = Body(default=None)):
 @app.post("/bot/stop", tags=["Bot"])
 async def stop_bot():
     from platform_scheduler import platform_scheduler
-    return {"status": "stopped", "agents": await platform_scheduler.bot_stop()}
+    out = await platform_scheduler.bot_stop()
+    if not bot_state.saved_ok:
+        raise HTTPException(507, NOT_SAVED)
+    return {"status": "stopped", "agents": out}
 
 
 @app.get("/bot/status", tags=["Bot"])
@@ -473,6 +491,8 @@ def set_agent_enables(req: AgentEnablesRequest):
             a = ALL_AGENTS.get(name)
             if a and a.state.running:
                 a.stop()
+    if not bot_state.saved_ok:
+        raise HTTPException(507, NOT_SAVED)
     return dict(bot_state._agent_enabled)
 
 
@@ -614,7 +634,8 @@ def sebi_disclosures():
 
 @app.post("/sebi/kill-switch", tags=["SEBI Compliance"])
 async def trigger_kill_switch(reason: str = "Manual kill switch"):
-    sebi_compliance.trigger_kill_switch(reason)
+    if not sebi_compliance.trigger_kill_switch(reason):
+        raise HTTPException(507, NOT_SAVED)
     return {"status": "KILLED", "reason": reason}
 
 
@@ -755,6 +776,10 @@ async def on_startup():
     tick_engine.start_loop()
     paper_book.restore()                    # PAPER: the book from before a restart (never in LIVE; never raises)
     from platform_scheduler import platform_scheduler
+    if bot_state.damaged:                   # nobody knows what was switched off: no new entries until an operator looks
+        import trading_state
+        trading_state.set_global("HALTED", "saved on/off switches were damaged", by="safety")
+        logger.error("[startup] {} — HALTED until an operator sets it to ACTIVE", "; ".join(bot_state.damaged))
     platform_scheduler.start()
     paper_book.start()                      # periodic snapshots
     try:

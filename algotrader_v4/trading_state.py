@@ -23,13 +23,13 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import threading
 from pathlib import Path
 from typing import Optional
 
 from loguru import logger
 
+import safe_store
 from ist_clock import now_ist
 
 STATES = ("ACTIVE", "REDUCE_ONLY", "HALTED")
@@ -63,28 +63,34 @@ def _load() -> dict:
         return _cache
     d = _empty()
     try:
-        raw = json.loads(p.read_text())
-        if isinstance(raw, dict):
-            for k in d:
-                if k in raw:
-                    d[k] = raw[k]
-    except FileNotFoundError:
-        pass
-    except Exception as exc:
-        logger.error("[trading_state] {} unreadable ({}) — everything ACTIVE", p, exc)
+        raw = safe_store.read(p, _valid) or {}
+        d.update({k: raw[k] for k in d if k in raw})
+    except Exception as exc:                 # unknown state: the safe side is no new entries (exits still run)
+        logger.error("[trading_state] {} — HALTED until an operator sets it to ACTIVE", exc)
+        d["global"] = _entry("HALTED", "saved trading state was damaged", "safety")
+        _save(d)
     _cache, _cache_path = d, p
     return d
 
 
+def _valid(d) -> bool:
+    def ok(e) -> bool:
+        return isinstance(e, dict) and e.get("state", "ACTIVE") in STATES
+    return (isinstance(d, dict) and ok(d.get("global", {})) and ok(d.get("brake", {}))
+            and isinstance(d.get("strategies", {}), dict) and all(ok(e) for e in d.get("strategies", {}).values())
+            and isinstance(d.get("history") or [], list))
+
+
+saved_ok = True          # False after a change that could not be written: it is in force, but a restart forgets it
+
+
 def _save(d: dict) -> None:
-    p = path()
+    global saved_ok
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".trading_state.")
-        with os.fdopen(fd, "w") as fh:
-            json.dump(d, fh, indent=1)
-        os.replace(tmp, p)
+        safe_store.write(path(), json.dumps(d, indent=1))
+        saved_ok = True
     except Exception as exc:
+        saved_ok = False
         logger.error("[trading_state] not saved: {}", exc)
 
 

@@ -102,6 +102,26 @@ def _sessions_between(d0: date, d1: date) -> int:
     return n
 
 
+def _bets(a, rows: list[dict]) -> list[dict]:
+    """One row per bet, as the lab counts them. The weekly option sellers book every leg of a structure separately;
+    their lab numbers are per cycle, so the legs of one structure are summed."""
+    if not hasattr(a, "ledger_cycles"):
+        return rows
+    out: dict = {}
+    for i, r in enumerate(rows):
+        b = out.setdefault(r.get("group") or r.get("oid") or i, {"t": r.get("t", ""), "net": 0.0})
+        b["net"] += float(r.get("net", 0) or 0)
+    return list(out.values())
+
+
+def _fall(rows: list[dict]) -> float:
+    cum = peak = 0.0
+    for r in rows:
+        cum += float(r.get("net", 0) or 0)
+        peak = max(peak, cum)
+    return peak - cum
+
+
 def strategy_drift(name: str, a=None) -> dict:
     import risk_budget
     if a is None:
@@ -109,11 +129,12 @@ def strategy_drift(name: str, a=None) -> dict:
         a = ALL_AGENTS[name]
     lab = risk_budget.lab_stats(name)
     rows = sorted(a.ledger_rows(), key=lambda r: str(r.get("t", "")))
+    legs, rows = rows, _bets(a, rows)
     f = _size_factor(a)
     out = {"lab_id": getattr(a, "LAB_ID", ""), "trades": len(rows), "size_factor": round(f, 4), "warnings": [],
            "alerts": [], "lab_available": bool(lab)}
     if not lab:
-        out["warnings"].append("no lab reference in lab_risk.json")
+        out["status"] = "no_reference"           # nothing to compare with: that is not a drift
         return out
     today = now_ist().date()
     # frequency
@@ -132,7 +153,7 @@ def strategy_drift(name: str, a=None) -> dict:
         out["frequency"] = {"live_sessions": 0, "live_per_session": 0.0, "lab_per_session": lab.get("trades_per_session"),
                             "ratio": None}
     # fill quality
-    slips = [float(r["slip_bps"]) for r in rows if r.get("slip_bps") is not None]
+    slips = [float(r["slip_bps"]) for r in legs if r.get("slip_bps") is not None]
     fills = [x["slip_bps"] for x in recent_fills(name) if x.get("slip_bps") is not None]
     ref = lab.get("ref_slippage_bps")
     out["fill_quality"] = {"lab_fill_model": lab.get("fill_model"), "lab_slippage_bps": ref,
@@ -152,7 +173,7 @@ def strategy_drift(name: str, a=None) -> dict:
     if m20 is not None and len(last) >= MIN_TRADES and band.get("p5") is not None and m20 < band["p5"]:
         out["warnings"].append(f"last-20-trade mean ₹{m20:,.0f} below the lab band p5 ₹{band['p5']:,.0f}")
     # drawdown vs Monte Carlo bands
-    dd = float(a.drawdown())
+    dd = float(a.drawdown()) if len(rows) == len(legs) else _fall(rows)
     bdd = {k: (v * f if v is not None else None) for k, v in (lab.get("block_dd") or {}).items()}
     out["drawdown"] = {"live": round(dd, 2), "lab_block_dd": {k: round(v, 2) for k, v in bdd.items() if v is not None},
                        "lab_observed_max_dd": round(float(lab.get("observed_max_dd", 0)) * f, 2)}

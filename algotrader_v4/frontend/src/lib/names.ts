@@ -82,6 +82,7 @@ export const DRIFT_LABEL: Record<string, string> = {
   warn: 'Warning',
   alert: 'Alert',
   error: 'Monitor error',
+  no_reference: 'No lab figures',
 }
 
 export const FILL_KIND: Record<string, string> = {

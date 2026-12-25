@@ -25,13 +25,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import tempfile
 from datetime import date, time as dtime, timedelta
 from pathlib import Path
 from typing import Optional
 
 from loguru import logger
 
+import safe_store
 from config import settings
 from ist_clock import now_ist
 
@@ -106,12 +106,7 @@ def save(force: bool = False) -> bool:
         if body == _last_body and not force:
             return False
         f = path()
-        f.parent.mkdir(parents=True, exist_ok=True)
-        out = json.dumps({**snap, "saved_at": now_ist().isoformat(timespec="seconds")}, default=str)
-        fd, tmp = tempfile.mkstemp(dir=f.parent, prefix=".paper_book.")
-        with os.fdopen(fd, "w") as fh:
-            fh.write(out)
-        os.replace(tmp, f)
+        safe_store.write(f, json.dumps({**snap, "saved_at": now_ist().isoformat(timespec="seconds")}, default=str))
         _last_body = body
         return True
     except Exception as exc:
@@ -198,6 +193,17 @@ def _keep_pre_rebuild_copy(raw: str) -> None:
         logger.warning("[paper_book] could not keep the pre-rebuild snapshot: {}", exc)
 
 
+def _valid(d) -> bool:
+    """The shape _restore needs (single malformed positions are handled there, one by one)."""
+    def dicts(v) -> bool:
+        return v is None or (isinstance(v, dict) and all(isinstance(x, dict) for x in v.values()))
+    if not isinstance(d, dict) or not dicts(d.get("validated")) or not dicts(d.get("agents")):
+        return False
+    k = d.get("kite") or {}
+    return (isinstance(k, dict) and all(isinstance(k.get(x) or [], list) for x in ("orders", "positions"))
+            and dicts(k.get("gtts")))
+
+
 def _restore() -> dict:
     global _book_day
     if settings.trading_mode != "PAPER":
@@ -206,13 +212,10 @@ def _restore() -> dict:
         return {"restored": False, "reason": "disabled (PERSIST_PAPER_BOOK=false)"}
     f = path()
     try:
-        raw = f.read_text()
-    except FileNotFoundError:
-        return {"restored": False, "reason": "no snapshot"}
-    try:
-        d = json.loads(raw)
-        if not isinstance(d, dict):
-            raise ValueError("snapshot is not an object")
+        d = safe_store.read(f, _valid)
+        if d is None:
+            return {"restored": False, "reason": "no snapshot"}
+        raw = json.dumps(d)
     except Exception as exc:
         logger.error("[paper_book] snapshot unreadable ({}) — ignored", exc)
         _quarantine()

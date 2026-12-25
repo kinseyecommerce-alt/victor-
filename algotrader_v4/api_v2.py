@@ -388,6 +388,11 @@ def v2_system():
 
 
 # ── write endpoints (auth-protected by main.py's gate: POST needs X-API-Key or a Bearer JWT) ──────────────────
+def _not_saved() -> str:
+    from main import NOT_SAVED
+    return NOT_SAVED
+
+
 class TradingStateRequest(BaseModel):
     scope: Literal["global", "strategy"] = "global"
     strategy: Optional[str] = None
@@ -405,6 +410,8 @@ def v2_set_trading_state(req: TradingStateRequest, request: Request):
         if req.strategy not in _agents():
             raise HTTPException(422, f"unknown strategy {req.strategy!r}")
         ev = trading_state.set_strategy(req.strategy, req.state, req.reason, by)
+    if not trading_state.saved_ok:
+        raise HTTPException(507, _not_saved())
     return {"changed": ev, **trading_state.snapshot()}
 
 
@@ -480,6 +487,8 @@ def v2_enable(name: str, req: EnableRequest, request: Request):
         a.auto_start()          # trading day and no operator-wide Stop -> running again; otherwise 08:55 preflight
     from loguru import logger
     logger.warning("[v2] {} {} by {}", name, "enabled" if req.enabled else "disabled", _who(request))
+    if not bot_state.saved_ok:
+        raise HTTPException(507, _not_saved())
     return {"name": name, "enabled": bot_state.is_agent_enabled(name), "setting": a.enabled_by_setting(),
             "running": a.state.running}
 

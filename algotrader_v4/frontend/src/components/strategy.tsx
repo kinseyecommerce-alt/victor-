@@ -13,7 +13,7 @@ export function StatusBadge({ status }: { status: unknown }) {
 export function DriftBadge({ status }: { status: unknown }) {
   const s = typeof status === 'string' ? status : ''
   if (!s) return <Badge tone="slate">Drift: n/a</Badge>
-  const tone = s === 'ok' ? 'green' : s === 'warn' ? 'amber' : 'red'
+  const tone = s === 'ok' ? 'green' : s === 'warn' ? 'amber' : s === 'no_reference' ? 'slate' : 'red'
   return <Badge tone={tone}>{DRIFT_LABEL[s] || s}</Badge>
 }
 

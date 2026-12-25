@@ -27,6 +27,7 @@ from config import settings
 
 ALERT_REPEAT_S = 1800          # the same message (digits ignored) at most once per 30 minutes
 ALERT_MAX_PER_DAY = 30
+MIN_FREE_BYTES = 200_000_000  # below this the next saves are at risk (data grows about 45 MB a day)
 TICK_STALE_S = 300             # in market hours a price tick older than this fails the check
 
 _q: "queue.Queue[str]" = queue.Queue(maxsize=200)
@@ -124,6 +125,13 @@ def checks(now: Optional[datetime] = None) -> list[dict]:
     except Exception:
         running = False
     add("scheduler", running, "job scheduler running")
+    try:
+        import shutil
+        from performance import FILE
+        free = shutil.disk_usage(FILE.parent if FILE.parent.exists() else FILE.parent.parent).free
+        add("storage", free >= MIN_FREE_BYTES, "room on the data disk to save trades and settings")
+    except Exception:
+        add("storage", False, "the data disk could not be checked")
     trading = is_trading_day(now.date())
     t = now.time()
     if trading and dtime(8, 58) <= t <= dtime(15, 35):

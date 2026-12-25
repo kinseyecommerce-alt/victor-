@@ -10,8 +10,8 @@ Everything here is **PAPER**. No endpoint places an order or switches to LIVE.
 | Item | Rule |
 |---|---|
 | Base path | `/api/v2` (same origin as the dashboard; `/v2/...` also works) |
-| Auth | With `API_KEY` set on the server, **every** `/api/v2` path except `/api/v2/health` needs `X-API-Key: <key>` **or** `Authorization: Bearer <jwt>`. Get a JWT with `POST /auth/login` (form fields `username`, `password`) → `{"access_token", "token_type": "bearer", "expires_in"}`. Without `API_KEY` (local dev) nothing is checked. |
-| Errors | `401 {"detail": "Unauthorized: provide X-API-Key or Bearer token"}`, `404` unknown strategy / ticket, `409` ticket not pending, `422` invalid body, `429` rate limit (writes) |
+| Auth | With `API_KEY` set on the server, **every** `/api/v2` path except `/api/v2/health` needs `X-API-Key: <key>` **or** `Authorization: Bearer <jwt>`. A read-only `VIEW_KEY` (sent as `X-API-Key`) works for GET only. Every other page of the app needs the same sign-in, except `/health`, `/health/strict`, `/login` and `/dashboard`. Get a JWT with `POST /auth/login` (form fields `username`, `password`) → `{"access_token", "token_type": "bearer", "expires_in"}`. Without `API_KEY` (local dev) nothing is checked. |
+| Errors | `401 {"detail": "Unauthorized: provide X-API-Key or Bearer token"}`, `404` unknown strategy / ticket, `409` ticket not pending, `422` invalid body, `429` rate limit (writes; wrong passwords), `507` the change is in force but could not be saved |
 | Times | IST ISO-8601 with offset, e.g. `2026-11-16T09:15:05+05:30`; dates `YYYY-MM-DD` |
 | Money | ₹, floats, after costs unless named `gross` |
 | Numbers | never NaN/Infinity (they are sent as `null`) |

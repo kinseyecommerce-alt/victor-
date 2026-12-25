@@ -464,7 +464,7 @@ def test_alerts_rate_limit_health_checks_and_daily_messages():
         h = alerts.health_summary(mon)
         assert not h["healthy"] and {"kite_session", "price_feed"} <= set(h["failing"])
         sun = _dt(2026, 11, 22, 10, 0, tzinfo=IST)
-        assert {c["check"] for c in alerts.checks(sun)} == {"scheduler"}, "no session / feed check off days"
+        assert {c["check"] for c in alerts.checks(sun)} == {"scheduler", "storage"}, "no session / feed check off days"
         with patch.object(alerts, "health_summary", lambda now=None: {"healthy": False, "failing": ["kite_session"],
                                                                         "checks": []}):
             import main

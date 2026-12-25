@@ -86,7 +86,7 @@ export function Strategies() {
   const cards: any[] = poll.data?.strategies || []
   return (
     <div>
-      <PageHeader title="Strategies" subtitle="Four paper strategies from the lab. Switch one to Exit-only or Stopped at any time." polls={[poll]} />
+      <PageHeader title="Strategies" subtitle={`${cards.length ? `${cards.length} paper` : 'Paper'} strategies. Switch one to Exit-only or Stopped at any time.`} polls={[poll]} />
       <LoadState poll={poll}>
         {cards.length === 0 ? <Notice>No strategies reported.</Notice> : (
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
