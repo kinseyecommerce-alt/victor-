@@ -210,6 +210,7 @@ def _hard_caps(a) -> dict:
              "opt_strangle_k3": {"dd_kill": settings.validated_strangle_k3_dd_kill},
              "opt_sensex_1030": {"dd_kill": settings.validated_sensex_1030_dd_kill},
              "opt_sensex_1200": {"dd_kill": settings.validated_sensex_1200_dd_kill},
+             "split_short": {"max_gross": settings.validated_split_short_max_gross},
              "pead_h60": {"max_gross": settings.validated_pead_max_gross,
                           "max_positions": settings.validated_pead_max_positions}}.get(n, {})
     return {**st, **extra}

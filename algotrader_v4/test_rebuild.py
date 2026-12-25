@@ -186,7 +186,8 @@ def test_agent_enables_with_legacy_keys_load_and_survive_a_save():
                                             "opt_straddle_1200": True, "opt_prem10": True,
                                             "gap_close": True, "gap_half": True,
                                             "opt_strangle_k2": True, "opt_strangle_k3": True,
-                                            "opt_sensex_1030": True, "opt_sensex_1200": True}
+                                            "opt_sensex_1030": True, "opt_sensex_1200": True,
+                                            "split_short": True}
         assert not bot_state.is_agent_enabled("auc_fade")
         bot_state.set_agent_enabled("vrp_winged", False)
         on_disk = json.loads(f.read_text())
@@ -1080,10 +1081,11 @@ def test_ca_calendar_parses_the_real_feed_and_falls_back_to_the_stored_copy():
         b = BD.Builder(root)
         st = b.state()
         to = today + timedelta(days=7)
-        for _s, _e, tag in BD.Builder.quarters(today, to):
+        for i, (_s, _e, tag) in enumerate(BD.Builder.quarters(today, to)):
             pth = b.flow / "raw" / "ca" / f"{tag}.json.gz"
             pth.parent.mkdir(parents=True, exist_ok=True)
-            pth.write_bytes(gzip.compress(json.dumps(rows).encode()))
+            # each row is in one quarter's file only, as in the feed (the window crosses a quarter end 7 days a quarter)
+            pth.write_bytes(gzip.compress(json.dumps([] if i else rows).encode()))
             st.setdefault("windows", {})[f"ca:{tag}"] = {"status": "ok", "at": int(today.strftime("%Y%m%d"))}
         b.save(st)
         got = EC._stored_corporate_actions(today, to, root=root)
@@ -1377,7 +1379,7 @@ def test_v2_read_endpoints_respond_and_are_json():
                                               "opt_icwide_exp", "opt_straddle_1030", "opt_straddle_1200",
                                               "opt_prem10", "gap_close", "gap_half",
                                               "opt_strangle_k2", "opt_strangle_k3",
-                                              "opt_sensex_1030", "opt_sensex_1200"]
+                                              "opt_sensex_1030", "opt_sensex_1200", "split_short"]
         assert {x["name"]: x["status"] for x in cards} == {n: "candidate" for n in ALL_AGENTS}, \
             "one strict definition of proven (22 Nov 2026): none of the four qualifies"
         assert all(x["why_not_proven"] for x in cards)

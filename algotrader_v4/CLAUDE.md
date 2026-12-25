@@ -310,6 +310,22 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   `VALIDATED_GAP_CLOSE_ENABLED` (default false), `_MAX_GROSS` 12 L, `_DAILY_LOSS_STOP` 50,000, `_DD_KILL` 150,000.
   PAPER only.
 
+#### Candidate agent: SP_D1_5 intraday short after a split (`agents/candidate_splitshort.py`, key `split_short`)
+
+- Added 25 Dec 2026 (owner: "Yes build the split short agent"): SP_D1_5 of `stratlab/regular_split_short.py`
+  (`stratlab/REGULAR_BATCH17.md`; NSE daily files 2013-2026: 2,273 trades +Rs 13.8 L at Rs 1 L a trade, PF 1.68, FINAL PF
+  1.84; the idea was found in the same data; DSR 0 -> NOT PROVEN). On each of the five sessions after a split or bonus
+  (open / previous close within 7 % of 1/2, 1/3, 1/4, 1/5, 1/10, 2/3 and Rs 5 crore traded that session): short, MIS,
+  Rs 1 lakh, no stop, out 15:15.
+- Events: pure `split_events` on the last six sessions of `builder_data`'s `nse/delivery.csv.gz` (parity test,
+  fingerprint pinned); the previous trading day missing = `no_data:nse_stale`, no trades. `prepare` (08:55 preflight)
+  builds the day's list and keeps only shares on Zerodha's public intraday list (`not_mis`; no list = no trades).
+- Entry 09:15:05 (last in `_validated_open`) at the quote's BID, never the opening price; skips `no_bid`, `locked_upper`,
+  `held_by_other_agent`. Exit with `validated_gfc_exit` at the ASK; no seller = retried to 15:24:50, then booked at the last
+  price as a `late_exit` deviation (a real short would be settled in the auction). Subclass of `GapCloseAgent`.
+- Settings `VALIDATED_SPLIT_SHORT_ENABLED` (default false), `_NOTIONAL_SCALE`, `_MAX_GROSS` 10 L, `_DAILY_LOSS_STOP` 40,000,
+  `_DD_KILL` 80,000. PAPER only. Tests `t_sps_*`.
+
 #### Candidate agent: AF2_HALF gap fade to half the gap (`agents/candidate_gaphalf.py`, key `gap_half`)
 
 - Added 23 Dec 2026 (owner: "Yes build the opening-minutes scalping test"; the one rule of the 18 in
