@@ -40,6 +40,7 @@ DEADLINES = {"auc_fade": dtime(9, 16), "pead_h60": dtime(9, 16), "vrp_winged": d
              "opt_straddle_1030": dtime(10, 31), "opt_straddle_1200": dtime(12, 1), "opt_prem10": dtime(9, 21),
              "gap_close": dtime(9, 16), "gap_half": dtime(9, 17),
              "opt_strangle_k2": dtime(10, 21), "opt_strangle_k3": dtime(10, 21),
+             "opt_sensex_1030": dtime(10, 31), "opt_sensex_1200": dtime(12, 1),
              "attn_on": dtime(15, 24)}
 DEFAULT_DEADLINE = dtime(15, 30)
 _lock = threading.Lock()

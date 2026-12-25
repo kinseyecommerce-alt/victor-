@@ -6278,6 +6278,152 @@ run("regular batch 4 LIVE PATH: Rs 10 strangle strikes / 100 % stops / 15:15 exi
     t_reg4_live_path)
 
 
+# ── SENSEX expiry-day straddles (agents/candidate_sensex.py, stratlab/regular_sensex.py A_1030 / A_1200) ─────────────
+import agents.candidate_sensex as _SX
+from stratlab import regular_sensex as _RSX
+
+_SX_DAY = date(2026, 12, 31)           # Thu: a SENSEX expiry
+
+
+def _sx_sym(opt, k):
+    return f"SENSEX26D31{int(k)}{opt}"
+
+
+def _sx_instruments(exp=_SX_DAY, lot=20):
+    return [{"name": n, "instrument_type": o, "segment": "BFO-OPT", "expiry": e, "strike": float(k), "lot_size": lot,
+             "tradingsymbol": _sx_sym(o, k) if (n, e) == ("SENSEX", exp) else f"{n}{e:%y%m%d}{k}{o}"}
+            for n in ("SENSEX", "SENSEX50") for e in (exp, date(2027, 1, 7)) for k in range(81_000, 83_100, 100)
+            for o in ("CE", "PE")]
+
+
+def _sx_quotes(spot, px, seen):
+    def fn(instruments):
+        out = {}
+        for ins in instruments:
+            seen.append(ins)
+            ex, sym = ins.split(":", 1)
+            if ins == "BSE:SENSEX":
+                out[sym] = {"ltp": spot, "open": spot, "prev_close": spot, "bid": 0, "ask": 0, "volume": 0}
+            elif ex == "BFO" and sym in px:
+                m = px[sym]
+                out[sym] = {"ltp": m, "open": 0, "prev_close": 0, "bid": m - 1, "ask": m + 1, "volume": 1000}
+        return out
+    return fn
+
+
+def t_sensex_equals_the_study():
+    """Entry, stops, exit, strike and size of both agents == regular_sensex's engine result on 300 random sessions."""
+    import random as _rnd
+    assert _SX.LAB_FINGERPRINT == "027ed839f27cdcbe", f"the study changed ({_SX.LAB_FINGERPRINT}): bump VERSION"
+    M, r, n = _ROE.mins, _rnd.Random(77), {}
+    rules = (("A_1030", _SX.Sensex1030Agent, "10:30", 0.30), ("A_1200", _SX.Sensex1200Agent, "12:00", 0.40))
+    for vid, cls, t, stop in rules:
+        h, m = map(int, t.split(":"))
+        assert (cls.ENTRY_T, cls.ENTRY_DEADLINE, cls.STOP, cls.EXIT_T, cls.SL_TO_COST) == (
+            _ortime(h, m), _ortime(h, m + 1), stop, _ortime(15, 15), False)
+        assert _SX.STUDY[vid] == (t, stop) and _RSX.VARIANTS[vid][1] == "exp"
+    for _ in range(300):
+        d = _reg_day(r)
+        d.sym, d.day, d.expiry = "SENSEX", "2026-01-08", "2026-01-08"
+        for vid, cls, t, stop in rules:
+            eng = _RSX.VARIANTS[vid][0](d)
+            st = _reg_live_stops(d, M(t), M("15:15"), stop, False)
+            assert abs(_reg_gross(d, M(t), M("15:15"), st) * eng["qty"] - eng["gross"]) < 0.05, (vid, st, eng)
+            n[vid] = n.get(vid, 0) + bool(st)
+    assert min(n.values()) > 40, n
+    a, D = _SX.Sensex1030Agent(), _ROE.Day
+    import numpy as _np
+    for s in [r.uniform(20_000, 200_000) for _ in range(300)]:
+        spot = {k: _np.full(_ROE.NMIN, s) for k in "ohlc"}
+        d = D(sym="SENSEX", day="2026-01-08", expiry="2026-01-08", dte=0, spot=spot, chain={})
+        plan = _ROE.Plan(75, 360, _RO.straddle(d, 75, 0.3))
+        assert a._atm(s) == _ROE.atm(d, 75) and a._qty(s, 20) == _ROE.units(d, plan, [100.0, 100.0])
+    assert a._qty(82_000, 20) == 20 and a._default_lot(_SX_DAY) == 20
+
+
+def t_sensex_live_path():
+    """10:30 on a SENSEX expiry day: the BSE quote picks the strike, CE + PE are sold on BFO, a stop buys one back, the
+    other leaves at 15:15. Other days: nothing. No BFO master: an error, not 'no expiry today'. A missed exit settles
+    against SENSEX's own closes. NIFTY's agent never touches BFO."""
+    ce, pe = _sx_sym("CE", 82_300), _sx_sym("PE", 82_300)
+    seen, asked, bars = [], [], {}
+
+    def inst(ex="NFO", rows=None):
+        asked.append(ex)
+        return _sx_instruments() if ex == "BFO" else _vs_instruments(exp=_STX_DAY)
+
+    def lbars(sym, d, _end=None, _closes=False, exchange="NFO"):
+        assert exchange == "BFO"
+        return bars.get(sym, [])
+    quotes = _sx_quotes(82_349.0, {ce: 300.0, pe: 250.0}, seen)
+    with _stx_env(_vs_at(_SX_DAY, 10, 29, 0), quotes=quotes, cls=_SX.Sensex1030Agent) as (a, clk, p, qfn), \
+            _patch.object(_SX, "now_ist", side_effect=lambda: clk[0]), \
+            _patch.object(_ORS_vs, "_instruments", side_effect=inst), \
+            _patch.object(_STX, "leg_bars", side_effect=lbars):
+        assert asyncio.run(a.decide_and_enter())["reason"] == "too_early"
+        clk[0] = _vs_at(_SX_DAY, 10, 30, 0)
+        assert sorted(asyncio.run(a.decide_and_enter())["opened"]) == sorted([ce, pe])
+        orders = _vs_orders("VAL-X10-S")
+        assert len(orders) == 2 and all((o["exchange"], o["product"], o["quantity"], o["transaction_type"]) ==
+                                        ("BFO", "NRML", 20, "SELL") for o in orders), orders
+        legs = {x.symbol: x for x in a.positions()}
+        assert legs[ce].entry_px == 299.0 and legs[ce].meta["stop_px"] == 390.0 and legs[pe].meta["stop_px"] == 325.0
+        assert legs[ce].exchange == "BFO" and asked == ["BFO"] * len(asked)
+        clk[0] = _vs_at(_SX_DAY, 11, 0, 15)
+        bars.update({pe: [(655, 300.0, 326.0)], ce: [(655, 250.0, 260.0)]})
+        assert asyncio.run(a.check_stops()) == [pe] and [x.symbol for x in a.positions()] == [ce]
+        clk[0] = _vs_at(_SX_DAY, 15, 15, 0)
+        assert asyncio.run(a.exit_due()) == [ce] and not a.positions()
+        t = [x for x in p.trades if x["strategy"] == "opt_sensex_1030"]
+        assert len(t) == 2 and all(x["exchange"] == "BFO" for x in t), t
+        assert all(i.split(":")[0] in ("BSE", "BFO") for i in seen)
+    # the last-ditch settlement uses SENSEX's closes
+    with _stx_env(_vs_at(_SX_DAY, 12, 0, 1), quotes=quotes, cls=_SX.Sensex1200Agent) as (a, clk, p, qfn), \
+            _patch.object(_SX, "now_ist", side_effect=lambda: clk[0]), \
+            _patch.object(_ORS_vs, "_instruments", side_effect=inst):
+        assert len(asyncio.run(a.decide_and_enter())["opened"]) == 2
+        clk[0] = _vs_at(_SX_DAY, 15, 31, 0)
+        got = []
+        with _patch.object(_STX, "nifty_settle_close", side_effect=lambda d, tok=0: got.append(tok) or 82_400.0):
+            assert sorted(asyncio.run(a.settle_due())) == sorted([ce, pe]) and not a.positions()
+        assert set(got) == {_SX.SENSEX_TOKEN}
+        assert sorted(x["exit"] for x in p.trades) == [0.0, 100.0], p.trades
+    # not an expiry day / no BFO master
+    with _stx_env(_vs_at(date(2026, 12, 30), 10, 30, 0), quotes=quotes, cls=_SX.Sensex1030Agent) as (a, clk, p, qfn), \
+            _patch.object(_SX, "now_ist", side_effect=lambda: clk[0]), \
+            _patch.object(_ORS_vs, "_instruments", side_effect=inst):
+        assert asyncio.run(a.decide_and_enter())["reason"] == "not_sensex_expiry_day" and not a.positions()
+    with _stx_env(_vs_at(_SX_DAY, 10, 30, 0), quotes=quotes, cls=_SX.Sensex1030Agent) as (a, clk, p, qfn), \
+            _patch.object(_SX, "now_ist", side_effect=lambda: clk[0]), \
+            _patch.object(_ORS_vs, "_instruments", side_effect=lambda ex="NFO": []):
+        assert asyncio.run(a.decide_and_enter())["reason"] == "no_contract" and not a.positions()
+
+
+def t_sensex_registered_and_off():
+    import platform_scheduler as _ps
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WHY
+    for n, hm in (("opt_sensex_1030", (10, 30)), ("opt_sensex_1200", (12, 0))):
+        assert _ps.REG4_LATE[n] == hm and n in _ps.OPTION_AGENTS and n in _ps.REG_STRADDLES
+        assert type(settings).model_fields[f"validated_{_ALL[n].SETTING}_enabled"].default is False
+        assert _PR[n] is False and _WHY[n]
+        assert n in _bs_va.VALIDATED_AGENTS
+    import agents.validated_base as _vb
+    assert _vb._agent_of("VAL-X10-S") == "opt_sensex_1030" and _vb._agent_of("VAL-X12-X") == "opt_sensex_1200"
+    with _patch.object(settings, "trading_mode", "LIVE"):
+        try:
+            _vb.paper_marketable("X", "BFO", "SELL", 20, "NRML", {"bid": 1, "ask": 2}, "VAL-X10-S")
+            raise AssertionError("LIVE must be refused")
+        except RuntimeError:
+            pass
+
+
+run("SENSEX straddles (A_1030 / A_1200): live decisions, strike and size == regular_sensex's engine, 300 days",
+    t_sensex_equals_the_study)
+run("SENSEX straddles LIVE PATH: BSE quote, BFO legs, stop, 15:15 exit, SENSEX settlement, missing BFO master",
+    t_sensex_live_path)
+run("SENSEX straddles: registered, scheduled, default off, PAPER only", t_sensex_registered_and_off)
+
+
 # ── regular batch 9: NK_K2 / NK_K3, strangles held 2 / 3 sessions to expiry (agents/candidate_multistrangle.py) ──
 import agents.candidate_multistrangle as _NKS
 from stratlab import regular_batch9 as _RB9

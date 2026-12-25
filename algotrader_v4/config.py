@@ -153,6 +153,11 @@ class Settings(BaseSettings):
     validated_strangle_k2_dd_kill: float = 85_000.0     # ~1.5 x the study's worst drawdown (Rs 50 k)
     validated_strangle_k3_enabled: bool = False         # NK_K3 (the same, 3 sessions before expiry)
     validated_strangle_k3_dd_kill: float = 85_000.0     # ~1.5 x the study's worst drawdown (Rs 56 k)
+    # SENSEX expiry-day straddles (stratlab/REGULAR_SENSEX.md), BSE options; PAPER only
+    validated_sensex_1030_enabled: bool = False         # A_1030 (10:30, 30 % leg stops, out 15:15)
+    validated_sensex_1030_dd_kill: float = 50_000.0     # ~2 x the study's worst drawdown (Rs 24 k)
+    validated_sensex_1200_enabled: bool = False         # A_1200 (12:00, 40 % leg stops, out 15:15)
+    validated_sensex_1200_dd_kill: float = 50_000.0     # ~9 x the study's worst day (-Rs 5.5 k)
     # GF3_8 gap fade to the close (agents/candidate_gapclose.py, REGULAR_BATCH5.md), off by default; Rs 1 L a trade
     validated_gap_close_enabled: bool = False
     validated_gap_close_notional_scale: float = 1.0
@@ -226,6 +231,10 @@ class Settings(BaseSettings):
 
     # One-off opening-minutes scalping study on the server's minute store (open_scalp_job.py); research, no orders
     open_scalp_study_enabled: bool = False
+    # One-off whole-day stock study (stratlab/regular_batch10.py), same job; research, no orders
+    regular_batch10_study_enabled: bool = False
+    # Bid / ask recorder of ten stocks' options, every 5 minutes (stock_quote_recorder.py); reads quotes, no orders
+    stock_quote_recorder_enabled: bool = False
 
     # ── Engine: risk budget, trading states, approvals, drift, execution (see REBUILD.md) ──
     # Risk budget (risk_budget.py). RISK_BUDGET_DAILY_VOL = the book's daily P&L standard deviation budget in ₹, split

@@ -208,6 +208,8 @@ def _hard_caps(a) -> dict:
              "gap_half": {"max_gross": settings.validated_gap_half_max_gross},
              "opt_strangle_k2": {"dd_kill": settings.validated_strangle_k2_dd_kill},
              "opt_strangle_k3": {"dd_kill": settings.validated_strangle_k3_dd_kill},
+             "opt_sensex_1030": {"dd_kill": settings.validated_sensex_1030_dd_kill},
+             "opt_sensex_1200": {"dd_kill": settings.validated_sensex_1200_dd_kill},
              "pead_h60": {"max_gross": settings.validated_pead_max_gross,
                           "max_positions": settings.validated_pead_max_positions}}.get(n, {})
     return {**st, **extra}

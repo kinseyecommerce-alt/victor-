@@ -57,6 +57,8 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
 | `builder_data.py` (+ `builder_minute.py`) | strategy-builder DATA layer, PAPER research only, `BUILDER_DATA_ENABLED` default false: NSE end-of-day archives 2012 → in `stratlab/nsedata.py`'s layout (`<volume>/builder_data/nse`; delivery, F&O parts, participant OI / volume, ban, FII stats, index closes) + flowdata / events layouts (deals, corporate actions, index membership, results, board meetings), Kite 1-minute bars 2016 → for the forward lab's universe (a sibling `forward_lab_store.Store`) plus, with `BUILDER_MINUTE_UNIVERSE=nifty200` (default; `builder_universe.py`), the added NIFTY 200 names (current list + historical NIFTY 100 members since 2016 still on Kite; `<root>/minute/universe.json`; the forward lab's own store keeps its 97), hard cap `BUILDER_DATA_MAX_MB` (2,600; worst-case volume 500 + 1,024 + 400 + 2,600 = 4,524 MB), per-run budgets, market-hours / PEAD-window guards, NSE refusal fail-safe; `nse_view` (last 400 sessions) is what the forward lab's engine reads (`builder_data.engine_env()` → `STRATLAB_NSE_DIR`); `GET /api/v2/builder/data` |
 
 | `open_scalp_job.py` (+ `stratlab/open_scalp.py`) | one-off RESEARCH study on the server's minute store, no orders, `OPEN_SCALP_STUDY_ENABLED` default false: 18 pre-registered opening-minutes scalping rules (entries 09:15 / 09:16 / 09:20, 1-15 minute exits); own process (nice 10, 3 GB limit), 4 minutes after a start and at 16:20 IST, never in market hours or during a builder run; result `<volume>/research/open_scalp_v1.json` (exists = no-op) and `[open_scalp]` log lines; tests `test_open_scalp.py` |
+| `stratlab/regular_batch10.py` (same job, `open_scalp_job.run(study="batch10")`) | one-off RESEARCH study, no orders, `REGULAR_BATCH10_STUDY_ENABLED` default false: 18 pre-registered whole-day rules on the same 1-minute store (gap fade 3-8 % with exits 10:00-14:00 and stops in bar order, 8-15 % band, midday 12:00 and last-hour 14:15 reversals / follows / VWAP fades); 1 minute after a start (before a resumed builder run) and at 16:30 IST, never in market hours or during a builder run; result `<volume>/research/regular_batch10_v1.json`, `[batch10]` log lines; tests `test_regular_batch10.py` |
+| `stock_quote_recorder.py` | bid / ask recorder of ten stocks' options (nearest expiry, 3 strikes, one-lot fill prices), every 5 minutes 09:20-15:15 at second 40; `STOCK_QUOTE_RECORDER_ENABLED` default false; two Kite quote requests a run, no orders; `<volume>/stock_quotes/<yyyymmdd>.csv`, 200 MB cap; 15:32 `[stock-quotes]` log line = cost of one fill in % (why: `stratlab/REGULAR_STOCKOPT.md`); tests `test_stock_quote_recorder.py` |
 
 ### Rules that keep paper comparable with the lab
 - The agents' parity tests (`test_pipeline.py`, `test_validated_pead.py`) are the proof that a live decision equals
@@ -277,6 +279,21 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   `validated_stc_str_entry` (REG_0920); all three ride `validated_stc_str_stops` / `validated_stc_str_exit`.
   Settings `VALIDATED_STRADDLE_1030_ENABLED` (`_DD_KILL` 60,000) / `VALIDATED_STRADDLE_1200_ENABLED` (40,000) /
   `VALIDATED_PREM10_ENABLED` (30,000), default false. PAPER only.
+
+#### Candidate agents: SENSEX expiry-day straddles (`agents/candidate_sensex.py`, keys `opt_sensex_1030`, `opt_sensex_1200`)
+
+- Added 24 Dec 2026 at the owner's request ("Yes build both sensex agents"): A_1030 / A_1200 of `stratlab/regular_sensex.py`
+  (`stratlab/REGULAR_SENSEX.md`; real 1-minute BSE option prices, 144 expiry days 2023-08..2026-07; +Rs 79 k PF 1.67 /
+  +Rs 93 k PF 2.21 at 1 lot, FINAL PF 2.29 / 2.02; short history, DSR 0 -> NOT PROVEN). SENSEX ATM straddle sold at 10:30
+  (30 % leg stops) / 12:00 (40 %), BOTH out at 15:15.
+- `ExpiryStraddleAgent` now takes its underlying from class attributes (`UNDERLYING`, `EXCHANGE`, `SPOT_EXCHANGE`,
+  `SPOT_QUOTE`) and hooks (`_atm`, `_qty`, `_default_lot`, `_settle_close`); NIFTY's values are the defaults, its behaviour
+  is unchanged. SENSEX: contracts from Kite's BFO master (`options_resolver._instruments("BFO")`, only for
+  `listed_expiries` / `resolve_exact`), spot `BSE:SENSEX`, 100-point grid, 1,000 units a leg at most. An empty BFO master is
+  an error (`no_contract`), never "not an expiry day".
+- Jobs `validated_reg4_opt_sensex_1030` / `_1200` (`REG4_LATE`), stops and exit with `validated_stc_str_*`. Settings
+  `VALIDATED_SENSEX_1030_ENABLED` / `VALIDATED_SENSEX_1200_ENABLED` (default false), `_DD_KILL` 50,000 each. PAPER only.
+  Tests `t_sensex_*`.
 
 #### Candidate agent: GF3_8 gap fade to the close (`agents/candidate_gapclose.py`, key `gap_close`)
 

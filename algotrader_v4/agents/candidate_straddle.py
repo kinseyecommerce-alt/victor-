@@ -144,12 +144,13 @@ def comb_trigger(closes: list[list[tuple[int, float]]], refs: list[float], x: fl
     return None
 
 
-def leg_bars(symbol: str, day: date, end_t: dtime = EXIT_T, closes: bool = False) -> list[tuple]:
-    """Today's completed 1-minute bars of an NFO leg as (minute of day, open, high) (closes=True: (minute, close));
+def leg_bars(symbol: str, day: date, end_t: dtime = EXIT_T, closes: bool = False,
+             exchange: str = "NFO") -> list[tuple]:
+    """Today's completed 1-minute bars of an option leg as (minute of day, open, high) (closes=True: (minute, close));
     [] if unavailable."""
     from kite_client import kite_client
     try:
-        tok = int(kite_client.get_instrument_tokens([symbol], "NFO").get(symbol) or 0)
+        tok = int(kite_client.get_instrument_tokens([symbol], exchange).get(symbol) or 0)
     except Exception:
         tok = 0
     if not tok:
@@ -170,10 +171,10 @@ def leg_bars(symbol: str, day: date, end_t: dtime = EXIT_T, closes: bool = False
     return out
 
 
-def nifty_settle_close(day: date) -> Optional[float]:
-    """Mean of NIFTY 50's 15:00-15:29 minute closes of `day` (the lab's expiry close), or None."""
+def nifty_settle_close(day: date, token: int = NIFTY_50_TOKEN) -> Optional[float]:
+    """Mean of the index's (default NIFTY 50) 15:00-15:29 minute closes of `day` (the lab's expiry close), or None."""
     from kite_client import kite_client
-    rows = kite_client.historical_data(NIFTY_50_TOKEN, datetime.combine(day, dtime(9, 15)),
+    rows = kite_client.historical_data(token, datetime.combine(day, dtime(9, 15)),
                                        datetime.combine(day, CLOSE_T), "minute") or []
     xs = []
     for r in rows:
@@ -186,6 +187,9 @@ def nifty_settle_close(day: date) -> Optional[float]:
 class ExpiryStraddleAgent(ValidatedAgent):
     name = "opt_straddle_exp"
     product = "NRML"
+    UNDERLYING = UNDERLYING                  # option name in the instrument master (candidate_sensex.py: SENSEX)
+    EXCHANGE = "NFO"                         # the legs' exchange
+    SPOT_EXCHANGE, SPOT_QUOTE = "NSE", SPOT_QUOTE
     SETTING = "straddle_exp"                 # settings.validated_straddle_exp_enabled / _dd_kill / _daily_loss_stop
     COST_KIND = None                         # NFO option round trip per leg (as the study: costs "option")
     POWERED_MIN_TRADES = 26                  # counted in DAYS (one straddle = one bet)
@@ -218,6 +222,19 @@ class ExpiryStraddleAgent(ValidatedAgent):
         super().__init__()
         self.structures: dict[str, dict] = {}
 
+    # ── the underlying (overridden for SENSEX) ──
+    def _atm(self, spot: float) -> int:
+        return atm_strike(spot)
+
+    def _qty(self, spot: float, lot: int) -> int:
+        return straddle_qty(spot, lot)
+
+    def _default_lot(self, today: date) -> int:
+        return S.lot_size(today)             # only when the instrument master has no lot size
+
+    def _settle_close(self, day: date) -> Optional[float]:
+        return nifty_settle_close(day)
+
     # ── limits ──
     def daily_loss_limit(self) -> float:
         return 0.0                           # one trade a week; the drawdown kill is its limit
@@ -232,7 +249,7 @@ class ExpiryStraddleAgent(ValidatedAgent):
 
     def _expiry_today(self, today: date) -> bool:
         import options_resolver as ORS
-        listed = ORS.listed_expiries(UNDERLYING, today, skip_today=False)
+        listed = ORS.listed_expiries(self.UNDERLYING, today, skip_today=False)
         return bool(listed) and listed[0] == today
 
     # ── 09:20 entry ──
@@ -283,20 +300,20 @@ class ExpiryStraddleAgent(ValidatedAgent):
 
     async def _sell_straddle(self, today: date, gid: str, entry_t: dtime, late: bool, out: dict) -> str:
         """Sell today's ATM CE + PE (both or nothing) as structure `gid`; '' on success, else the skip reason."""
-        q = await asyncio.to_thread(VD.quotes, [f"NSE:{SPOT_QUOTE}"])
-        spot = float((q.get(SPOT_QUOTE) or {}).get("ltp") or 0)
+        q = await asyncio.to_thread(VD.quotes, [f"{self.SPOT_EXCHANGE}:{self.SPOT_QUOTE}"])
+        spot = float((q.get(self.SPOT_QUOTE) or {}).get("ltp") or 0)
         if spot <= 0:
             return "no_data:spot"
-        k = atm_strike(spot)
+        k = self._atm(spot)
         picked = await self._pick_legs(today, k, spot)
         if isinstance(picked, str):
             return picked
         ce, pe = picked
-        lot = int(ce.lot_size or 0) or S.lot_size(today)
-        qty = self.alloc_lots(straddle_qty(spot, lot) // lot) * lot
+        lot = int(ce.lot_size or 0) or self._default_lot(today)
+        qty = self.alloc_lots(self._qty(spot, lot) // lot) * lot
         if qty <= 0:
             return "allocator_zero"
-        lq = await asyncio.to_thread(VD.quotes, [f"NFO:{c.tradingsymbol}" for c in (ce, pe)])
+        lq = await asyncio.to_thread(VD.quotes, [f"{self.EXCHANGE}:{c.tradingsymbol}" for c in (ce, pe)])
         for c in (ce, pe):
             x = (lq or {}).get(c.tradingsymbol) or {}
             if not (float(x.get("bid") or 0) > 0 and float(x.get("ask") or 0) > 0):
@@ -304,7 +321,7 @@ class ExpiryStraddleAgent(ValidatedAgent):
         from sebi_compliance import sebi_compliance
         for c in (ce, pe):
             ok, _algo, reason = sebi_compliance.pre_order_check(
-                strategy=self.name, symbol=c.tradingsymbol, exchange="NFO", transaction_type="SELL", quantity=qty,
+                strategy=self.name, symbol=c.tradingsymbol, exchange=self.EXCHANGE, transaction_type="SELL", quantity=qty,
                 order_type="LIMIT", price_at_signal=float(lq[c.tradingsymbol]["bid"]), signal_source=self.LAB_ID,
                 regime="n/a")
             if not ok:
@@ -317,7 +334,7 @@ class ExpiryStraddleAgent(ValidatedAgent):
             x = lq[c.tradingsymbol]
             ref = float(x.get("ltp") or 0) or (float(x["bid"]) + float(x["ask"])) / 2.0
             try:
-                oid, fill = paper_marketable(c.tradingsymbol, "NFO", "SELL", qty, "NRML", x, f"{self.TAG}-S")
+                oid, fill = paper_marketable(c.tradingsymbol, self.EXCHANGE, "SELL", qty, "NRML", x, f"{self.TAG}-S")
             except Exception as exc:
                 self._error(f"entry {c.tradingsymbol}", exc)
                 self._unwind(filled, lq, "partial_structure")
@@ -327,7 +344,7 @@ class ExpiryStraddleAgent(ValidatedAgent):
             pt = PlannedTrade(symbol=c.tradingsymbol, side=-1, qty=qty, entry_ref=round(ref, 4),
                               entry_t=entry_t.strftime("%H:%M"), exit_t=self.EXIT_T.strftime("%H:%M"),
                               key=int(round(float(c.strike))))
-            filled.append(self._open(pt, "NRML", "NFO", fill, oid, overnight=True, group=gid,
+            filled.append(self._open(pt, "NRML", self.EXCHANGE, fill, oid, overnight=True, group=gid,
                                      meta={"opt": opt, "strike": int(round(float(c.strike))),
                                            "expiry": c.expiry.isoformat(), "spot": spot,
                                            "stop_px": stop_level(ref, self.STOP) if self.STOP is not None else None,
@@ -342,15 +359,15 @@ class ExpiryStraddleAgent(ValidatedAgent):
     async def _pick_legs(self, today: date, k: int, spot: float = 0.0):
         """The two legs to sell: today's ATM CE + PE (strike k); a str = the skip reason."""
         import options_resolver as ORS
-        ce = ORS.resolve_exact(UNDERLYING, today, k, "CE")
-        pe = ORS.resolve_exact(UNDERLYING, today, k, "PE")
+        ce = ORS.resolve_exact(self.UNDERLYING, today, k, "CE")
+        pe = ORS.resolve_exact(self.UNDERLYING, today, k, "PE")
         return "no_contract" if ce is None or pe is None else (ce, pe)
 
     def _buy_back(self, pos: ValidatedPosition, quote: dict, note: str, kind: str = "normal") -> Optional[float]:
         if not self._still_open(pos):
             return None
         try:
-            _oid, fill = paper_marketable(pos.symbol, "NFO", "BUY", pos.qty, "NRML", quote or {}, f"{self.TAG}-X")
+            _oid, fill = paper_marketable(pos.symbol, self.EXCHANGE, "BUY", pos.qty, "NRML", quote or {}, f"{self.TAG}-X")
         except Exception as exc:
             self._error(f"exit {pos.symbol}", exc)
             return None
@@ -380,11 +397,11 @@ class ExpiryStraddleAgent(ValidatedAgent):
             return []
         now_m = now.hour * 60 + now.minute
         end = self.EXIT_T.hour * 60 + self.EXIT_T.minute
-        q = await asyncio.to_thread(VD.quotes, [f"NFO:{p.symbol}" for p in legs])
+        q = await asyncio.to_thread(VD.quotes, [f"{self.EXCHANGE}:{p.symbol}" for p in legs])
         bars: dict[str, list] = {}
         for p in legs:
             try:
-                bars[p.symbol] = await asyncio.to_thread(leg_bars, p.symbol, today, self.EXIT_T)
+                bars[p.symbol] = await asyncio.to_thread(leg_bars, p.symbol, today, self.EXIT_T, False, self.EXCHANGE)
             except Exception as exc:
                 self._error(f"bars {p.symbol}", exc)
                 bars[p.symbol] = []
@@ -485,7 +502,7 @@ class ExpiryStraddleAgent(ValidatedAgent):
         legs = [p for p in self.positions() if p.meta.get("expiry") == today.isoformat()]
         if not legs or t >= CLOSE_T:
             return await self.settle_due(now)
-        q = await asyncio.to_thread(VD.quotes, [f"NFO:{p.symbol}" for p in legs])
+        q = await asyncio.to_thread(VD.quotes, [f"{self.EXCHANGE}:{p.symbol}" for p in legs])
         done = []
         for p in legs:
             x = (q or {}).get(p.symbol) or {}
@@ -509,7 +526,7 @@ class ExpiryStraddleAgent(ValidatedAgent):
         for p in due:
             day = date.fromisoformat(p.meta["expiry"])
             try:
-                s = await asyncio.to_thread(nifty_settle_close, day)
+                s = await asyncio.to_thread(self._settle_close, day)
             except Exception as exc:
                 self._error("settle closes", exc)
                 s = None
@@ -520,10 +537,10 @@ class ExpiryStraddleAgent(ValidatedAgent):
             intrinsic = max(0.0, s - k) if p.meta.get("opt") == "CE" else max(0.0, k - s)
             if not self._still_open(p):
                 continue
-            kite_client.paper_fill_at(p.symbol, "NFO", "BUY", p.qty, "NRML", intrinsic, tag=f"{self.TAG}-SET",
+            kite_client.paper_fill_at(p.symbol, self.EXCHANGE, "BUY", p.qty, "NRML", intrinsic, tag=f"{self.TAG}-SET",
                                       fill_kind="SETTLEMENT")
             self._deviation("missed_exit", p.symbol, f"settled at intrinsic {intrinsic:.2f}")
-            self._close(p, intrinsic, f"settled at intrinsic (NIFTY {s:.2f})", kind="missed_exit")
+            self._close(p, intrinsic, f"settled at intrinsic ({self.UNDERLYING} {s:.2f})", kind="missed_exit")
             self._mark_closed(p.group)
             out.append(p.symbol)
         return out
