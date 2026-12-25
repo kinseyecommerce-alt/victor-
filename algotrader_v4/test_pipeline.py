@@ -3639,6 +3639,156 @@ run("GF3_8: auction entry, held through the square-off, 15:15 exit; off by defau
 run("GF3_8: registered (candidate, master flag off), 09:15 / 15:15 jobs",              t_gfc_registered_and_scheduled)
 
 
+# ── SP_D1_5 intraday short after a split (agents/candidate_splitshort.py, REGULAR_BATCH17.md) ──
+import agents.candidate_splitshort as _sps
+import stratlab.regular_split_short as _RSS
+import stratlab.regular_batch17 as _RB17
+import stratlab.regular_momrot_pit as _RPIT
+
+
+def t_sps_events_equal_the_study():
+    """Random split-like days: the agent's shares of every session = regular_split_short's SP_D1_5 trades."""
+    rng = np.random.default_rng(5)
+    T, K = _RPIT.WARM + 60, 12
+    days = [(date(2020, 1, 1) + timedelta(days=i)).isoformat() for i in range(T)]
+    px = np.full((K, T), 100.0) * np.exp(np.cumsum(rng.normal(0, 0.01, (K, T)), 1))
+    for k in range(K):
+        for j in rng.choice(np.arange(_RPIT.WARM - 6, T), 3, replace=False):
+            px[k, j:] *= rng.choice([0.5, 0.2, 0.1, 2 / 3, 0.62, 0.75, 1.3])
+    O, C, V = px * (1 + rng.normal(0, 0.005, (K, T))), px, rng.choice([2e7, 9e7], (K, T))
+    miss = rng.random((K, T)) < 0.02
+    rows = {d: [(f"S{k:02d}", f"INE{k:02d}", "EQ", O[k, j], O[k, j], O[k, j], C[k, j], V[k, j], 100.0)
+                for k in range(K) if not miss[k, j]] for j, d in enumerate(days)}
+    names, A, _be, G = _RB17.panel(days, rows.get)
+    lab = {(t["symbol"], t["j0"]) for t in _RSS.run(days, names, A, G)["SP_D1_5"]}
+    sess = [{r[0]: (r[3], r[6], r[7]) for r in rows[d]} for d in days]
+    got = {(s, j) for j in range(_RPIT.WARM + 6, T) for s in _sps.split_events(sess[j - 6:j]) if not miss[int(s[1:]), j]}
+    lab = {x for x in lab if x[1] >= _RPIT.WARM + 6}
+    assert got == lab, (sorted(got - lab)[:5], sorted(lab - got)[:5])
+    assert len(got) > 30, len(got)
+    assert _sps.LAB_FINGERPRINT == "640849b9167383fdad423eb6a93d59c523b9e420", \
+        f"the study changed ({_sps.LAB_FINGERPRINT}): bump VERSION, re-pin"
+
+
+def t_sps_short_at_the_bid_cover_at_the_ask():
+    """Off by default without a single request; the list; the guards; bid entry; a locked share is not covered at its
+    last price before the deadline; each trade booked once."""
+    base = {s: (100.0, 100.0, 1e9) for s in ("AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH")}
+    sess = [dict(base) for _ in range(5)] + [{**{s: (50.0, 50.0, 1e9) for s in base}, "HHH": (50.0, 50.0, 1e7)}]
+    calls = []
+    quotes_at = {"open": {"AAA": _va_q(49.0, 48.9, 49.1, open_=50.0), "BBB": _va_q(50.0, 49.8, 50.2),
+                          "CCC": _va_q(50.0, 0.0, 50.0), "DDD": _va_q(55.0, 55.0, 0.0), "FFF": _va_q(50.0, 49.9, 50.1)},
+                 "close": {"AAA": _va_q(47.0, 46.9, 47.1), "BBB": _va_q(54.0, 54.0, 0.0)}}
+    ref = []
+
+    def quotes(ins):
+        d = quotes_at["open" if ref[0].t.time() < time(15, 15) else "close"]
+        return {s: d[s] for s in ins if s in d}
+    ag = _sps.SplitShortAgent()
+    with _va_env(_va_at(_D_va, 9, 15, 5), _VA_PC, quotes, agent=ag) as (a, clock):
+        ref.append(clock)
+        was = settings.validated_split_short_enabled
+        _bs_va.set_agent_enabled("split_short", True)
+
+        async def _adv(s):
+            clock.t = clock.t + timedelta(seconds=s)
+        _te_kite_client.paper_fill_at("FFF", "NSE", "BUY", 10, "MIS", 50.0, "VAL-GFC-IN", "AUCTION")
+        mis = {"AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "HHH"}
+        with _patch.object(_sps, "now_ist", clock), _patch.object(_gfc, "_sleep", _adv), \
+                _patch.object(_sps, "load_sessions", lambda d: calls.append("nse") or sess), \
+                _patch.object(_sps, "mis_list", lambda: calls.append("mis") or mis):
+            try:
+                settings.validated_split_short_enabled = False
+                assert asyncio.run(a.prepare())["skipped"] == "off" and asyncio.run(a.enter())["skipped"] == "kill_switch"
+                assert calls == []
+                settings.validated_split_short_enabled = True
+                assert asyncio.run(a.prepare()) == {"prepared": 6} and calls == ["nse", "mis"]      # GGG not MIS, HHH thin
+                assert asyncio.run(a.enter()) == {"entered": 2, "planned": 2} and calls == ["nse", "mis"]
+                o = {x["tradingsymbol"]: (x["transaction_type"], x["quantity"], x["price"], x["product"])
+                     for x in _va_orders("VAL-SPS-IN")}
+                assert o == {"AAA": ("SELL", int(1e5 // 48.9), 48.9, "MIS"), "BBB": ("SELL", int(1e5 // 49.8), 49.8, "MIS")}, o
+                why = {e["symbol"]: e["reason"] for e in a.day_log if e["outcome"] == "skip"}
+                assert {k: why[k] for k in ("CCC", "DDD", "EEE", "FFF", "GGG")} == {
+                    "CCC": "no_bid", "DDD": "locked_upper", "EEE": "no_quote", "FFF": "held_by_other_agent", "GGG": "not_mis"}
+                assert asyncio.run(a.enter())["skipped"] == "already_entered"
+                import agents.strategy_agents as _sa_s
+                with _patch.dict(_sa_s.ALL_AGENTS, {"split_short": a}):
+                    assert {"AAA", "BBB"} <= _sa_s.ALL_AGENTS["bld_promoted"]._held_syms(), "the builder leaves them alone"
+                _te_kite_client.squareoff_all_positions(hold=a.overnight_holdings())
+                assert _va_row("AAA")["quantity"] < 0, "the square-off leaves the agent's positions"
+                clock.t = _va_at(_D_va, 15, 15, 0)
+                assert asyncio.run(a.exit()) == {"closed": 2, "open": 0} and clock.t.time() >= time(15, 24, 50)
+                r = {t["symbol"]: t for t in _perf_va.trades if t["strategy"] == "split_short"}
+                assert (r["AAA"]["exit"], r["BBB"]["exit"], r["BBB"]["exit_kind"]) == (47.1, 54.0, "late_exit") and len(r) == 2
+                assert r["AAA"]["net"] > 0 > r["BBB"]["net"] and _va_row("AAA")["quantity"] == 0 == _va_row("BBB")["quantity"]
+                for bad, want in ((dict(load_sessions=lambda d: None), "no_data:nse_stale"),
+                                  (dict(mis_list=lambda: set()), "no_data:mis_list")):
+                    clock.t, a._day = _va_at(_D_va, 9, 15, 5), {}
+                    with _patch.multiple(_sps, **bad):
+                        assert asyncio.run(a.enter()) == {"entered": 0, "skipped": want}
+                settings.trading_mode, a._day = "LIVE", {}
+                assert asyncio.run(a.enter())["skipped"] == "live_mode_refused"
+                settings.trading_mode = "PAPER"
+            finally:
+                settings.validated_split_short_enabled = was
+
+
+def t_sps_reads_the_stored_nse_file():
+    import tempfile
+    import builder_data as BD
+    import pandas as pd
+    with tempfile.TemporaryDirectory() as d:
+        f = BD.DeliveryFile(Path(d) / "nse")
+        (Path(d) / "nse").mkdir()
+        today = date(2026, 11, 13)
+        ds_, x = [], today
+        while len(ds_) < 7:
+            x = _vd.previous_trading_day(x)
+            ds_.append(x)
+        for i, x in enumerate(reversed(ds_[1:])):              # the previous trading day is still missing
+            f.append(BD.ymd(x), pd.DataFrame([{**dict.fromkeys(BD.DELIVERY_COLS, 1), "date": BD.ymd(x), "symbol": "AAA",
+                                               "open": 100.0 + i, "close": 101.0, "turnover_lacs": 600.0}]))
+        with _patch.object(BD, "default_root", lambda: Path(d)):
+            assert _sps.load_sessions(today) is None
+            f.append(BD.ymd(ds_[0]), pd.DataFrame([{**dict.fromkeys(BD.DELIVERY_COLS, 1), "date": BD.ymd(ds_[0]),
+                                                    "symbol": "AAA", "open": 50.0, "close": 50.0, "turnover_lacs": 600.0}]))
+            s = _sps.load_sessions(today)
+    assert len(s) == 6 and s[-1] == {"AAA": (50.0, 50.0, 6e7)}
+    assert _sps.split_events(s)["AAA"]["day"] == 1
+
+
+def t_sps_registered_and_scheduled():
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WNP
+    assert isinstance(_ALL["split_short"], _sps.SplitShortAgent) and _PR["split_short"] is False and _WNP["split_short"]
+    assert "split_short" in _bs_va.VALIDATED_AGENTS
+    import config as _cfg
+    assert _cfg.Settings.model_fields["validated_split_short_enabled"].default is False
+    import agents.validated_base as _vb_s
+    assert _vb_s._agent_of("VAL-SPS-OUT") == "split_short"
+    import platform_scheduler as _ps_s
+    src = Path(_ps_s.__file__).read_text()
+    assert all(f'"split_short", "{m}"' in src for m in ("prepare", "enter", "exit"))
+    # the 15:15 job: a gap_close exit that is still retrying does not delay the shorts' cover
+    seen = []
+
+    async def _call(name, method, *a):
+        seen.append(f"{name} starts")
+        await asyncio.sleep(0.05 if name == "gap_close" else 0)
+        seen.append(f"{name} done")
+    sch = _ps_s.PlatformScheduler.__new__(_ps_s.PlatformScheduler)
+    with _patch.object(_ps_s, "_trading_today", lambda: True), _patch.object(sch, "_validated_call", _call, create=True):
+        asyncio.run(sch._validated_gfc_exit())
+    assert seen.index("split_short done") < seen.index("gap_close done"), seen
+    st = _ALL["split_short"].get_status()
+    assert st["lab_id"] == "SP_D1_5" and st["live_readiness"]["ready"] is False
+
+
+run("SP_D1_5: the day's shares = the study's trades (random splits), pinned",          t_sps_events_equal_the_study)
+run("SP_D1_5: off by default; bid entry, guards, ask exit, locked share",               t_sps_short_at_the_bid_cover_at_the_ask)
+run("SP_D1_5: reads the stored NSE file; a stale file means no trades",                 t_sps_reads_the_stored_nse_file)
+run("SP_D1_5: registered (candidate, master flag off), 08:55 / 09:15 / 15:15 jobs",    t_sps_registered_and_scheduled)
+
+
 # ── AF2_HALF gap fade to half the gap (agents/candidate_gaphalf.py, OPEN_SCALP.md) ──
 import agents.candidate_gaphalf as _gfh
 import stratlab.open_scalp as _OSC

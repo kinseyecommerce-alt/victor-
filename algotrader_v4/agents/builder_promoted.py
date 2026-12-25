@@ -687,11 +687,15 @@ class BuilderPromotedAgent(ValidatedAgent):
     # ── one position per stock (VALIDATED_BUILDER_ONE_PER_SYMBOL) ──
     def _held_syms(self) -> set:
         """Stocks with an open builder position (any rule, tier or side): no second position opens in them.
-        Index futures (NIFTY / BANKNIFTY at the index level) and option legs are not stocks and are left out."""
+        Index futures (NIFTY / BANKNIFTY at the index level) and option legs are not stocks and are left out.
+        A stock split_short is short in counts as held whatever the switch says."""
+        from agents.strategy_agents import ALL_AGENTS
+        ss = ALL_AGENTS.get("split_short")               # its shorts share the broker's one MIS row per stock: never netted
+        shorts = {p.symbol for p in ss.positions()} if ss is not None else set()
         if not one_per_symbol():
-            return set()
-        return {p.symbol for p in self._positions.values()
-                if self._still_open(p) and not p.meta.get("index") and p.meta.get("kind") != "option"}
+            return shorts
+        return shorts | {p.symbol for p in self._positions.values()
+                         if self._still_open(p) and not p.meta.get("index") and p.meta.get("kind") != "option"}
 
     async def drop_duplicates(self, today: date) -> list[str]:
         """Close every extra open position in a stock that holds more than one (left from before the one-per-stock

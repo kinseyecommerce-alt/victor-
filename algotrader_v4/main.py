@@ -180,6 +180,7 @@ class AgentEnablesRequest(BaseModel):
     opt_strangle_k3: bool | None = None    # VALIDATED_STRANGLE_K3_ENABLED
     opt_sensex_1030: bool | None = None    # VALIDATED_SENSEX_1030_ENABLED
     opt_sensex_1200: bool | None = None    # VALIDATED_SENSEX_1200_ENABLED
+    split_short: bool | None = None        # VALIDATED_SPLIT_SHORT_ENABLED
     pead_h60: bool | None = None      # VALIDATED_PEAD_ENABLED stays the master flag
 
 

@@ -63,6 +63,7 @@ APPROVED_ALGO_IDS: dict[str, str] = {
     "opt_strangle_k3": "ALGO-NK3-029",
     "opt_sensex_1030": "ALGO-X10-030",
     "opt_sensex_1200": "ALGO-X12-031",
+    "split_short": "ALGO-SPS-032",
 }
 
 _STRATEGY_DISCLOSURES: dict[str, dict] = {

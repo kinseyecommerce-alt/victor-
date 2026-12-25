@@ -102,6 +102,7 @@ class GapCloseAgent(AuctionFadeAgent):
     ENABLE_SETTING = "validated_gap_close_enabled"
     SETTING = "gap_close"
     FLATTEN_CLOSED_ON_RESTORE = True
+    EXIT_TAG = EXIT_TAG
     LAB_FINGERPRINT = LAB_FINGERPRINT
 
     @property
@@ -204,6 +205,9 @@ class GapCloseAgent(AuctionFadeAgent):
         logger.info("[{}] {} entries: {} of {} planned", self.name, self.LAB_ID, n, len(plan))
         return {"entered": n, "planned": len(plan)}
 
+    def _exit_quote_ok(self, p, qs: dict) -> bool:
+        return any(float(qs.get(k) or 0) > 0 for k in ("ltp", "bid", "ask"))
+
     # ── exit (15:15:00) ──────────────────────────────────────────────────────
     @serialized
     async def exit(self, late: bool = False) -> dict:
@@ -219,12 +223,11 @@ class GapCloseAgent(AuctionFadeAgent):
                 if not self._still_open(p):
                     continue
                 qs = q.get(p.symbol) or {}
-                if not (float(qs.get("ltp") or 0) > 0 or float(qs.get("bid") or 0) > 0
-                        or float(qs.get("ask") or 0) > 0):
+                if not self._exit_quote_ok(p, qs):
                     continue
                 try:
                     oid, fill = paper_marketable(p.symbol, p.exchange, "SELL" if p.sign > 0 else "BUY", p.qty,
-                                                 p.product, qs, EXIT_TAG)
+                                                 p.product, qs, self.EXIT_TAG)
                 except Exception as exc:
                     self.state.errors.append(f"exit {p.symbol}: {exc}"[:200])
                     logger.error("[{}] exit {} failed: {}", self.name, p.symbol, exc)
@@ -243,7 +246,7 @@ class GapCloseAgent(AuctionFadeAgent):
                     px = float((q.get(p.symbol) or {}).get("ltp") or 0) or float(row.get("last_price") or 0) \
                         or p.entry_px
                     kite_client.paper_fill_at(p.symbol, p.exchange, "SELL" if p.sign > 0 else "BUY", p.qty,
-                                              p.product, px, tag=EXIT_TAG, fill_kind="RECONCILE")
+                                              p.product, px, tag=self.EXIT_TAG, fill_kind="RECONCILE")
                     self._deviation("late_exit", p.symbol, "no quote until 15:24:50")
                     self._close(p, px, "late exit (no quote)", kind="late_exit")
                     closed += 1

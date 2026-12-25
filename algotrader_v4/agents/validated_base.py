@@ -103,7 +103,8 @@ _TAG_AGENT = (("VAL-AUC", "auc_fade"), ("VAL-ATTN", "attn_on"), ("VAL-VRP", "vrp
               ("VAL-S10", "opt_straddle_1030"), ("VAL-S12", "opt_straddle_1200"), ("VAL-P10", "opt_prem10"),
               ("VAL-GFC", "gap_close"), ("VAL-GFH", "gap_half"),
               ("VAL-NK2", "opt_strangle_k2"), ("VAL-NK3", "opt_strangle_k3"),
-              ("VAL-X10", "opt_sensex_1030"), ("VAL-X12", "opt_sensex_1200"))
+              ("VAL-X10", "opt_sensex_1030"), ("VAL-X12", "opt_sensex_1200"),
+              ("VAL-SPS", "split_short"))
 _NO_STATE_CHECK = ("SETTLEMENT", "RECONCILE", "CORPORATE_ACTION")   # book-keeping fills, not trading decisions
 
 
