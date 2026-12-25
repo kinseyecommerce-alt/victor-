@@ -4,6 +4,8 @@ auth.py — JWT app login + Kite OAuth helpers
 from __future__ import annotations
 
 import hmac
+import threading
+import time
 
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -36,16 +38,56 @@ def verify_password(plain: str, hashed: str) -> bool:
     except (ValueError, TypeError):
         return False
 
+_DUMMY_HASH = "$2b$12$C6UzMDM.H6dfI/f/IKcEeO7ZBpOTGQ1xU1pXqNiMC2ErHSJRzRr0a"     # no password; costs the same time
+
+
+def same(a: str, b: str) -> bool:
+    """Constant-time comparison; an empty expected value never matches."""
+    return bool(b) and hmac.compare_digest((a or "").encode("utf-8"), b.encode("utf-8"))
+
+
 def authenticate(username: str, password: str) -> bool:
     """Fail closed: an empty password never logs in, and with neither ADMIN_PASSWORD_HASH nor ADMIN_PASSWORD
     configured password login is disabled (use the API key)."""
-    if not password or username != settings.admin_username:
+    if not password:
         return False
-    if settings.admin_password_hash:
-        return verify_password(password, settings.admin_password_hash)
-    if not settings.admin_password:
-        return False
-    return hmac.compare_digest(password.encode("utf-8"), settings.admin_password.encode("utf-8"))
+    user_ok = same(username, settings.admin_username)
+    if settings.admin_password_hash:         # a wrong username takes as long as a wrong password
+        return verify_password(password, settings.admin_password_hash if user_ok else _DUMMY_HASH) and user_ok
+    return same(password, settings.admin_password) and user_ok
+
+
+# ── Login attempts ────────────────────────────────────────────────
+
+class LoginGuard:
+    """Wrong passwords per caller, and in total (many callers together), within WINDOW_S. A caller that has signed in
+    since the start is not held back by the total, so strangers cannot lock the owner out."""
+    WINDOW_S, PER_CALLER, TOTAL = 900.0, 8, 200
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._fails: list[tuple[float, str]] = []
+        self._known: set[str] = set()
+
+    def start(self, caller: str) -> bool:
+        """False: refuse without checking. Counts as a failure until success() takes it back, so parallel guesses
+        cannot slip through."""
+        now = time.monotonic()
+        with self._lock:
+            self._fails = [f for f in self._fails if now - f[0] < self.WINDOW_S]
+            mine = sum(1 for _, c in self._fails if c == caller)
+            if mine >= self.PER_CALLER or (len(self._fails) >= self.TOTAL and caller not in self._known):
+                return False
+            self._fails.append((now, caller))
+            return True
+
+    def success(self, caller: str) -> None:
+        with self._lock:
+            self._known.add(caller)
+            self._fails = [f for f in self._fails if f[1] != caller]
+
+
+login_guard = LoginGuard()
 
 
 # ── JWT ───────────────────────────────────────────────────────────

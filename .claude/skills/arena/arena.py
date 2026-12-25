@@ -1,4 +1,5 @@
-"""Rank the paper agents against each other. Read-only: one GET of the app's public /validated page, no key.
+"""Rank the paper agents against each other. Read-only: one GET of the app's /validated page.
+The page needs a sign-in: set ALGO_VIEW_KEY to the app's read-only VIEW_KEY, or let the session's network add it.
 
     python3 -I arena.py --url <app address>        (or the ALGO_URL environment variable)
     python3 -I arena.py --file validated.json      (a saved copy)
@@ -7,6 +8,7 @@ import argparse
 import json
 import os
 import re
+import urllib.error
 import urllib.request
 
 MIN_LOSING = 30          # trades / days before a losing agent is more than bad luck
@@ -102,8 +104,15 @@ def main() -> None:
         with open(a.file, encoding="utf-8") as f:
             data = json.load(f)
     elif a.url:
-        with urllib.request.urlopen(a.url.rstrip("/") + "/validated", timeout=20) as r:
-            data = json.load(r)
+        key = os.environ.get("ALGO_VIEW_KEY", "")
+        req = urllib.request.Request(a.url.rstrip("/") + "/validated", headers={"X-API-Key": key} if key else {})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.load(r)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401:
+                raise SystemExit("The app wants its read-only key (VIEW_KEY); see SKILL.md")
+            raise
     else:
         raise SystemExit("Give the app's address: --url or ALGO_URL")
     if not data.get("agents"):

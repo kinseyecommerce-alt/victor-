@@ -32,6 +32,7 @@ class Settings(BaseSettings):
 
     # ── Security ──
     api_key: str = ""                   # X-API-Key header for mutating routes and the v2 API
+    view_key: str = ""                  # optional read-only X-API-Key: may look (GET), can never change anything
     kill_switch_reset_secret: str = ""  # separate secret required to reset the SEBI kill switch
     admin_username: str = "admin"
     admin_password: str = ""            # plain fallback for dev only

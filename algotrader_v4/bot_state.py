@@ -11,6 +11,10 @@ import json
 import os
 from pathlib import Path
 
+from loguru import logger
+
+import safe_store
+
 _DEFAULTS = {"auc_fade": True, "attn_on": True, "vrp_winged": True, "pead_h60": True, "vrp_naked": True,
              "opt_ic2510": True, "opt_wcfri": True, "bld_promoted": True,
              "opt_straddle_exp": True, "opt_straddle_cost": True, "opt_straddle_re": True,
@@ -37,32 +41,41 @@ _FILE = Path(os.getenv("AGENT_ENABLES_FILE")
              .with_name("agent_enables.json"))
 
 
+damaged: list[str] = []          # switch files that could not be read: main.py then starts HALTED (exits still run)
 _extra_saved: dict = {}          # keys of removed agents found in the file: written back unchanged
 
 
 def _load() -> dict[str, bool]:
     global _extra_saved
     try:
-        saved = json.loads(_FILE.read_text())
-        if not isinstance(saved, dict):
+        saved = safe_store.read(_FILE, lambda d: isinstance(d, dict))
+        if saved is None:
             return dict(_DEFAULTS)
         _extra_saved = {k: v for k, v in saved.items() if k not in _DEFAULTS}
         return {k: bool(saved.get(k, v)) for k, v in _DEFAULTS.items()}
-    except Exception:
+    except Exception as exc:
+        damaged.append(str(exc)[:200])
         return dict(_DEFAULTS)
 
 
 _agent_enabled: dict[str, bool] = _load()
 
 
-def _save() -> None:
+saved_ok = True          # False after a change that could not be written: it applies now, but a restart forgets it
+
+
+def _write(f: Path, d: dict) -> None:
+    global saved_ok
     try:
-        _FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = _FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps({**_extra_saved, **_agent_enabled}, indent=1))
-        os.replace(tmp, _FILE)
-    except Exception:
-        pass                                   # in-memory state still applies for this process
+        safe_store.write(f, json.dumps(d, indent=1))
+        saved_ok = True
+    except Exception as exc:
+        saved_ok = False
+        logger.error("[bot_state] {} not saved: {}", f.name, exc)
+
+
+def _save() -> None:
+    _write(_FILE, {**_extra_saved, **_agent_enabled})
 
 
 def is_agent_enabled(name: str) -> bool:
@@ -82,8 +95,9 @@ _STOP_FILE = Path(os.getenv("BOT_STOP_FILE") or _FILE.with_name("bot_stopped.jso
 
 def _load_stopped() -> bool:
     try:
-        return bool(json.loads(_STOP_FILE.read_text()).get("stopped"))
-    except Exception:
+        return bool((safe_store.read(_STOP_FILE, lambda d: isinstance(d, dict)) or {}).get("stopped"))
+    except Exception as exc:
+        damaged.append(str(exc)[:200])
         return False
 
 
@@ -97,10 +111,4 @@ def operator_stopped() -> bool:
 def set_operator_stopped(val: bool) -> None:
     global _operator_stopped
     _operator_stopped = bool(val)
-    try:
-        _STOP_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = _STOP_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"stopped": _operator_stopped}))
-        os.replace(tmp, _STOP_FILE)
-    except Exception:
-        pass
+    _write(_STOP_FILE, {"stopped": _operator_stopped})

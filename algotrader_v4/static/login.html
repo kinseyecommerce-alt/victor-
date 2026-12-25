@@ -210,7 +210,7 @@
         if (ok) {
           setLoginStatus('ok', `Signed in as ${localStorage.getItem('username') || 'admin'} — opening the dashboard…`);
           const next = new URLSearchParams(location.search).get('next') || '/dashboard';
-          setTimeout(() => { location.href = next.startsWith('/') ? next : '/dashboard'; }, 400);
+          setTimeout(() => { location.href = /^\/(?![\/\\])/.test(next) ? next : '/dashboard'; }, 400);
         } else {
           localStorage.removeItem('jwtToken');
         }
@@ -245,7 +245,7 @@
         showToken(data.access_token);
         // the dashboard reads the token from localStorage; go there (or back where we came from)
         const next = new URLSearchParams(location.search).get('next') || '/dashboard';
-        setTimeout(() => { location.href = next.startsWith('/') ? next : '/dashboard'; }, 600);
+        setTimeout(() => { location.href = /^\/(?![\/\\])/.test(next) ? next : '/dashboard'; }, 600);
       } catch (e) {
         setLoginStatus('err', e.message);
       } finally {

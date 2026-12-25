@@ -17,7 +17,8 @@ description: >
 python3 -I .claude/skills/arena/arena.py            # reads ALGO_URL, or pass --url <app address>
 ```
 
-It reads the app's public `/validated` page; no key is needed. If `ALGO_URL` is unset, use the app address already known in
+It reads the app's `/validated` page, which needs the app's read-only `VIEW_KEY`: from the `ALGO_VIEW_KEY` variable, or added
+to the request by the session's network credentials. Never ask for a key in chat, and never use the full `API_KEY`. If `ALGO_URL` is unset, use the app address already known in
 the session, else ask the user. **This repository is public: never write the address into a file here.** If the page cannot be
 read, say so; never fill in numbers from memory.
 

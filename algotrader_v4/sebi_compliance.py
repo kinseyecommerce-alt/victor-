@@ -242,11 +242,10 @@ class SEBICompliance:
 
     def load_persisted_kill(self) -> bool:
         """A kill switch triggered before a restart stays triggered (until reset_kill_switch). True when restored."""
-        import json
+        import safe_store
         try:
-            f = self._kill_file()
-            if f.exists():
-                d = json.loads(f.read_text())
+            d = safe_store.read(self._kill_file(), lambda x: isinstance(x, dict))
+            if d is not None:
                 with self._lock:
                     self._state, self._kill_reason = KillSwitchState.KILLED, str(d.get("reason") or "restored")
                 logger.critical("SEBI KILL SWITCH still triggered after restart: {} (since {})",
@@ -259,19 +258,23 @@ class SEBICompliance:
             return True
         return False
 
-    def trigger_kill_switch(self, reason: str = "Emergency halt") -> None:
+    def trigger_kill_switch(self, reason: str = "Emergency halt") -> bool:
+        """The switch is on at once; False when it could not be saved (a restart would forget it)."""
         import json
+        import safe_store
         from datetime import datetime
         with self._lock:
             self._state       = KillSwitchState.KILLED
             self._kill_reason = reason
+        saved = True
         try:
-            f = self._kill_file()
-            f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_text(json.dumps({"reason": reason, "at": datetime.now().isoformat(timespec="seconds")}))
+            safe_store.write(self._kill_file(),
+                             json.dumps({"reason": reason, "at": datetime.now().isoformat(timespec="seconds")}))
         except Exception as exc:
+            saved = False
             logger.error("SEBI: kill switch not persisted: {}", exc)
         logger.critical("SEBI KILL SWITCH TRIGGERED: {}", reason)
+        return saved
 
     def pause_trading(self, reason: str = "Manual pause") -> None:
         with self._lock:
@@ -295,6 +298,7 @@ class SEBICompliance:
 
     def reset_kill_switch(self, secret: str = "") -> tuple[bool, str]:
         """Requires KILL_SWITCH_RESET_SECRET env var when configured."""
+        import safe_store
         if settings.kill_switch_reset_secret and secret != settings.kill_switch_reset_secret:
             logger.error("SEBI: Unauthorized kill-switch reset attempt (bad secret)")
             return False, "Invalid reset secret"
@@ -302,7 +306,7 @@ class SEBICompliance:
             self._state       = KillSwitchState.ACTIVE
             self._kill_reason = ""
         try:
-            self._kill_file().unlink(missing_ok=True)
+            safe_store.remove(self._kill_file())
         except Exception as exc:
             logger.error("SEBI: kill-switch file not removed: {}", exc)
         logger.warning("SEBI: Kill switch reset — trading ACTIVE")
