@@ -1,53 +1,43 @@
-# Nirma Trade — AlgoTrader Pro v5
+# AlgoTrader Pro
 
-Algorithmic trading system for NSE/BSE Indian equity markets.
+Paper trading of rule-based strategies on NSE and BSE, with prices from Zerodha Kite. **Paper only**: no real orders are
+placed, and the strategies refuse to run in LIVE mode.
 
-## Features
-- Tick-driven architecture (1-second cadence via NSE India API)
-- 4 strategy agents: Intraday, F&O, Swing, Scalping
-- 25 proven signal generators
-- Atomic bracket orders (entry + SL placed atomically)
-- Adaptive learning engine (auto-tunes parameters from live trades)
-- Market regime detection (6 regimes, auto strategy selection)
-- SEBI compliance module (10 regulations implemented)
-- Backtest gate (every symbol must pass before live trading, and beat NIFTY out of sample)
-- Scoreboard vs NIFTY 50 / Nasdaq-100 after costs; losing strategies pruned automatically
-- Claude AI trader: intraday equity, index options (buy + credit spreads), index futures,
-  swing (delivery) and momentum rotation, with a 200-day trend filter
+## What it does
+- **Strategy agents** (`algotrader_v4/agents/`) trade at fixed times each day: opening-gap rules, option selling and
+  intraday shorts after a split, plus holds after quarterly results. Each is switched on by its own setting.
+- **Strategy builder** (`builder.py`) tests new rules every night on stored market data and paper-trades the best ones.
+- **Research** (`stratlab/`) holds the studies behind each agent. Rules are fixed before a study is run, and the failed
+  studies are kept so that the same idea is not tested twice.
+- **Dashboard** (`frontend/`) shows positions, profit after costs, and each agent's state.
 
-## Try it in 2 minutes
-```bash
-cd algotrader_v4 && pip install -r requirements.txt && ./run_demo.sh
-```
-Open http://localhost:5000 — the animated Overview dashboard runs on simulated prices (demo mode,
-no keys, no real orders). See [algotrader_v4/TESTING.md](algotrader_v4/TESTING.md) for the full
-test path from demo to live.
+No strategy is proven yet. Paper results do not promise real profits.
 
-## Deploy to AWS
-See [algotrader_v4/deploy/AWS.md](algotrader_v4/deploy/AWS.md): one t3.small in Mumbai, set up by
-`deploy/user-data.sh` on first boot; `deploy/update.sh` for updates.
-
-## Setup
+## Run it on your computer
 ```bash
 cd algotrader_v4
-cp .env.example .env
-# Fill in your API keys
+cp .env.example .env            # then fill in your own values; never commit this file
 pip install -r requirements.txt
-python startup.py
-uvicorn main:app --reload --host 0.0.0.0 --port 8000
+uvicorn main:app --host 0.0.0.0 --port 8000
+```
+Health check: `http://localhost:8000/health`. For the dashboard: `cd frontend && npm install && npm run dev`.
+
+## Test
+```bash
+cd algotrader_v4
+python test_pipeline.py         # the full suite; the builder tests make it slow
+python test_rebuild.py
 ```
 
-## Trading Mode
-- **PAPER** (default): Simulates orders, no real money at risk
-  - `PAPER_DATA_SOURCE=SIM` (default): prices from a random simulator
-  - `PAPER_DATA_SOURCE=KITE`: real Kite market prices, orders still simulated (needs a Kite access token)
-- **LIVE**: Real Zerodha Kite orders
+## Deploy
+Railway builds `algotrader_v4/deploy/Dockerfile` from the `main` branch, so every merge to `main` goes live. Data that must
+survive a restart is on the volume at `/data`. Deploy outside market hours (09:00-15:30 IST).
 
-## Architecture
-- `main.py` — FastAPI server + REST/WebSocket endpoints
-- `tick_engine.py` — Real-time tick data from NSE India API
-- `agents/` — Strategy agents (intraday, fno, swing, scalping)
-- `backtest_engine.py` — Pre-trade symbol qualification
-- `risk_manager.py` — Position sizing + daily loss limits
-- `order_guard.py` — Duplicate order prevention
-- `sebi_compliance.py` — Regulatory compliance
+## Read more
+| File | About |
+|---|---|
+| [algotrader_v4/CLAUDE.md](algotrader_v4/CLAUDE.md) | every module, agent, setting and safety rule |
+| [algotrader_v4/API_V2.md](algotrader_v4/API_V2.md) | the dashboard API |
+| [algotrader_v4/TESTING.md](algotrader_v4/TESTING.md) | testing |
+| [algotrader_v4/REBUILD.md](algotrader_v4/REBUILD.md) | what the November 2026 rebuild removed |
+| [algotrader_v4/stratlab/README.md](algotrader_v4/stratlab/README.md) | the strategy research |
