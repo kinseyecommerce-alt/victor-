@@ -94,7 +94,9 @@ with every signal filled one minute later.
 - Four sessions drawn at random (26 Jul 2021, 11 Mar 2024, 22 Aug 2024, 2 Feb 2026): the VWAP-straddle round trips, and on the
   three sessions before 2025 the OI side, the two walls and max pain, were worked out again with pandas straight from the vendor
   files, by other code than the module's. All equal.
-- Filling every signal one minute late changes little (table above), so the losses do not hang on the exact fill minute.
+- Filling every signal one minute late changes no verdict (table above). It costs LEGMOM_BUY a further Rs 26.6 L (its whole
+  price move is Rs 47.9 L) and VWB_FIX Rs 6.1 L (of 8.5 L), and it helps the two band rules by Rs 13.2 L and 11.5 L: the premium
+  keeps moving the same way for one more minute. That momentum is real, and most of it is over within a minute of the signal.
 - No rule is close to any trading agent's study rule (highest daily-net correlation 0.62, VWS_FIX-exp with STRCOMBSL30-exp).
 - After the run two lines of `evaluate` were changed so that the report file holds true / false instead of the text "False" for
   the screen and the year check. No number and no verdict changed; the run was not repeated.
@@ -106,8 +108,9 @@ regular batch: N = 350,973.
 
 One open point, not a rule: the 1 % fill penalty is probably well above the quoted spread of an at-the-money NIFTY option (not
 measured here), and five rules break even somewhere between 0.19 % and 0.88 %. What a fill really costs can only be measured on
-live quotes (as the stock-option quote recorder does for stock options). If that is ever measured, it belongs in a new study with
-its own frozen rules and its own trials, for all option rules alike, never as a second look at these twelve.
+live quotes (as the stock-option quote recorder does for stock options), and a rule whose move is over within a minute needs
+that fill at once. If the cost is ever measured, it belongs in a new study with its own frozen rules and its own trials, for all
+option rules alike, never as a second look at these twelve.
 
 ## Reproduce
 
