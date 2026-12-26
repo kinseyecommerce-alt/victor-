@@ -2618,6 +2618,11 @@ from stratlab import tests_regular_batch4 as _trb4  # noqa: E402
 for _n, _f in _trb4.TESTS:
     run(_n, _f)
 
+section("STRATLAB: regular batch 19 - option volume and open interest (stratlab/regular_batch19.py, research only)")
+from stratlab import tests_regular_batch19 as _trb19  # noqa: E402
+for _n, _f in _trb19.TESTS:
+    run(_n, _f)
+
 section("OPTION BAR ARCHIVER (option_bar_archiver.py, OPTION_BAR_ARCHIVER_ENABLED default off)")
 import test_option_bar_archiver as _toba  # noqa: E402
 for _n, _f in _toba.TESTS:
