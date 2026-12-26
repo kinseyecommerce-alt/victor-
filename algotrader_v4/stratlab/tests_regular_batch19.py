@@ -511,9 +511,9 @@ def t_run_end_to_end_on_made_up_days():
     assert set(ref) == set(B.references()) and sum(len(x) for x in ref.values()) > 0
     rep = B.evaluate(sessions, oi, tr, tr2, trl, ref)
     assert [x["id"] for x in rep["results"]] == list(B.VARIANTS) and rep["add"] == [] and not rep["proven"]
-    assert all(not x["screen"] for x in rep["results"])            # 12 sessions can never reach 150 trade-days
+    assert all(x["screen"] is False for x in rep["results"])       # 12 sessions can never reach 150 trade-days
     assert rep["oi_sessions"] == 9 and rep["oi_last"] == sessions[8]
-    json.dumps(rep, default=str)
+    assert '"screen": false' in json.dumps(rep)                    # the report holds plain JSON values only
 
 
 def t_trial_count_and_clock():

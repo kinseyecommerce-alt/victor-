@@ -600,9 +600,11 @@ def evaluate(sessions, oi_sessions, tr, tr2, trl, ref):
     for v in VARIANTS:
         ts, ss = tr[v], sess_of[v]
         r = RO.judge(v, ts, ss, vs)
+        r["screen"] = bool(r["screen"])               # a numpy bool would be written to the report as the text "False"
+        r["final_ok"] = None if r["final_ok"] is None else bool(r["final_ok"])
         cut = ss[int(len(ss) * P.DISCOVERY_FRAC)]
         r["sessions"], r["final_from"] = len(ss), cut
-        r["years_ok"] = B2.year_ok(ts)
+        r["years_ok"] = bool(B2.year_ok(ts))
         r["round_trips"] = sum(t.get("n_sub", 1) for t in ts)
         r["gross"], r["cost"] = round(sum(t["gross"] for t in ts), 2), round(sum(t["cost"] for t in ts), 2)
         r["corr"] = {k: R2.corr(ts, rt, ss) for k, rt in ref.items()}
