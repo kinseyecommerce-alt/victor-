@@ -688,10 +688,12 @@ class BuilderPromotedAgent(ValidatedAgent):
     def _held_syms(self) -> set:
         """Stocks with an open builder position (any rule, tier or side): no second position opens in them.
         Index futures (NIFTY / BANKNIFTY at the index level) and option legs are not stocks and are left out.
-        A stock split_short is short in counts as held whatever the switch says."""
+        A stock split_short or ban_short is short in counts as held whatever the switch says."""
         from agents.strategy_agents import ALL_AGENTS
-        ss = ALL_AGENTS.get("split_short")               # its shorts share the broker's one MIS row per stock: never netted
-        shorts = {p.symbol for p in ss.positions()} if ss is not None else set()
+        shorts = set()                                   # their shorts share the broker's one MIS row per stock: never netted
+        for k in ("split_short", "ban_short"):
+            if ALL_AGENTS.get(k) is not None:
+                shorts |= {p.symbol for p in ALL_AGENTS[k].positions()}
         if not one_per_symbol():
             return shorts
         return shorts | {p.symbol for p in self._positions.values()

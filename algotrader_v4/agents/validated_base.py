@@ -104,12 +104,14 @@ _TAG_AGENT = (("VAL-AUC", "auc_fade"), ("VAL-ATTN", "attn_on"), ("VAL-VRP", "vrp
               ("VAL-GFC", "gap_close"), ("VAL-GFH", "gap_half"),
               ("VAL-NK2", "opt_strangle_k2"), ("VAL-NK3", "opt_strangle_k3"),
               ("VAL-X10", "opt_sensex_1030"), ("VAL-X12", "opt_sensex_1200"),
-              ("VAL-SPS", "split_short"))
+              ("VAL-SPS", "split_short"), ("VAL-BAN", "ban_short"))
 _NO_STATE_CHECK = ("SETTLEMENT", "RECONCILE", "CORPORATE_ACTION")   # book-keeping fills, not trading decisions
 
 
 def _agent_of(tag: str) -> Optional[str]:
-    return next((a for p, a in _TAG_AGENT if str(tag or "").startswith(p)), None)
+    """The agent of an order tag: the LONGEST prefix wins ("VAL-ICW-..." is the wide condor's, not "VAL-IC"'s)."""
+    t = str(tag or "")
+    return max(((p, a) for p, a in _TAG_AGENT if t.startswith(p)), key=lambda x: len(x[0]), default=("", None))[1]
 
 
 def _increases(symbol: str, product: str, side: str) -> bool:

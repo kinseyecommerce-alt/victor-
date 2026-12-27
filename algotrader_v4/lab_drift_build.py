@@ -3,7 +3,8 @@ lab_drift_build.py - builds lab_drift.json, the lab reference the drift monitor 
 came from the REGULAR studies (10-25 Dec 2026). Research-data step, run by hand; the app only reads the JSON.
 
     python lab_drift_build.py --b20 <regular_batch20 result> --b9 <regular_batch9 result> --sensex <regular_sensex result>
-                              --b5 <regular_batch5 result> --split <regular_split_short result> [--out lab_drift.json]
+                              --b5 <regular_batch5 result> --split <regular_split_short result>
+                              --b21 <regular_batch21 result> [--out lab_drift.json]
 
 WHY (27 Dec 2026): lab_risk.json covers the 7 agents of the first lab. The 19 agents added later had nothing to be compared
 with, so the monitor could not warn when one of them stopped behaving as tested.
@@ -19,6 +20,7 @@ Each result file is the study's own `--out` (trades at the study's size and cost
   --sensex  stratlab/regular_sensex.py: A_1030 / A_1200, one row an expiry day
   --b5      stratlab/regular_batch5.py: GF3_8, one row a stock and day
   --split   stratlab/regular_split_short.py: SP_D1_5, one row a stock and day
+  --b21     stratlab/regular_batch21.py: BANIN_S, one row a stock and day
 AF2_HALF (gap_half) ran on the server (open_scalp_job.py), which kept no trade table: its entry holds only what the study's
 own log line gives (stratlab/OPEN_SCALP.md), so that agent is checked for trade frequency and entry slippage only.
 `builder/promoted` (bld_promoted) has no entry: it is not one rule; the builder's forward family follows each of its rules.
@@ -58,6 +60,7 @@ from stratlab import regular_swing as RS
 from stratlab import robustness as R
 
 HORIZON, MEAN_BLOCK, WINDOW = 726, 10.0, 20
+FILES = ("b20", "b9", "sensex", "b5", "split", "b21")            # the result files, one argument each
 OPT_FILL = ("sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; "
             "a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)")
 OPT = {"cal": "nifty", "bet": "day", "fixed_size": True, "slip": 100.0, "floor": 0.05, "fill": OPT_FILL}
@@ -88,6 +91,10 @@ SOURCES = {
     "SP_D1_5": {"src": "split", "table": ("trades", "SP_D1_5"), "cal": "j", "warm": P.WARM, "bet": "row",
                 "fixed_size": False, "slip": 15.0, "study": "stratlab/REGULAR_BATCH17.md",
                 "fill": "short at the official open, cover at the official close, 15 bps slippage a side (live: the bid "
+                        "at 09:15:05, out at 15:15)"},
+    "BANIN_S": {"src": "b21", "table": ("trades", "BANIN_S"), "cal": "j", "warm": P.WARM, "bet": "row",
+                "fixed_size": False, "slip": 10.0, "study": "stratlab/REGULAR_BATCH21.md",
+                "fill": "short at the official open, cover at the official close, 10 bps slippage a side (live: the bid "
                         "at 09:15:05, out at 15:15)"},
 }
 # open_scalp/v1's own log line of 23 Dec 2026 (the study kept no trade table): 13,156 trades in 2,705 sessions
@@ -198,13 +205,13 @@ def build(files: dict, n_mc: int = 2000, log=print) -> dict:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    for k in ("b20", "b9", "sensex", "b5", "split"):
+    for k in FILES:
         ap.add_argument(f"--{k}", required=True)
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab_drift.json"))
     ap.add_argument("--mc", type=int, default=2000)
     a = ap.parse_args(argv)
     files = {}
-    for k in ("b20", "b9", "sensex", "b5", "split"):
+    for k in FILES:
         with open(getattr(a, k)) as fh:
             files[k] = json.load(fh)
     res = build(files, a.mc)

@@ -60,6 +60,7 @@ STRATEGY_LABELS = {
     "opt_sensex_1030": "SENSEX expiry-day 10:30 straddle (candidate)",
     "opt_sensex_1200": "SENSEX expiry-day 12:00 straddle (candidate)",
     "split_short": "Intraday short after a split or bonus (candidate)",
+    "ban_short": "Intraday short on the first F&O ban day (candidate)",
     "pead_h60": "Post-earnings drift 60d (candidate)",
 }
 

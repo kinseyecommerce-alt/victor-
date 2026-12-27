@@ -171,6 +171,12 @@ class Settings(BaseSettings):
     validated_split_short_max_gross: float = 1_000_000.0    # Rs 1 L a trade; the study never had more than 6 a day
     validated_split_short_daily_loss_stop: float = 40_000.0  # ~2 x the study's worst day (-Rs 20 k)
     validated_split_short_dd_kill: float = 80_000.0          # ~2 x the study's worst drawdown (Rs 39 k)
+    # BANIN_S short on a share's first day on the F&O ban list (agents/candidate_banshort.py, REGULAR_BATCH21.md), off by default
+    validated_ban_short_enabled: bool = False
+    validated_ban_short_notional_scale: float = 1.0
+    validated_ban_short_max_gross: float = 1_000_000.0      # Rs 1 L a trade, at most 10 a day (the study never had more than 9)
+    validated_ban_short_daily_loss_stop: float = 60_000.0   # the study's worst day (-Rs 58 k, one trade); it has no stop
+    validated_ban_short_dd_kill: float = 280_000.0          # ~1.5 x the study's worst drawdown (Rs 1.86 L)
     # AF2_HALF gap fade to half the gap (agents/candidate_gaphalf.py, OPEN_SCALP.md), off by default; Rs 5 L a trade
     validated_gap_half_enabled: bool = False
     validated_gap_half_notional_scale: float = 1.0
