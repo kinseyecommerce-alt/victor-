@@ -3,14 +3,22 @@ drift_monitor.py — live-vs-lab drift and fill-quality monitor. WARNINGS ONLY: 
 order, never changes a trading state and never touches the shadow registry's pre-registered promotion / demotion
 rule. Its numbers are for the operator (v2 API, optional Telegram).
 
-Per strategy (current VERSION's ledger rows; lab reference = lab_risk.json at lab size, money figures scaled by the
-strategy's current size factor):
+Per strategy (current VERSION's ledger rows; lab reference at lab size, money figures scaled by the strategy's current
+size factor). The reference is lab_risk.json's for the first lab's agents, else lab_drift.json's (27 Dec 2026: the
+agents from the regular studies, built by lab_drift_build.py). lab_drift.json is read ONLY here: the risk-budget
+allocator never opens it, so a reference in it cannot change a trade size. It also says what ONE lab trade is
+("bet": a ledger row, the legs of one structure, or everything of one session) and whether the agent sizes by the
+study's own fixed rule ("fixed_size": money figures compared at factor 1.0). A reference without bands (gap_half: the
+study kept no trade table) is checked for frequency and fill quality only; a strategy with no reference at all
+(bld_promoted: not one rule) has status "no_reference":
   frequency     live trades per trading session since its first live trade vs the lab's trades per session
                 (warn outside 0.5×-2× once ≥ 20 sessions are live)
   fill quality  entry slippage vs the price the rule saw (ledger slip_bps: the auction fade's fill IS the official
                 open, so its slippage is 0 by construction; attention pays the 15:21 touch) and the paper broker's
                 quote-vs-fill log (fill_log.jsonl), against the lab fill model's slippage (warn when the mean entry
-                slippage exceeds the lab's by > 5 bps over ≥ 20 trades)
+                slippage exceeds the lab's by > 5 bps over ≥ 20 trades). The option studies took 1 % of the price,
+                at least Rs 0.05, on every fill ("slip_floor_rs"): their reference is that rule applied to the
+                prices the live entries saw, so both sides of the comparison are the same fills
   expectancy    mean net of the last 20 trades vs the lab's bootstrap band of 20-trade means (warn below p5)
   drawdown      live drawdown vs the lab's stationary block-bootstrap drawdown percentiles (warn ≥ p95, alert ≥ p99)
 Telegram (DRIFT_TELEGRAM=true, default off): at most one message per strategy per day, from the 17:15 job.
@@ -22,6 +30,7 @@ import os
 import threading
 from collections import deque
 from datetime import date, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -34,6 +43,7 @@ MIN_SESSIONS = 20
 MIN_TRADES = 20
 FREQ_BAND = (0.5, 2.0)
 SLIP_TOLERANCE_BPS = 5.0
+LAB_DRIFT_FILE = Path(__file__).resolve().parent / "lab_drift.json"
 _fills: deque = deque(maxlen=2000)
 _lock = threading.Lock()
 
@@ -102,14 +112,41 @@ def _sessions_between(d0: date, d1: date) -> int:
     return n
 
 
-def _bets(a, rows: list[dict]) -> list[dict]:
-    """One row per bet, as the lab counts them. The weekly option sellers book every leg of a structure separately;
-    their lab numbers are per cycle, so the legs of one structure are summed."""
-    if not hasattr(a, "ledger_cycles"):
+@lru_cache(maxsize=1)
+def drift_refs() -> dict:
+    """lab_drift.json's references by LAB_ID ({} when the file is missing or unreadable: no reference, no drift)."""
+    try:
+        d = json.loads(LAB_DRIFT_FILE.read_text()).get("strategies")
+        return d if isinstance(d, dict) else {}
+    except Exception as exc:
+        logger.warning("[drift] lab_drift.json unreadable: {}", exc)
+        return {}
+
+
+def reference(name: str, a) -> tuple[dict, str]:
+    """(the strategy's lab reference, the file it is from): lab_risk.json first, then lab_drift.json; ({}, "") = none."""
+    import risk_budget
+    lab = risk_budget.lab_stats(name)
+    if lab:
+        return lab, "lab_risk"
+    lab = drift_refs().get(str(getattr(a, "LAB_ID", "") or ""))
+    return (lab, "lab_drift") if isinstance(lab, dict) and lab else ({}, "")
+
+
+def _bets(a, rows: list[dict], bet: Optional[str] = None) -> list[dict]:
+    """One row per bet, as the lab counts them. `bet` (a lab_drift.json reference): "row" = every ledger row is one,
+    "group" = the legs of one structure are summed, "day" = everything booked on one day is summed (the intraday
+    option rules: every leg and re-entry of a session is one lab trade). Without it (lab_risk.json): the weekly
+    option sellers book every leg of a structure separately and their lab numbers are per cycle, so their legs are
+    summed; every other agent's rows are its bets."""
+    if bet is None:
+        bet = "group" if hasattr(a, "ledger_cycles") else "row"
+    if bet not in ("group", "day"):
         return rows
     out: dict = {}
     for i, r in enumerate(rows):
-        b = out.setdefault(r.get("group") or r.get("oid") or i, {"t": r.get("t", ""), "net": 0.0})
+        key = str(r.get("t", ""))[:10] if bet == "day" else (r.get("group") or r.get("oid") or i)
+        b = out.setdefault(key, {"t": r.get("t", ""), "net": 0.0})
         b["net"] += float(r.get("net", 0) or 0)
     return list(out.values())
 
@@ -123,19 +160,22 @@ def _fall(rows: list[dict]) -> float:
 
 
 def strategy_drift(name: str, a=None) -> dict:
-    import risk_budget
     if a is None:
         from agents.strategy_agents import ALL_AGENTS
         a = ALL_AGENTS[name]
-    lab = risk_budget.lab_stats(name)
+    lab, src = reference(name, a)
     rows = sorted(a.ledger_rows(), key=lambda r: str(r.get("t", "")))
-    legs, rows = rows, _bets(a, rows)
-    f = _size_factor(a)
+    legs, rows = rows, _bets(a, rows, lab.get("bet"))
+    f = 1.0 if lab.get("fixed_size") else _size_factor(a)      # fixed_size: the agent ignores the notional scale
     out = {"lab_id": getattr(a, "LAB_ID", ""), "trades": len(rows), "size_factor": round(f, 4), "warnings": [],
            "alerts": [], "lab_available": bool(lab)}
     if not lab:
         out["status"] = "no_reference"           # nothing to compare with: that is not a drift
         return out
+    out["reference"] = src
+    for k in ("bet", "partial"):
+        if lab.get(k):
+            out[k] = lab[k]
     today = now_ist().date()
     # frequency
     if rows:
@@ -156,6 +196,9 @@ def strategy_drift(name: str, a=None) -> dict:
     slips = [float(r["slip_bps"]) for r in legs if r.get("slip_bps") is not None]
     fills = [x["slip_bps"] for x in recent_fills(name) if x.get("slip_bps") is not None]
     ref = lab.get("ref_slippage_bps")
+    seen = [float(r["signal"]) for r in legs if r.get("slip_bps") is not None and float(r.get("signal") or 0) > 0]
+    if ref is not None and lab.get("slip_floor_rs") and seen:  # the study's rule on the prices these entries saw
+        ref = round(sum(max(float(ref), float(lab["slip_floor_rs"]) / p * 1e4) for p in seen) / len(seen), 1)
     out["fill_quality"] = {"lab_fill_model": lab.get("fill_model"), "lab_slippage_bps": ref,
                            "entry_slip_bps_mean": round(sum(slips) / len(slips), 2) if slips else None,
                            "entry_slip_n": len(slips),
@@ -176,7 +219,8 @@ def strategy_drift(name: str, a=None) -> dict:
     dd = float(a.drawdown()) if len(rows) == len(legs) else _fall(rows)
     bdd = {k: (v * f if v is not None else None) for k, v in (lab.get("block_dd") or {}).items()}
     out["drawdown"] = {"live": round(dd, 2), "lab_block_dd": {k: round(v, 2) for k, v in bdd.items() if v is not None},
-                       "lab_observed_max_dd": round(float(lab.get("observed_max_dd", 0)) * f, 2)}
+                       "lab_observed_max_dd": round(float(lab.get("observed_max_dd", 0)) * f, 2)
+                       if src == "lab_risk" or lab.get("observed_max_dd") is not None else None}
     if bdd.get("p99") and dd >= bdd["p99"]:
         out["alerts"].append(f"live drawdown ₹{dd:,.0f} ≥ lab block-bootstrap p99 ₹{bdd['p99']:,.0f}")
     elif bdd.get("p95") and dd >= bdd["p95"]:

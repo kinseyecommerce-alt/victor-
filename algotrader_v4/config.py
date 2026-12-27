@@ -242,6 +242,8 @@ class Settings(BaseSettings):
     regular_batch10_study_enabled: bool = False
     # Bid / ask recorder of ten stocks' options, every 5 minutes (stock_quote_recorder.py); reads quotes, no orders
     stock_quote_recorder_enabled: bool = False
+    # Bid / ask recorder of NIFTY options, every minute (index_quote_recorder.py); reads quotes, no orders
+    index_quote_recorder_enabled: bool = False
 
     # ── Engine: risk budget, trading states, approvals, drift, execution (see REBUILD.md) ──
     # Risk budget (risk_budget.py). RISK_BUDGET_DAILY_VOL = the book's daily P&L standard deviation budget in ₹, split

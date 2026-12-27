@@ -1,0 +1,666 @@
+{
+ "built": "2026-12-27",
+ "horizon": 726,
+ "source": "the regular studies' own result files, study size and costs (lab_drift_build.py)",
+ "strategies": {
+  "AF2_HALF": {
+   "bet": "row",
+   "fill_model": "entry = the 09:15 bar's open, exit = half the gap closed (at the target) or the 09:30 bar's open, 5 bps slippage a side",
+   "first": "2016-01-01",
+   "fixed_size": false,
+   "last": "2026-12-22",
+   "net_mean": 1017.8,
+   "net_total": 13389623.0,
+   "partial": "summary only: the study ran on the server and kept no trade table, so there is no 20-trade band and no drawdown band",
+   "ref_slippage_bps": 5.0,
+   "sessions": 2705,
+   "study": "stratlab/OPEN_SCALP.md",
+   "trades": 13156,
+   "trades_per_session": 4.8636
+  },
+  "GF3_8": {
+   "bet": "row",
+   "block_dd": {
+    "p5": 34292.53,
+    "p50": 63117.43,
+    "p95": 120882.61,
+    "p99": 150521.51
+   },
+   "block_total": {
+    "p5": 189226.04,
+    "p50": 412686.08,
+    "p95": 708439.19,
+    "p99": 861343.76
+   },
+   "fill_model": "entry = the official open, exit = the official close, 5 bps slippage a side (live: out at 15:15)",
+   "first": "2013-01-28",
+   "fixed_size": false,
+   "horizon": 726,
+   "last": "2026-12-14",
+   "mean20_band": {
+    "p5": -1182.73,
+    "p50": 560.4,
+    "p95": 2473.29,
+    "p99": 3852.0
+   },
+   "net_mean": 605.76,
+   "net_std": 3843.66,
+   "net_total": 2000827.36,
+   "observed_max_dd": 110030.78,
+   "ref_slippage_bps": 5.0,
+   "sessions": 3410,
+   "study": "stratlab/REGULAR_BATCH5.md",
+   "trades": 3303,
+   "trades_per_session": 0.9686,
+   "win_pct": 56.0,
+   "worst_day": -75867.37
+  },
+  "IC_WIDE-exp": {
+   "bet": "day",
+   "block_dd": {
+    "p5": 56377.23,
+    "p50": 139162.1,
+    "p95": 306849.77,
+    "p99": 412075.6
+   },
+   "block_total": {
+    "p5": -155775.6,
+    "p50": 148388.35,
+    "p95": 386366.47,
+    "p99": 473951.09
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2021-05-24",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": -3654.42,
+    "p50": 1147.28,
+    "p95": 4332.85,
+    "p99": 5649.87
+   },
+   "net_mean": 927.67,
+   "net_std": 14536.51,
+   "net_total": 239338.58,
+   "observed_max_dd": 144424.13,
+   "ref_slippage_bps": 100.0,
+   "sessions": 1254,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_BATCH2.md",
+   "trades": 258,
+   "trades_per_session": 0.2057,
+   "win_pct": 91.5,
+   "worst_day": -103573.27
+  },
+  "JADE-exp": {
+   "bet": "day",
+   "block_dd": {
+    "p5": 6959.65,
+    "p50": 15223.2,
+    "p95": 30446.73,
+    "p99": 40855.17
+   },
+   "block_total": {
+    "p5": -3012.51,
+    "p50": 34295.09,
+    "p95": 70242.87,
+    "p99": 83787.43
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2021-05-24",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": -304.09,
+    "p50": 218.83,
+    "p95": 800.1,
+    "p99": 1012.7
+   },
+   "net_mean": 223.35,
+   "net_std": 1763.16,
+   "net_total": 57847.58,
+   "observed_max_dd": 19503.62,
+   "ref_slippage_bps": 100.0,
+   "sessions": 1254,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_BATCH2.md",
+   "trades": 259,
+   "trades_per_session": 0.2065,
+   "win_pct": 67.2,
+   "worst_day": -10389.22
+  },
+  "NK_K2": {
+   "bet": "group",
+   "block_dd": {
+    "p5": 22910.22,
+    "p50": 40792.01,
+    "p95": 78201.62,
+    "p99": 103215.42
+   },
+   "block_total": {
+    "p5": 19862.15,
+    "p50": 131455.62,
+    "p95": 238288.01,
+    "p99": 281151.97
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2021-05-24",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": -1271.93,
+    "p50": 815.05,
+    "p95": 3119.99,
+    "p99": 4059.07
+   },
+   "net_mean": 862.93,
+   "net_std": 5522.56,
+   "net_total": 223499.24,
+   "observed_max_dd": 49518.29,
+   "ref_slippage_bps": 100.0,
+   "sessions": 1254,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_BATCH9.md",
+   "trades": 259,
+   "trades_per_session": 0.2065,
+   "win_pct": 67.2,
+   "worst_day": -26208.09
+  },
+  "NK_K3": {
+   "bet": "group",
+   "block_dd": {
+    "p5": 19205.81,
+    "p50": 39394.93,
+    "p95": 75308.47,
+    "p99": 100134.4
+   },
+   "block_total": {
+    "p5": 51524.36,
+    "p50": 158691.79,
+    "p95": 259177.26,
+    "p99": 296032.64
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2021-05-24",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": -1008.75,
+    "p50": 1091.97,
+    "p95": 2946.26,
+    "p99": 3453.96
+   },
+   "net_mean": 1053.2,
+   "net_std": 5657.34,
+   "net_total": 267513.86,
+   "observed_max_dd": 56147.88,
+   "ref_slippage_bps": 100.0,
+   "sessions": 1254,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_BATCH9.md",
+   "trades": 254,
+   "trades_per_session": 0.2026,
+   "win_pct": 65.4,
+   "worst_day": -30791.97
+  },
+  "PREM10_SL100-exp": {
+   "bet": "day",
+   "block_dd": {
+    "p5": 3303.78,
+    "p50": 5432.7,
+    "p95": 10030.53,
+    "p99": 12967.52
+   },
+   "block_total": {
+    "p5": 13940.34,
+    "p50": 32907.68,
+    "p95": 52611.22,
+    "p99": 60787.23
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2021-05-24",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": -104.71,
+    "p50": 237.15,
+    "p95": 546.19,
+    "p99": 675.06
+   },
+   "net_mean": 220.07,
+   "net_std": 969.41,
+   "net_total": 56997.93,
+   "observed_max_dd": 6848.19,
+   "ref_slippage_bps": 100.0,
+   "sessions": 1254,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_BATCH4.md",
+   "trades": 259,
+   "trades_per_session": 0.2065,
+   "win_pct": 45.6,
+   "worst_day": -2888.15
+  },
+  "SELL_ST_30": {
+   "bet": "day",
+   "block_dd": {
+    "p5": 45993.33,
+    "p50": 86889.95,
+    "p95": 175532.37,
+    "p99": 232230.73
+   },
+   "block_total": {
+    "p5": -70141.12,
+    "p50": 129417.58,
+    "p95": 326684.9,
+    "p99": 425148.21
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2021-05-24",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": -2346.23,
+    "p50": 526.8,
+    "p95": 3945.96,
+    "p99": 5164.06
+   },
+   "net_mean": 636.72,
+   "net_std": 7796.99,
+   "net_total": 223488.02,
+   "observed_max_dd": 122999.28,
+   "ref_slippage_bps": 100.0,
+   "sessions": 1254,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_OPTIONS.md",
+   "trades": 351,
+   "trades_per_session": 0.2799,
+   "win_pct": 47.3,
+   "worst_day": -22244.17
+  },
+  "SENSEX_A_1030": {
+   "bet": "day",
+   "block_dd": {
+    "p5": 8989.14,
+    "p50": 15787.57,
+    "p95": 30591.19,
+    "p99": 39723.83
+   },
+   "block_total": {
+    "p5": 28787.41,
+    "p50": 80260.7,
+    "p95": 128578.44,
+    "p99": 151077.72
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2023-08-07",
+   "fixed_size": true,
+   "horizon": 707,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": -528.41,
+    "p50": 618.42,
+    "p95": 1337.44,
+    "p99": 1622.25
+   },
+   "net_mean": 549.86,
+   "net_std": 2390.04,
+   "net_total": 79179.41,
+   "observed_max_dd": 24401.66,
+   "ref_slippage_bps": 100.0,
+   "sessions": 682,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_SENSEX.md",
+   "trades": 144,
+   "trades_per_session": 0.2111,
+   "win_pct": 65.3,
+   "worst_day": -5639.49
+  },
+  "SENSEX_A_1200": {
+   "bet": "day",
+   "block_dd": {
+    "p5": 6720.51,
+    "p50": 10497.05,
+    "p95": 18264.36,
+    "p99": 22963.13
+   },
+   "block_total": {
+    "p5": 53282.35,
+    "p50": 91885.9,
+    "p95": 130205.37,
+    "p99": 146110.2
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2023-08-07",
+   "fixed_size": true,
+   "horizon": 707,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": 60.34,
+    "p50": 624.29,
+    "p95": 1326.82,
+    "p99": 1554.56
+   },
+   "net_mean": 646.45,
+   "net_std": 1996.11,
+   "net_total": 93088.42,
+   "observed_max_dd": 10497.05,
+   "ref_slippage_bps": 100.0,
+   "sessions": 682,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_SENSEX.md",
+   "trades": 144,
+   "trades_per_session": 0.2111,
+   "win_pct": 72.2,
+   "worst_day": -5488.83
+  },
+  "SP_D1_5": {
+   "bet": "row",
+   "block_dd": {
+    "p5": 20192.35,
+    "p50": 32459.42,
+    "p95": 56160.88,
+    "p99": 69063.49
+   },
+   "block_total": {
+    "p5": 145969.98,
+    "p50": 286269.82,
+    "p95": 449629.06,
+    "p99": 506343.12
+   },
+   "fill_model": "short at the official open, cover at the official close, 15 bps slippage a side (live: the bid at 09:15:05, out at 15:15)",
+   "first": "2013-01-17",
+   "fixed_size": false,
+   "horizon": 726,
+   "last": "2026-12-14",
+   "mean20_band": {
+    "p5": -644.83,
+    "p50": 579.64,
+    "p95": 1978.23,
+    "p99": 2754.96
+   },
+   "net_mean": 608.06,
+   "net_std": 3345.57,
+   "net_total": 1382126.09,
+   "observed_max_dd": 36547.57,
+   "ref_slippage_bps": 15.0,
+   "sessions": 3429,
+   "study": "stratlab/REGULAR_BATCH17.md",
+   "trades": 2273,
+   "trades_per_session": 0.6629,
+   "win_pct": 61.1,
+   "worst_day": -20192.35
+  },
+  "STR1030_SL30-exp": {
+   "bet": "day",
+   "block_dd": {
+    "p5": 9212.6,
+    "p50": 15001.2,
+    "p95": 26120.29,
+    "p99": 34636.49
+   },
+   "block_total": {
+    "p5": 48903.26,
+    "p50": 99685.48,
+    "p95": 148730.79,
+    "p99": 169277.08
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2021-05-24",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": -274.4,
+    "p50": 685.66,
+    "p95": 1600.0,
+    "p99": 1901.76
+   },
+   "net_mean": 664.82,
+   "net_std": 2633.73,
+   "net_total": 172187.75,
+   "observed_max_dd": 19892.62,
+   "ref_slippage_bps": 100.0,
+   "sessions": 1254,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_BATCH4.md",
+   "trades": 259,
+   "trades_per_session": 0.2065,
+   "win_pct": 62.5,
+   "worst_day": -6927.31
+  },
+  "STR1200_SL40-exp": {
+   "bet": "day",
+   "block_dd": {
+    "p5": 9603.76,
+    "p50": 17587.01,
+    "p95": 34216.15,
+    "p99": 45553.82
+   },
+   "block_total": {
+    "p5": 7301.55,
+    "p50": 58497.88,
+    "p95": 110478.84,
+    "p99": 125640.93
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2021-05-24",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": -568.04,
+    "p50": 400.74,
+    "p95": 1282.57,
+    "p99": 1627.66
+   },
+   "net_mean": 392.69,
+   "net_std": 2289.82,
+   "net_total": 101707.49,
+   "observed_max_dd": 25427.48,
+   "ref_slippage_bps": 100.0,
+   "sessions": 1254,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_BATCH4.md",
+   "trades": 259,
+   "trades_per_session": 0.2065,
+   "win_pct": 62.5,
+   "worst_day": -4359.78
+  },
+  "STR1430_SL40-exp": {
+   "bet": "day",
+   "block_dd": {
+    "p5": 5701.59,
+    "p50": 10125.92,
+    "p95": 19346.16,
+    "p99": 25670.39
+   },
+   "block_total": {
+    "p5": 5361.86,
+    "p50": 32528.8,
+    "p95": 59676.17,
+    "p99": 67512.52
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2021-05-24",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": -280.91,
+    "p50": 205.6,
+    "p95": 698.12,
+    "p99": 871.46
+   },
+   "net_mean": 214.33,
+   "net_std": 1362.27,
+   "net_total": 55512.63,
+   "observed_max_dd": 12995.39,
+   "ref_slippage_bps": 100.0,
+   "sessions": 1254,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_OPTIONS.md",
+   "trades": 259,
+   "trades_per_session": 0.2065,
+   "win_pct": 60.2,
+   "worst_day": -2783.72
+  },
+  "STRADDLE920-sl50-expiry": {
+   "bet": "day",
+   "block_dd": {
+    "p5": 15942.6,
+    "p50": 26923.07,
+    "p95": 49074.8,
+    "p99": 65705.41
+   },
+   "block_total": {
+    "p5": 20064.13,
+    "p50": 89355.67,
+    "p95": 170108.99,
+    "p99": 200145.17
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2021-05-24",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": -577.57,
+    "p50": 617.01,
+    "p95": 1841.87,
+    "p99": 2297.72
+   },
+   "net_mean": 599.72,
+   "net_std": 3876.92,
+   "net_total": 155326.96,
+   "observed_max_dd": 35045.71,
+   "ref_slippage_bps": 100.0,
+   "sessions": 1254,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/STRADDLE920.md",
+   "trades": 259,
+   "trades_per_session": 0.2065,
+   "win_pct": 69.1,
+   "worst_day": -8769.85
+  },
+  "STRCOMBSL30-exp": {
+   "bet": "day",
+   "block_dd": {
+    "p5": 22395.51,
+    "p50": 42144.7,
+    "p95": 85705.9,
+    "p99": 111771.13
+   },
+   "block_total": {
+    "p5": -34278.67,
+    "p50": 63006.81,
+    "p95": 162242.54,
+    "p99": 207778.57
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2021-05-24",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": -1598.78,
+    "p50": 521.21,
+    "p95": 2004.31,
+    "p99": 2628.56
+   },
+   "net_mean": 411.07,
+   "net_std": 4691.17,
+   "net_total": 106466.98,
+   "observed_max_dd": 58159.61,
+   "ref_slippage_bps": 100.0,
+   "sessions": 1254,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_OPTIONS.md",
+   "trades": 259,
+   "trades_per_session": 0.2065,
+   "win_pct": 42.5,
+   "worst_day": -7475.4
+  },
+  "STRCOST_SL50-exp": {
+   "bet": "day",
+   "block_dd": {
+    "p5": 10151.99,
+    "p50": 16762.06,
+    "p95": 28950.55,
+    "p99": 38001.25
+   },
+   "block_total": {
+    "p5": 45595.81,
+    "p50": 106745.89,
+    "p95": 172872.61,
+    "p99": 205076.89
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2021-05-24",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": -257.63,
+    "p50": 690.39,
+    "p95": 1777.63,
+    "p99": 2287.65
+   },
+   "net_mean": 714.55,
+   "net_std": 3254.07,
+   "net_total": 185067.21,
+   "observed_max_dd": 17462.57,
+   "ref_slippage_bps": 100.0,
+   "sessions": 1254,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_OPTIONS.md",
+   "trades": 259,
+   "trades_per_session": 0.2065,
+   "win_pct": 59.1,
+   "worst_day": -6005.63
+  },
+  "STRRE1230-exp": {
+   "bet": "day",
+   "block_dd": {
+    "p5": 13777.6,
+    "p50": 23605.76,
+    "p95": 43972.88,
+    "p99": 55941.44
+   },
+   "block_total": {
+    "p5": 33258.36,
+    "p50": 106257.73,
+    "p95": 186016.55,
+    "p99": 221080.57
+   },
+   "fill_model": "sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)",
+   "first": "2021-05-24",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": -652.09,
+    "p50": 686.47,
+    "p95": 2266.07,
+    "p99": 2795.08
+   },
+   "net_mean": 720.52,
+   "net_std": 3559.57,
+   "net_total": 186615.78,
+   "observed_max_dd": 30539.12,
+   "ref_slippage_bps": 100.0,
+   "sessions": 1254,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_OPTIONS.md",
+   "trades": 259,
+   "trades_per_session": 0.2065,
+   "win_pct": 58.7,
+   "worst_day": -9922.73
+  }
+ }
+}

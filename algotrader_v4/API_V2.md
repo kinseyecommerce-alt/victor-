@@ -165,7 +165,17 @@ Warnings only (never trades). Per strategy:
                 "lab_observed_max_dd": 12951.31}}},
  "telegram": false, "last_sent": {}, "note": "warnings only — never trades, never changes a state"}
 ```
-`status`: `ok` | `warn` | `alert` | `error`.
+`status`: `ok` | `warn` | `alert` | `error` | `no_reference` (`bld_promoted`: not one tested rule; only `lab_id`,
+`trades`, `size_factor`, `lab_available`, empty `warnings` / `alerts`).
+
+`reference` says which file the lab numbers are from: `lab_risk` (the first lab's agents) or `lab_drift` (the agents
+from the regular studies, `lab_drift.json`, since 27 Dec 2026). A `lab_drift` strategy also carries `bet` = what one
+lab trade is, and `trades` counts those: `row` (a ledger row), `group` (the legs of one structure), `day` (every leg
+and re-entry of one session). Its `size_factor` is 1.0 when the agent sizes by the study's own rule (the option
+agents). For an option agent `fill_quality.lab_slippage_bps` is the study's rule (1 % of the price, at least Rs 0.05)
+on the prices the live entries saw; 100 while there is no priced entry. `partial` (text; `gap_half`) = the study kept
+no trade table: `expectancy.lab_band` and `drawdown.lab_block_dd` are empty, `drawdown.lab_observed_max_dd` is null,
+and only frequency and fill quality can warn.
 
 ### GET /api/v2/fills?strategy=&n=200
 Quote-vs-fill log (paper helper fills; LIVE protected orders when they ever exist). Newest first.
