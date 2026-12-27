@@ -18,6 +18,43 @@
    "trades": 13156,
    "trades_per_session": 4.8636
   },
+  "BANIN_S": {
+   "bet": "row",
+   "block_dd": {
+    "p5": 24448.85,
+    "p50": 52175.67,
+    "p95": 118133.92,
+    "p99": 161992.39
+   },
+   "block_total": {
+    "p5": 53090.34,
+    "p50": 209457.51,
+    "p95": 377007.09,
+    "p99": 433372.39
+   },
+   "fill_model": "short at the official open, cover at the official close, 10 bps slippage a side (live: the bid at 09:15:05, out at 15:15)",
+   "first": "2013-01-17",
+   "fixed_size": false,
+   "horizon": 726,
+   "last": "2026-12-14",
+   "mean20_band": {
+    "p5": -1157.64,
+    "p50": 562.61,
+    "p95": 1958.51,
+    "p99": 2859.93
+   },
+   "net_mean": 518.03,
+   "net_std": 4142.55,
+   "net_total": 994095.37,
+   "observed_max_dd": 185519.33,
+   "ref_slippage_bps": 10.0,
+   "sessions": 3429,
+   "study": "stratlab/REGULAR_BATCH21.md",
+   "trades": 1919,
+   "trades_per_session": 0.5596,
+   "win_pct": 61.2,
+   "worst_day": -58034.23
+  },
   "GF3_8": {
    "bet": "row",
    "block_dd": {

@@ -28,6 +28,7 @@ from agents.candidate_structures import JadeLizardAgent, WideCondorAgent
 from agents.candidate_gapclose import GapCloseAgent
 from agents.candidate_gaphalf import GapHalfAgent
 from agents.candidate_splitshort import SplitShortAgent
+from agents.candidate_banshort import BanShortAgent
 from agents.candidate_multistrangle import StrangleK2Agent, StrangleK3Agent
 from agents.candidate_sensex import Sensex1030Agent, Sensex1200Agent
 from agents.validated_pead import PeadCandidateAgent
@@ -59,6 +60,7 @@ ALL_AGENTS: dict[str, BaseAgent] = {
     "opt_sensex_1030": Sensex1030Agent(),          # VALIDATED_SENSEX_1030_ENABLED (default off)
     "opt_sensex_1200": Sensex1200Agent(),          # VALIDATED_SENSEX_1200_ENABLED (default off)
     "split_short": SplitShortAgent(),              # VALIDATED_SPLIT_SHORT_ENABLED (default off)
+    "ban_short": BanShortAgent(),                  # VALIDATED_BAN_SHORT_ENABLED (default off)
 }
 
 # ONE definition of "proven" (22 Nov 2026), used by the app, the API and the dashboard. A strategy is proven only if
@@ -78,7 +80,7 @@ PROVEN = {"auc_fade": False, "attn_on": False, "vrp_winged": False, "pead_h60": 
           "gap_close": False, "gap_half": False,
           "opt_strangle_k2": False, "opt_strangle_k3": False,
           "opt_sensex_1030": False, "opt_sensex_1200": False,
-          "split_short": False}
+          "split_short": False, "ban_short": False}
 WHY_NOT_PROVEN = {
     "auc_fade": "signal and entry use the final 09:15 auction price, which is not known while pre-open orders can "
                 "be placed (not executable as tested); DSR below 0.95 at the current N",
@@ -154,6 +156,10 @@ WHY_NOT_PROVEN = {
                    "stratlab/REGULAR_BATCH17.md: 2,273 trades 2013-2026 on daily bars, PF 1.68, FINAL PF 1.84) but DSR 0 at the "
                    "lab's N, the idea was found in the same data it was tested on, and the profit sits in small companies "
                    "whose real fills are unknown: not separable from luck",
+    "ban_short": "shorts a share intraday on its first day on the exchange's F&O ban list (BANIN_S, "
+                 "stratlab/REGULAR_BATCH21.md: 1,919 trades 2013-2026 on daily bars, PF 1.52, FINAL PF 1.56) but DSR 0 at the "
+                 "lab's N, 2025 and 2026 slightly negative, and the study sells at the opening price: its FINAL profit is "
+                 "gone when every entry is 0.5 % worse than the open - not separable from luck",
     "opt_strangle_k3": "1 sd NIFTY strangle sold 3 sessions before expiry, out at a loss of the credit or on expiry day "
                        "(NK_K3, stratlab/REGULAR_BATCH9.md: 254 trades on real 1-minute prices, PF 1.57, FINAL PF 1.22) "
                        "but DSR ~0 at the lab's N and UNLIMITED overnight risk: not separable from luck",

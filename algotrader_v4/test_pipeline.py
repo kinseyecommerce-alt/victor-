@@ -3799,6 +3799,264 @@ run("SP_D1_5: reads the stored NSE file; a stale file means no trades",         
 run("SP_D1_5: registered (candidate, master flag off), 08:55 / 09:15 / 15:15 jobs",    t_sps_registered_and_scheduled)
 
 
+# ── BANIN_S short on a share's first day on the F&O ban list (agents/candidate_banshort.py, REGULAR_BATCH21.md) ──
+import agents.candidate_banshort as _ban
+import stratlab.regular_batch21 as _RB21
+
+_BAN_FILE = "Securities in Ban For Trade Date {:%d-%b-%Y}:\n{}"
+
+
+def _ban_text(day, syms):
+    return _BAN_FILE.format(day, "".join(f"{k + 1},{s}\n" for k, s in enumerate(syms))).upper()
+
+
+def t_ban_picks_equal_the_study():
+    """Random prices and ban lists (sessions with no file, list symbols with no price row, days with more than ten new
+    names, a split, a share above Rs 1 lakh): the agent's picks of every session = regular_batch21's BANIN_S trades;
+    the file reader = the study's."""
+    n = big = 0
+    for seed in range(3):
+        rng = np.random.default_rng(seed)
+        T, K = _RPIT.WARM + 80, 40
+        days = [(date(2020, 1, 1) + timedelta(days=i)).isoformat() for i in range(T)]
+        px = 300.0 * np.exp(np.cumsum(rng.normal(0, 0.012, (K, T)), 1))
+        px[0] *= 2000.0                                        # above Rs 1 lakh a share: never traded, takes no slot
+        px[1, _RPIT.WARM + 20:] *= 0.5                         # a 1:2 split: the study's panel adjusts it, the agent sees the print
+        O, C = px * (1 + rng.normal(0, 0.004, (K, T))), px
+        V = rng.uniform(1e7, 5e9, (K, T))
+        miss = rng.random((K, T)) < 0.03
+        JX = _RPIT.WARM + 30                                   # the session both of them come on the list, ranked 1 and 2
+        miss[:2, JX - 1:JX + 1] = False
+        V[:2, JX - 1] = 2e12, 1e12
+        rows = {d: [(f"S{k:02d}", f"INE{k:02d}", "EQ", float(O[k, j]), float(O[k, j]), float(O[k, j]), float(C[k, j]),
+                     float(V[k, j]), 100.0) for k in range(K) if not miss[k, j]] for j, d in enumerate(days)}
+        on, cur = {}, set()
+        for j, d in enumerate(days):
+            cur = {s for s in sorted(cur) if rng.random() < 0.8} | {
+                f"S{k:02d}" for k in rng.choice(K, rng.choice([0, 0, 1, 2, 14]), replace=False)}
+            cur = cur - {"S00", "S01"} if j == JX - 1 else cur | {"S00", "S01"} if j == JX else cur
+            if rng.random() < 0.04 and j not in (JX - 1, JX):
+                continue                                       # no file that session
+            on[d] = sorted(cur) + (["GHOST"] if rng.random() < 0.1 else [])
+        names, A, _be, _g, sym = _RB21.panel(days, rows.get)
+        lab = {(t["symbol"], t["j0"]) for t in _RB21.run(days, names, A, sym, on.get)[0]["BANIN_S"]}
+        got = set()
+        for j in range(_RPIT.WARM, T):
+            a, b = on.get(days[j]), on.get(days[j - 1])
+            if a is None or b is None:
+                continue
+            ranked, lost = _ban.ban_entries(a, b, {r[0]: r[7] for r in rows[days[j - 1]]})
+            assert "GHOST" not in ranked and set(lost) <= set(a) - set(b)
+            opens = {r[0]: r[3] for r in rows[days[j]]}
+            big += len([s for s in ranked if s in opens and s != "S00"]) > _ban.SLOTS
+            got |= {(s, j) for s in _ban.ban_picks(ranked, opens)}
+        assert got == lab, (seed, sorted(got - lab)[:5], sorted(lab - got)[:5])
+        assert not any(s == "S00" for s, _j in got) and ("S01", JX) in got
+        n += len(got)
+    assert n > 300 and big >= 5, (n, big)
+    texts = ["Securities in Ban For Trade Date 28-DEC-2026:\n1,AMBUJACEM\n2,BANDHANBNK\n3,sail\n",
+             "Securities in Ban For Trade Date 28-DEC-2026:\n", "Securities in Ban For Trade Date 24-DEC-2026:\n1,SAIL\n",
+             "", "garbage\n1,SAIL\n", "Securities in Ban For Trade Date 28-DECEMBER-2026:\r\n 1 , M&M \r\n2,BAJAJ-AUTO,x\r\n\r\n",
+             "Securities in Ban For Trade Date 8-Jan-2026:\n1,AAA\nNIL\n", "Securities in Ban For Trade Date 28-XXX-2026:\n1,AAA\n",
+             "<!DOCTYPE html>\n<html>\n1,NOTABAN\n", "Securities in Ban For Trade Date 28-DEC-2026: NIL\n"]
+    import tempfile
+    read = 0
+    with tempfile.TemporaryDirectory() as d:
+        for i, t in enumerate(texts):
+            p = Path(d) / f"{i}.csv"
+            p.write_bytes(t.encode("latin-1"))
+            for day in (date(2026, 12, 28), date(2026, 12, 24), date(2026, 1, 8)):
+                got = _ban.parse_ban(p.read_bytes().decode("latin-1"), day)
+                assert got == _RB21.read_ban(str(p), day.isoformat()), (i, day, got)
+                read += got is not None
+    assert read == 6 and _ban.parse_ban(texts[0], date(2026, 12, 28)) == ["AMBUJACEM", "BANDHANBNK", "SAIL"]
+    assert _ban.parse_ban(texts[9], date(2026, 12, 28)) == [] and _ban.parse_ban(texts[0], date(2026, 12, 29)) is None
+    assert _ban.LAB_FINGERPRINT == "dd4ef565c8456e52b093c122ccfc427852c37d52", \
+        f"the study changed ({_ban.LAB_FINGERPRINT}): bump VERSION, re-pin"
+
+
+def t_ban_short_at_the_bid_cover_at_the_ask():
+    """Off by default without a single request; the study's ten picks of the day, a guard drops one and nobody takes its
+    place; the entry is the bid, the exit the ask; a locked share is not covered at its last price before the deadline."""
+    names = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "III", "JJJ", "KKK", "LLL", "MMM", "NNN"]
+    day = {"in": {s: 9e9 - k * 1e8 for k, s in enumerate(names)}, "lost": ["HHH"], "on": 16}
+    ok = lambda px: _va_q(px, px - 0.1, px + 0.1)                                     # noqa: E731
+    quotes_at = {"open": {"AAA": _va_q(49.0, 48.9, 49.1, open_=50.0), "BBB": _va_q(50.0, 49.8, 50.2),
+                          "CCC": _va_q(50.0, 0.0, 50.0), "DDD": _va_q(55.0, 55.0, 0.0), "FFF": _va_q(50.0, 49.9, 50.1),
+                          "GGG": ok(50.0), "III": _va_q(50.0, 49.9, 50.1, open_=0.0), "JJJ": ok(200.0), "KKK": ok(300.0),
+                          "LLL": ok(400.0), "MMM": ok(500.0), "NNN": ok(600.0)},                  # EEE: no quote at all
+                 "close": {"AAA": _va_q(47.0, 46.9, 47.1), "BBB": _va_q(54.0, 54.0, 0.0), "JJJ": ok(199.0), "KKK": ok(301.0),
+                           "LLL": ok(400.0), "MMM": ok(505.0)}}
+    calls, ref = [], []
+
+    def quotes(ins):
+        d = quotes_at["open" if ref[0].t.time() < time(15, 15) else "close"]
+        return {s: d[s] for s in ins if s in d}
+    ag = _ban.BanShortAgent()
+    with _va_env(_va_at(_D_va, 9, 15, 5), _VA_PC, quotes, agent=ag) as (a, clock):
+        ref.append(clock)
+        was, cap = settings.validated_ban_short_enabled, settings.validated_ban_short_max_gross
+        _bs_va.set_agent_enabled("ban_short", True)
+
+        async def _adv(s):
+            clock.t = clock.t + timedelta(seconds=s)
+        _te_kite_client.paper_fill_at("FFF", "NSE", "BUY", 10, "MIS", 50.0, "VAL-GFC-IN", "AUCTION")
+        mis = set(names) - {"GGG"}
+        with _patch.object(_ban, "now_ist", clock), _patch.object(_gfc, "_sleep", _adv), \
+                _patch.object(_ban, "load_day", lambda d: calls.append("lists") or day), \
+                _patch.object(_ban, "mis_list", lambda: calls.append("mis") or mis):
+            try:
+                settings.validated_ban_short_enabled = False
+                assert asyncio.run(a.prepare())["skipped"] == "off" and asyncio.run(a.enter())["skipped"] == "kill_switch"
+                assert calls == [] and not _va_orders("VAL-BAN-IN")
+                settings.validated_ban_short_enabled = True
+                assert asyncio.run(a.prepare()) == {"prepared": 13} and calls == ["lists", "mis"]
+                assert a.day_state()["ban_plan"]["GGG"] == {"rank": 7, "value": round(9e9 - 6e8), "mis": False}
+                assert asyncio.run(a.enter()) == {"entered": 6, "planned": 6} and calls == ["lists", "mis"]
+                o = {x["tradingsymbol"]: (x["transaction_type"], x["quantity"], x["price"], x["product"])
+                     for x in _va_orders("VAL-BAN-IN")}
+                assert o == {"AAA": ("SELL", int(1e5 // 48.9), 48.9, "MIS"), "BBB": ("SELL", int(1e5 // 49.8), 49.8, "MIS"),
+                             "JJJ": ("SELL", int(1e5 // 199.9), 199.9, "MIS"), "KKK": ("SELL", int(1e5 // 299.9), 299.9, "MIS"),
+                             "LLL": ("SELL", int(1e5 // 399.9), 399.9, "MIS"), "MMM": ("SELL", int(1e5 // 499.9), 499.9, "MIS")}, o
+                why = {e["symbol"]: e["reason"] for e in a.day_log if e["outcome"] == "skip"}
+                assert {k: why[k] for k in ("CCC", "DDD", "EEE", "FFF", "GGG", "HHH", "III", "NNN")} == {
+                    "CCC": "no_bid", "DDD": "locked_upper", "EEE": "no_quote", "FFF": "held_by_other_agent", "GGG": "not_mis",
+                    "HHH": "no_price_row", "III": "no_open", "NNN": "slots_full"}, why      # NNN: the 11th with an open
+                pos = {p.symbol: p for p in a.positions()}
+                assert pos["AAA"].meta == {"rank": 1, "prev_value": round(9e9), "open_px": 50.0, "fill_vs_open_bps": -220.0}
+                assert pos["MMM"].meta["rank"] == 12 and pos["AAA"].side == "SELL" and pos["AAA"].overnight
+                assert asyncio.run(a.enter())["skipped"] == "already_entered"
+                import agents.strategy_agents as _sa_b
+                with _patch.dict(_sa_b.ALL_AGENTS, {"ban_short": a}):
+                    assert {"AAA", "MMM"} <= _sa_b.ALL_AGENTS["bld_promoted"]._held_syms(), "the builder leaves them alone"
+                _te_kite_client.squareoff_all_positions(hold=a.overnight_holdings())
+                assert _va_row("AAA")["quantity"] < 0, "the square-off leaves the agent's positions"
+                clock.t = _va_at(_D_va, 15, 15, 0)
+                assert asyncio.run(a.exit()) == {"closed": 6, "open": 0} and clock.t.time() >= time(15, 24, 50)
+                r = {t["symbol"]: t for t in _perf_va.trades if t["strategy"] == "ban_short"}
+                assert (r["AAA"]["exit"], r["BBB"]["exit"], r["BBB"]["exit_kind"]) == (47.1, 54.0, "late_exit") and len(r) == 6
+                assert r["AAA"]["net"] > 0 > r["BBB"]["net"] and r["KKK"]["exit"] == 301.1 and r["KKK"]["net"] < 0
+                assert all(_va_row(s)["quantity"] == 0 for s in r)
+                # the gross cap scales every quantity, it drops no name
+                clock.t, a._day = _va_at(_D_va, 9, 15, 5), {}
+                settings.validated_ban_short_max_gross = 300_000.0
+                assert asyncio.run(a.enter()) == {"entered": 7, "planned": 7}       # FFF too: the other agent is out of it
+                assert sum(p.qty * p.entry_ref for p in a.positions()) <= 300_000.0
+                assert any(e["reason"].startswith("cap_scaled") for e in a.day_log)
+                clock.t = _va_at(_D_va, 15, 15, 0)
+                assert asyncio.run(a.exit())["open"] == 0
+                settings.validated_ban_short_max_gross = cap
+                # a day with no trades, and why
+                for bad, want in ((dict(load_day=lambda d: "no_data:nse_stale"), "no_data:nse_stale"),
+                                  (dict(load_day=lambda d: "no_data:ban_list"), "no_data:ban_list"),
+                                  (dict(load_day=lambda d: 1 / 0), "no_data:ban_list"),
+                                  (dict(mis_list=lambda: set()), "no_data:mis_list"),
+                                  (dict(load_day=lambda d: {"in": {}, "lost": [], "on": 5},
+                                        mis_list=lambda: 1 / 0), "no_signal")):
+                    clock.t, a._day = _va_at(_D_va, 9, 15, 5), {}
+                    with _patch.multiple(_ban, **bad):
+                        assert asyncio.run(a.enter()) == {"entered": 0, "skipped": want}, want
+                clock.t, a._day = _va_at(_D_va, 9, 17, 0), {}
+                assert asyncio.run(a.enter())["skipped"] == "entry_window_missed"
+                clock.t, a._day = _va_at(_D_va, 9, 15, 5), {}
+                settings.trading_mode = "LIVE"
+                assert asyncio.run(a.enter())["skipped"] == "live_mode_refused"
+                settings.trading_mode = "PAPER"
+                assert len(_va_orders("VAL-BAN-IN")) == 13
+            finally:
+                settings.validated_ban_short_enabled, settings.validated_ban_short_max_gross = was, cap
+
+
+def t_ban_reads_the_lists_and_the_nse_file():
+    """Today's list is one request, yesterday's the stored copy (else a second request after a pause); a stale NSE
+    file, a missing list or a list of another date means no trades; the ranking is yesterday's traded value."""
+    import tempfile
+    import builder_data as BD
+    import pandas as pd
+    today = date(2026, 11, 13)
+    prev = _vd.previous_trading_day(today)
+    row = lambda s, o, c, t: {**dict.fromkeys(BD.DELIVERY_COLS, 1), "date": BD.ymd(prev), "symbol": s, "open": o,   # noqa: E731
+                              "close": c, "turnover_lacs": t}
+    reqs, naps = [], []
+    web = {}
+
+    def get(url):
+        reqs.append(url.rsplit("/", 1)[1])
+        return web.get(url.rsplit("/", 1)[1], ("missing", b""))
+    f_today, f_prev = f"fo_secban_{today:%d%m%Y}.csv", f"fo_secban_{prev:%d%m%Y}.csv"
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "nse" / "raw_part" / "ban").mkdir(parents=True)
+        stored = root / "nse" / "raw_part" / "ban" / f"{BD.ymd(prev)}.csv"
+        with _patch.object(BD, "default_root", lambda: root), _patch.object(BD, "_requests_get", get), \
+                _patch.object(_ban._time, "sleep", naps.append):
+            web[f_today] = ("ok", _ban_text(today, ["OLD", "BIG", "SMALL", "THIN", "GHOST", "ZERO"]).encode())
+            assert _ban.load_day(today) == "no_data:nse_stale" and reqs == [], "no request before the NSE file is there"
+            BD.DeliveryFile(root / "nse").append(BD.ymd(prev), pd.DataFrame([
+                row("OLD", 100.0, 101.0, 900.0), row("BIG", 50.0, 51.0, 700.0), row("SMALL", 20.0, 21.0, 30.0),
+                row("THIN", 10.0, 10.0, float("nan")), row("ZERO", 0.0, 5.0, 800.0), row("OTHER", 5.0, 5.0, 999.0)]))
+            assert _ban.load_day(today) == "no_data:ban_list" and reqs == [f_today, f_prev] and naps == [1.5]
+            stored.write_bytes(_ban_text(prev, ["OLD"]).encode())
+            del reqs[:], naps[:]
+            got = _ban.load_day(today)
+            assert got == {"in": {"BIG": 7e7, "SMALL": 3e6, "THIN": 0.0}, "lost": ["GHOST", "ZERO"], "on": 6}, got
+            assert list(got["in"]) == ["BIG", "SMALL", "THIN"] and reqs == [f_today] and naps == []
+            stored.write_bytes(_ban_text(today, ["OLD"]).encode())        # a stored copy of another date: ask the exchange
+            web[f_prev] = ("ok", _ban_text(prev, ["OLD", "BIG"]).encode())
+            del reqs[:]
+            assert _ban.load_day(today)["in"] == {"SMALL": 3e6, "THIN": 0.0} and reqs == [f_today, f_prev] and naps == [1.5]
+            stored.unlink()
+            assert list(_ban.load_day(today)["in"]) == ["SMALL", "THIN"]
+            web[f_today] = ("ok", _ban_text(prev, ["OLD", "BIG"]).encode())     # yesterday's file served again
+            assert _ban.load_day(today) == "no_data:ban_list"
+            web[f_today] = ("refused", b"")
+            del reqs[:]
+            assert _ban.load_day(today) == "no_data:ban_list" and reqs == [f_today], "no second request after a refusal"
+            web[f_today] = ("ok", _ban_text(today, ["OLD", "BIG"]).encode())
+            assert _ban.load_day(today) == {"in": {}, "lost": [], "on": 2}          # nobody new today
+
+
+def t_ban_registered_and_scheduled():
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WNP
+    assert isinstance(_ALL["ban_short"], _ban.BanShortAgent) and _PR["ban_short"] is False and _WNP["ban_short"]
+    assert "ban_short" in _bs_va.VALIDATED_AGENTS and list(_ALL)[-1] == "ban_short"
+    import config as _cfg
+    assert _cfg.Settings.model_fields["validated_ban_short_enabled"].default is False
+    assert _cfg.Settings.model_fields["validated_ban_short_notional_scale"].default == 1.0
+    import agents.validated_base as _vb_b
+    assert _vb_b._agent_of("VAL-BAN-IN") == "ban_short" == _vb_b._agent_of("VAL-BAN-OUT")
+    # every agent's own order tags lead back to it: the longest prefix wins ("VAL-ICW" is not "VAL-IC")
+    assert _vb_b._agent_of("VAL-ICW-S") == "opt_icwide_exp" and _vb_b._agent_of("VAL-IC-S") == "opt_ic2510"
+    for k, ag in _ALL.items():
+        for attr in ("TAG", "ENTRY_TAG", "EXIT_TAG"):
+            t = getattr(ag, attr, None)
+            assert not isinstance(t, str) or _vb_b._agent_of(t + "-X") == k, (k, attr, t)
+    assert _vb_b._agent_of("OTHER") is None and _vb_b._agent_of(None) is None
+    import platform_scheduler as _ps_b
+    src = Path(_ps_b.__file__).read_text()
+    assert all(f'"ban_short", "{m}"' in src for m in ("prepare", "enter", "exit"))
+    seen = []
+
+    async def _call(name, method, *a):
+        seen.append(f"{name} starts")
+        await asyncio.sleep(0.05 if name == "gap_close" else 0)
+        seen.append(f"{name} done")
+    sch = _ps_b.PlatformScheduler.__new__(_ps_b.PlatformScheduler)
+    with _patch.object(_ps_b, "_trading_today", lambda: True), _patch.object(sch, "_validated_call", _call, create=True):
+        asyncio.run(sch._validated_gfc_exit())
+    assert seen.index("ban_short done") < seen.index("gap_close done"), seen
+    st = _ALL["ban_short"].get_status()
+    assert st["lab_id"] == "BANIN_S" and st["live_readiness"]["ready"] is False and "min_gap" not in st
+    assert st["next_jobs"] == {"list": "08:55", "entry": "09:15:05", "exit": "15:15:00"}
+    assert _ALL["ban_short"].daily_loss_limit() == 60_000.0 and _ALL["ban_short"].dd_limit() == 280_000.0
+
+
+run("BANIN_S: the day's picks = the study's trades (random lists), reader, pinned",    t_ban_picks_equal_the_study)
+run("BANIN_S: off by default; bid entry, guards keep the slot, ask exit, cap",         t_ban_short_at_the_bid_cover_at_the_ask)
+run("BANIN_S: today's list by request, yesterday's stored; stale / missing = none",    t_ban_reads_the_lists_and_the_nse_file)
+run("BANIN_S: registered (candidate, master flag off), 08:55 / 09:15 / 15:15 jobs",    t_ban_registered_and_scheduled)
+
+
 # ── AF2_HALF gap fade to half the gap (agents/candidate_gaphalf.py, OPEN_SCALP.md) ──
 import agents.candidate_gaphalf as _gfh
 import stratlab.open_scalp as _OSC

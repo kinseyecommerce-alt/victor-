@@ -14,7 +14,7 @@ cd algotrader_v4 && python test_builder_data.py                               # 
 cd algotrader_v4 && python test_builder.py                                    # automatic strategy builder (synthetic data, no scratch)
 cd algotrader_v4 && python forward_lab_build.py baseline|parity|bench|warmup --scratch <lab scratch>   # offline tools
 cd algotrader_v4 && python lab_risk_build.py --scratch <lab scratch dir> --auc AUC-FADE-2PCT   # rebuild lab_risk.json
-cd algotrader_v4 && python lab_drift_build.py --b20 <f> --b9 <f> --sensex <f> --b5 <f> --split <f>   # rebuild lab_drift.json (the regular studies' --out files)
+cd algotrader_v4 && python lab_drift_build.py --b20 <f> --b9 <f> --sensex <f> --b5 <f> --split <f> --b21 <f>   # rebuild lab_drift.json (the regular studies' --out files)
 cd algotrader_v4 && python -m pytest test_hardening.py test_lab_drift.py test_stock_quote_recorder.py test_index_quote_recorder.py   # pytest-style files
 ```
 
@@ -45,7 +45,7 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
 | `trading_state.py` | ACTIVE / REDUCE_ONLY / HALTED, global + per strategy + drawdown brake |
 | `approvals.py` | semi-auto approval mode (default off) |
 | `risk_budget.py` | size factor per strategy (default 1.0 = lab sizing) and the latching drawdown brake; reads `lab_risk.json` |
-| `drift_monitor.py` | live-vs-lab drift and fill quality, warnings only; lab reference = `lab_risk.json` (the first lab's 7 agents), else `lab_drift.json` (27 Dec 2026, `lab_drift_build.py`: the 18 agents from the regular studies; says what one lab trade is - `bet` row / group / day - and `fixed_size` for agents that ignore the notional scale; option agents' slippage reference = 1 % of the price, at least Rs 0.05, on the live entries' prices; `gap_half` is summary only: frequency and fills; `bld_promoted` has none). `lab_drift.json` is read ONLY by the drift monitor - never by `risk_budget`, so it cannot change a trade size (`test_lab_drift.py`) |
+| `drift_monitor.py` | live-vs-lab drift and fill quality, warnings only; lab reference = `lab_risk.json` (the first lab's 7 agents), else `lab_drift.json` (27 Dec 2026, `lab_drift_build.py`: the 19 agents from the regular studies; says what one lab trade is - `bet` row / group / day - and `fixed_size` for agents that ignore the notional scale; option agents' slippage reference = 1 % of the price, at least Rs 0.05, on the live entries' prices; `gap_half` is summary only: frequency and fills; `bld_promoted` has none). `lab_drift.json` is read ONLY by the drift monitor - never by `risk_budget`, so it cannot change a trade size (`test_lab_drift.py`) |
 | `live_readiness.py` | LIVE prerequisites (static IP …); LIVE stays impossible for the kept strategies |
 | `kite_client.py` | Kite wrapper; PAPER broker (`_paper_orders` / `_paper_positions`, `paper_fill_at`, stress slippage `PAPER_SLIPPAGE_BPS`); LIVE: MARKET requests become price-protected LIMITs (off the quote, else the price feed) and are REFUSED with no price at all (never an unprotected MARKET order); every LIVE order gets a unique tag (`unique_tag`: strategy prefix + 8 hex) and `_place_once` searches the order book for it before any retry, so an order whose outcome was unknown is never sent twice; `track_order` follows an order to COMPLETE / CANCELLED / REJECTED (part-fills visible); `reconcile_positions` lists app-vs-broker differences (broker = truth, logged as errors) |
 | `alerts.py` | owner alerts (`ALERTS_ENABLED`, default false; Telegram): every ERROR log line (rate limited: same text once per 30 min, 30 a day), a morning all-clear 08:58 and an evening report 15:50 on trading days; health checks (scheduler; Kite session from 08:58 on a trading day; price tick <= 300 s old in market hours) shown by `/health` (`status` ok / degraded) and `/health/strict` (HTTP 503 when failing, for an outside uptime monitor) |
@@ -328,6 +328,34 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   price as a `late_exit` deviation (a real short would be settled in the auction). Subclass of `GapCloseAgent`.
 - Settings `VALIDATED_SPLIT_SHORT_ENABLED` (default false), `_NOTIONAL_SCALE`, `_MAX_GROSS` 10 L, `_DAILY_LOSS_STOP` 40,000,
   `_DD_KILL` 80,000. PAPER only. Tests `t_sps_*`.
+
+#### Candidate agent: BANIN_S intraday short on the first F&O ban day (`agents/candidate_banshort.py`, key `ban_short`)
+
+- Added 27 Dec 2026 (owner: "Yes build both agents and merge and deploy"): BANIN_S of `stratlab/regular_batch21.py`
+  (`stratlab/REGULAR_BATCH21.md`; NSE daily files and the exchange's ban files 2013-2026: 1,919 trades +Rs 9.94 L at Rs 1 L a
+  trade, PF 1.52, FINAL PF 1.56, 2025 and 2026 slightly negative; DSR 0 -> NOT PROVEN). On the first session a share is on the
+  exchange's F&O ban list (on today's list, not on the previous session's): short, MIS, Rs 1 lakh, no stop, out 15:15; at most
+  10 a day, the larger traded value of the previous session first.
+- The study sells at the official open. Its edge is about 0.5 % a trade, three quarters of it in the 218 trades that opened at
+  the day's high, and its FINAL profit is gone when every entry is 0.5 % worse than the open (REGULAR_BATCH21.md, "Does the
+  profit need the opening price?"). The paper run at the bid (`fill_vs_open_bps` in each position) is the test of that.
+- Lists: `prepare` (08:55 preflight; again at the entry when that failed) reads today's list with ONE request to the exchange's
+  archive (published the evening before) and the previous session's from the data layer's stored copy (`nse/raw_part/ban`; else
+  a second request 1.5 s later). A missing list or one carrying another date = `no_data:ban_list`; the previous trading day
+  missing in `nse/delivery.csv.gz` = `no_data:nse_stale`; no trades either way. Pure `parse_ban` / `ban_entries` / `ban_picks`
+  = the study's picks (parity test against `regular_batch21.run`, fingerprint pinned; on the real files 2013-2026 they are the
+  study's 1,919 trades exactly).
+- Entry 09:15:05 (last in `_validated_open`) at the quote's BID. A guard only drops a pick, its place is never given to another
+  share: `not_mis` (Zerodha's intraday list; no list = `no_data:mis_list`), `no_bid`, `locked_upper`, `held_by_other_agent`,
+  `no_open`. Exit with `validated_gfc_exit` at the ASK (retried to 15:24:50, then the last price as a `late_exit` deviation).
+  Subclass of `GapCloseAgent`; the builder's `_held_syms` counts its shorts as it counts `split_short`'s.
+- Settings `VALIDATED_BAN_SHORT_ENABLED` (default false), `_NOTIONAL_SCALE`, `_MAX_GROSS` 10 L, `_DAILY_LOSS_STOP` 60,000,
+  `_DD_KILL` 280,000. PAPER only. Tests `t_ban_*`; drift reference `BANIN_S` in `lab_drift.json`.
+- Not built the same day: the small-company gap fade (batch 16's SG_3_8). Its result came from a wrong price floor and the
+  registered rule failed its one re-test (`stratlab/REGULAR_BATCH22.md`, erratum in `REGULAR_BATCH16.md`).
+- Order tags -> agents (`validated_base._agent_of`, used by the trading-state check and the drift monitor's fill log): the
+  LONGEST prefix wins since 27 Dec 2026. Before, `VAL-ICW-...` (`opt_icwide_exp`) was read as `VAL-IC` (`opt_ic2510`); fills
+  logged before that date stay under the wrong name.
 
 #### Candidate agent: AF2_HALF gap fade to half the gap (`agents/candidate_gaphalf.py`, key `gap_half`)
 

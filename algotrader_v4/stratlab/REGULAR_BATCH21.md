@@ -67,6 +67,43 @@ On the first session a share is on the ban list: short it at the open, buy it ba
   19 Feb and 25 Aug 2014 are copies of another day's list and are skipped (fixed in the reader before any result). Every list
   symbol was matched to a price row.
 
+## Does the profit need the opening price? (checked later on 27 Dec; no rule changed)
+
+Asked after regular batch 22 showed that a gap rule's whole profit sat in trades entered at the best price of the day
+(`REGULAR_BATCH22.md`). All 1,919 trades, on the study's own price panel:
+
+| | Trades | Net | A trade | FINAL trades / net |
+|---|---:|---:|---:|---|
+| the open was the day's high (within 0.1 %) | 218 | +7.53 L | Rs 3,455 | 78 / +2.08 L |
+| the day traded more than 0.1 % above the open | 1,701 | +2.41 L | Rs 142 | 570 / +0.58 L |
+| ... more than 0.5 % above the open | 1,383 | -4.64 L | -Rs 336 | 432 / -1.82 L |
+| ... more than 1 % above the open | 1,021 | -10.94 L | -Rs 1,072 | 287 / -3.48 L |
+
+| Every entry worse than the open by | Net | PF | FINAL net | Years positive |
+|---|---:|---:|---:|---|
+| 0 (as tested) | +9.94 L | 1.52 | +2.66 L | 9 of 14 |
+| 0.1 % | +8.03 L | 1.41 | +2.02 L | 9 of 14 |
+| 0.2 % | +6.12 L | 1.30 | +1.37 L | 9 of 14 |
+| 0.3 % | +4.20 L | 1.20 | +0.73 L | 9 of 14 |
+| 0.5 % | +0.38 L | 1.02 | **-0.56 L** | 7 of 14 |
+| 1.0 % | -9.18 L | 0.68 | -3.78 L | 3 of 14 |
+
+- **Three quarters of the profit (76 %) comes from the 11 % of trades that opened at the day's high**: a short entered seconds
+  later gets a lower price there. The other 1,701 trades earn Rs 142 a trade.
+- The whole edge is about 0.5 % of the trade. It is gone when the real entry is half a per cent below the opening price, and the
+  FINAL years are negative from there. On the median day the share traded 1.1 % above its open at some point (a quarter of the
+  days: less than 0.44 %), so a short is not always hurried; the paper agent still sells at the bid seconds after 09:15.
+- It does not sit in thin shares: 1,342 trades were in shares trading Rs 100 crore or more that day (+6.71 L, FINAL 526 trades
+  +2.23 L); 2 trades under Rs 10 crore.
+- The correlation line above used batch 16's "small-company gap fade" series as it was run then; that series belongs to an
+  accidental filter (`REGULAR_BATCH16.md`, erratum). The other two correlations stand.
+
+**The agent picks what the study picked.** `agents/candidate_banshort.py` (built 27 Dec) was run over the same files, all 3,429
+sessions, matching list names to price rows by name and using printed prices as it does live: 1,919 picks, the study's 1,919
+trades share for share and day for day (none only in the agent, none only in the study; at most 9 on one day). 429 of them have
+an adjusted opening price more than 1 % away from the printed one; no price in either series is above the trade size, so the
+adjustment changes the share count, never a pick.
+
 ## Decision
 
 - BANIN_S is a candidate for a PAPER agent (owner's decision, not built): the data layer already downloads these files
@@ -74,6 +111,9 @@ On the first session a share is on the ban list: short it at the open, buy it ba
   `split_short`'s (09:15, at the bid, only shares allowed for intraday shorting), the exit 15:15.
 - Nothing else: do not buy shares in ban, do not hold them, do not trade the day a share leaves the list.
 - Do not retest BANIN_S with gap filters or other stops on this history; paper trading is the next evidence.
+- 27 Dec 2026, later: the owner asked for the agent ("Yes build both agents and merge and deploy"). Built as `ban_short`
+  (`agents/candidate_banshort.py`), PAPER only, switched off by default (`VALIDATED_BAN_SHORT_ENABLED`); it sells at the bid
+  and records how far that was from the open (`fill_vs_open_bps`), which is the measurement the table above asks for.
 
 Trial count for the next regular batch: **N = 351,013** = 351,009 + 4 (the four stop levels above were looked at, not judged).
 

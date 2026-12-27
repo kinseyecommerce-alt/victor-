@@ -58,7 +58,7 @@ def test_every_agent_with_one_tested_rule_has_a_reference():
     assert [n for n, s in src.items() if not s] == ["bld_promoted"]            # not one rule: nothing to compare with
     assert sorted(n for n, s in src.items() if s == "lab_risk") == sorted(
         ["auc_fade", "attn_on", "vrp_winged", "pead_h60", "vrp_naked", "opt_ic2510", "opt_wcfri"])
-    assert len(NEW_AGENTS) == 18 and all(src[n] == "lab_drift" for n in NEW_AGENTS)
+    assert len(NEW_AGENTS) == 19 and all(src[n] == "lab_drift" for n in NEW_AGENTS)
     assert set(REFS) == {str(ALL_AGENTS[n].LAB_ID) for n in NEW_AGENTS}        # no entry without an agent
     assert not set(REFS) & set(OLD)                                            # one reference per rule, in one file
 
@@ -82,8 +82,11 @@ def test_the_reference_file_is_consistent():
         assert r["horizon"] <= 726 and r["first"] < r["last"], k
     opt = [k for k, r in REFS.items() if r.get("slip_floor_rs")]
     assert len(opt) == 15 and all(REFS[k]["fixed_size"] and REFS[k]["ref_slippage_bps"] == 100.0 for k in opt)
-    assert {k: REFS[k]["bet"] for k in ("NK_K2", "NK_K3", "GF3_8", "SP_D1_5", "AF2_HALF")} == {
-        "NK_K2": "group", "NK_K3": "group", "GF3_8": "row", "SP_D1_5": "row", "AF2_HALF": "row"}
+    assert {k: REFS[k]["bet"] for k in ("NK_K2", "NK_K3", "GF3_8", "SP_D1_5", "AF2_HALF", "BANIN_S")} == {
+        "NK_K2": "group", "NK_K3": "group", "GF3_8": "row", "SP_D1_5": "row", "AF2_HALF": "row", "BANIN_S": "row"}
+    b = REFS["BANIN_S"]                                  # stratlab/REGULAR_BATCH21.md: 1,919 trades in 3,429 sessions
+    assert (b["trades"], b["sessions"], round(b["net_total"]), b["ref_slippage_bps"]) == (1919, 3429, 994095, 10.0)
+    assert not b["fixed_size"] and b["worst_day"] == -58034.23 and b["first"] == "2013-01-17"
     assert all(REFS[k]["bet"] == "day" for k in opt if not k.startswith("NK_"))
 
 
@@ -211,7 +214,7 @@ def _files(n_days=60, trades_ok=True):
     nk = {k: opt(i, "exit_date") for i, k in enumerate(("NK_K2", "NK_K3"))}
     sx = {k: opt(i)[5:20] for i, k in enumerate(("A_1030", "A_1200"))}
     stock = lambda k: [{"j0": 260 + i // 3, "symbol": f"S{i % 3}", "net": 50.0 * ((i + k) % 5 - 1.5)} for i in range(90)]
-    gf, sp = stock(0), stock(1)
+    gf, sp, bn = stock(0), stock(1), stock(2)
     row = lambda i, rows, off=0: {"id": i, **rep(rows, off)}
     return {
         "b20": {"ts": [[d, 0, 1.0] for d in cal], "ref": ref,
@@ -223,6 +226,8 @@ def _files(n_days=60, trades_ok=True):
                                                    "results": [row("GF3_8", gf)]}},
         "split": {"trades": {"SP_D1_5": sp}, "report": {"sessions": [cal[0], cal[29], 30, cal[20]],
                                                         "results": [row("SP_D1_5", sp)]}},
+        "b21": {"trades": {"BANIN_S": bn}, "report": {"sessions": [cal[0], cal[29], 30, cal[20]],
+                                                      "results": [row("BANIN_S", bn)]}},
     }
 
 
