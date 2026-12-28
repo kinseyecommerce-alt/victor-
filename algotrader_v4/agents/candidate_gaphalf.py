@@ -44,7 +44,8 @@ from loguru import logger
 import stratlab.open_scalp as OS
 import validated_data
 from agents.validated_auction import AuctionFadeAgent, AuctionInput, apply_gross_cap
-from agents.validated_base import PlannedTrade, paper_fill_at, paper_marketable, paper_row, serialized
+from agents.validated_base import (PlannedTrade, paper_fill_at, paper_marketable, paper_row, serialized, touch_of,
+                                   touch_text)
 from config import settings
 from ist_clock import is_trading_day, now_ist  # noqa: F401  (now_ist: module-level clock the tests patch)
 
@@ -251,10 +252,12 @@ class GapHalfAgent(AuctionFadeAgent):
                 oid, fill = paper_fill_at(p.symbol, "NSE", side, p.qty, "MIS", p.entry_ref, ENTRY_TAG, "AUCTION")
                 sebi_compliance.record_order_id(self.name, p.symbol, oid)
                 tgt = target_of(pcs[p.symbol], p.entry_ref)
+                touch = touch_of(q.get(p.symbol), side, p.entry_ref)    # what a real order sent now would pay
                 self._open(p, "MIS", "NSE", fill, oid,
-                           meta={"gap": round(float(p.key), 6), "rank": n + 1, "target": round(tgt, 4)})
+                           meta={"gap": round(float(p.key), 6), "rank": n + 1, "target": round(tgt, 4), **touch})
                 self._note("entry", p.symbol, "entered",
-                           f"{side} x{p.qty} @ {p.entry_ref} gap {p.key * 100:+.2f}% target {tgt:.2f}")
+                           f"{side} x{p.qty} @ {p.entry_ref} gap {p.key * 100:+.2f}% target {tgt:.2f}"
+                           f"{touch_text(touch)}")
                 n += 1
             except Exception as exc:
                 self.state.errors.append(f"entry {p.symbol}: {exc}"[:200])

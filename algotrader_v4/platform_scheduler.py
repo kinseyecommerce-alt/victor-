@@ -13,7 +13,7 @@ Jobs (IST):
   10:20:00                strangle entry; 15:01-16:51 every 10 min: strangle settlement; every 5 min: leg marks
   15:15 (SQUAREOFF_TIME)  paper square-off of leftover MIS / NRML rows (validated overnight holdings untouched)
   15:21:00                attention entry
-  15:35                   daily scoreboard (ledger snapshot vs NIFTY 50, Telegram)
+  15:35                   daily scoreboard (ledger snapshot vs NIFTY 50, Telegram; [scoreboard] log lines per agent)
   15:40                   session-store refresh + parity audits
   16:10                   option-bar archive (OPTION_BAR_ARCHIVER_ENABLED)
   16:45                   forward lab: every lab strategy on today's bars, no orders (FORWARD_LAB_ENABLED)
@@ -63,6 +63,55 @@ VALIDATED_DOW = "mon-sun"    # validated jobs gate on is_trading_day (weekend Bu
 def _trading_today() -> bool:
     from ist_clock import is_trading_day
     return is_trading_day(_now_ist().date())
+
+
+def open_marks() -> dict:
+    """Every agent's open positions at the last price the paper book has: {agent: {n, unrealised, unmarked}} (agents
+    with none are left out). Display only."""
+    from agents.strategy_agents import ALL_AGENTS
+    out = {}
+    for name, a in ALL_AGENTS.items():
+        try:
+            ps = list(a.positions())
+            marks = [a._mark(p) for p in ps]
+        except Exception:
+            continue
+        if ps:
+            out[name] = {"n": len(ps), "unrealised": round(sum(m for m in marks if m is not None), 2),
+                         "unmarked": sum(m is None for m in marks)}
+    return out
+
+
+def scoreboard_lines(breakdown: dict, day: str | None, marks: dict | None = None) -> list[str]:
+    """The day's result as log lines, one per agent (best first) and a last line for all of them (display only):
+    closed trades, the money they traded, the net after costs; the same net with every opening-price entry re-priced
+    at the market's touch of that moment where it was measured (performance.day_breakdown); open positions and their
+    unrealised P&L (open_marks)."""
+    breakdown, marks = breakdown or {}, marks or {}
+
+    def one(label: str, r: dict | None, m: dict | None) -> str:
+        parts = []
+        if r and r.get("trades"):
+            pct = f" = {r['net'] / r['traded'] * 100:+.2f} % of it" if r.get("traded") else ""
+            parts.append(f"{r['trades']} closed trade(s), {r['wins']} won, Rs {r['traded']:,.0f} traded, "
+                         f"net Rs {r['net']:+,.0f}{pct}")
+            if r.get("touch_trades"):
+                parts.append(f"at the entry touch Rs {r['net'] - r['touch_cost_rs']:+,.0f} "
+                             f"({r['touch_trades']} of {r['trades']} entries measured)")
+        else:
+            parts.append("no closed trade")
+        if m and m.get("n"):
+            parts.append(f"open: {m['n']} position(s), unrealised Rs {m['unrealised']:+,.0f}"
+                         + (f" ({m['unmarked']} without a price)" if m.get("unmarked") else ""))
+        return f"{day} {label}: " + " | ".join(parts)
+
+    names = sorted((set(breakdown) | set(marks)) - {"_total"},
+                   key=lambda k: (-float((breakdown.get(k) or {}).get("net", 0.0)), k))
+    lines = [one(k, breakdown.get(k), marks.get(k)) for k in names]
+    tot = ({"n": sum(m["n"] for m in marks.values()), "unrealised": sum(m["unrealised"] for m in marks.values()),
+            "unmarked": sum(m.get("unmarked", 0) for m in marks.values())} if marks else None)
+    lines.append(one("ALL AGENTS", breakdown.get("_total"), tot))
+    return lines
 
 
 class PlatformScheduler:
@@ -368,6 +417,12 @@ class PlatformScheduler:
         try:
             from performance import performance
             snap = await asyncio.to_thread(performance.snapshot_today)
+            try:                                                 # the day's result per agent, readable from the log
+                for line in scoreboard_lines(performance.day_breakdown(snap.get("date")), snap.get("date"),
+                                             open_marks()):
+                    logger.info("[scoreboard] {}", line)
+            except Exception as exc:
+                logger.warning("[platform] scoreboard log lines failed: {}", exc)
             sb = performance.scoreboard()
             p = sb["periods"]
             await send_telegram(

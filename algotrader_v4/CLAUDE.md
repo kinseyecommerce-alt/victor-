@@ -15,7 +15,7 @@ cd algotrader_v4 && python test_builder.py                                    # 
 cd algotrader_v4 && python forward_lab_build.py baseline|parity|bench|warmup --scratch <lab scratch>   # offline tools
 cd algotrader_v4 && python lab_risk_build.py --scratch <lab scratch dir> --auc AUC-FADE-2PCT   # rebuild lab_risk.json
 cd algotrader_v4 && python lab_drift_build.py --b20 <f> --b9 <f> --sensex <f> --b5 <f> --split <f> --b21 <f>   # rebuild lab_drift.json (the regular studies' --out files)
-cd algotrader_v4 && python -m pytest test_hardening.py test_lab_drift.py test_stock_quote_recorder.py test_index_quote_recorder.py   # pytest-style files
+cd algotrader_v4 && python -m pytest test_hardening.py test_lab_drift.py test_stock_quote_recorder.py test_index_quote_recorder.py test_regular_batch5_open.py   # pytest-style files
 ```
 
 Copy `.env.example` to `.env` (only the variables `config.py` declares are read; others are ignored).
@@ -50,7 +50,7 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
 | `kite_client.py` | Kite wrapper; PAPER broker (`_paper_orders` / `_paper_positions`, `paper_fill_at`, stress slippage `PAPER_SLIPPAGE_BPS`); LIVE: MARKET requests become price-protected LIMITs (off the quote, else the price feed) and are REFUSED with no price at all (never an unprotected MARKET order); every LIVE order gets a unique tag (`unique_tag`: strategy prefix + 8 hex) and `_place_once` searches the order book for it before any retry, so an order whose outcome was unknown is never sent twice; `track_order` follows an order to COMPLETE / CANCELLED / REJECTED (part-fills visible); `reconcile_positions` lists app-vs-broker differences (broker = truth, logged as errors) |
 | `alerts.py` | owner alerts (`ALERTS_ENABLED`, default false; Telegram): every ERROR log line (rate limited: same text once per 30 min, 30 a day), a morning all-clear 08:58 and an evening report 15:50 on trading days; health checks (scheduler; Kite session from 08:58 on a trading day; price tick <= 300 s old in market hours) shown by `/health` (`status` ok / degraded) and `/health/strict` (HTTP 503 when failing, for an outside uptime monitor) |
 | `paper_book.py` | PAPER book snapshot / restore (old snapshots load; removed engines' blocks ignored) |
-| `performance.py` | ledger after costs, per-strategy stats, daily scoreboard vs NIFTY 50 |
+| `performance.py` | ledger after costs, per-strategy stats, daily scoreboard vs NIFTY 50; `day_breakdown` = one day's closed trades per agent, written to the log by the 15:35 job as `[scoreboard]` lines (`platform_scheduler.scoreboard_lines`: trades, money traded, net, net at the measured entry touch, open positions; 28 Dec 2026, it was Telegram only) |
 | `sebi_compliance.py` | pre-order checks, kill switch / pause, audit log; a triggered kill switch is persisted (`kill_switch.json` next to the ledger, `KILL_SWITCH_FILE`) and restored KILLED after a restart until `reset_kill_switch` |
 | `forward_test.py`, `shadow_registry.py`, `option_bar_archiver.py` | observers (no orders) |
 | `forward_lab.py` (+ `forward_lab_store.py`, `forward_lab_engine.py`, `forward_lab_build.py`) | forward lab: every lab strategy (608 catalogue + 668 tfgrid + the 4 live rules) on each new session after the close, engine in its own process, hash-chained ledgers, frozen rule `forward_lab_rule.json` (sha256 pinned in `forward_lab.RULE_SHA256`), lab references `forward_lab_baseline.json`; `FORWARD_LAB_ENABLED` default false; `GET /api/v2/forward-lab` |
@@ -72,6 +72,15 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
   one-sided t >= 2.33; gross >= 2 x cost).
 - New overlays must default to "no change": trading states ACTIVE, approvals off, allocator scale exactly 1.0, drift
   Telegram off. An overlay may block entries; it must never block an exit the rule schedules.
+- Opening-price entries are optimistic and measured (28 Dec 2026): `auc_fade`, `gap_close`, `gap_half` and
+  `bld_promoted`'s 09:15 gap / swing entries are booked AT the opening price (fill kind AUCTION) although the decision
+  is made seconds after that price printed. Each such entry records what a real order of that moment would pay, from
+  the quote it already holds (`validated_base.touch_of`: the ask for a buy, the bid for a sell; position meta
+  `touch_px` / `touch_cost_bps` / `ltp_px`); its ledger row carries `touch_px`, `touch_cost_bps`, `touch_cost_rs`
+  (net at the touch = net - touch_cost_rs, costs not re-computed); the entry's log line and the `[scoreboard]` lines
+  show it. A measurement only: no pick, size or fill reads it. Why it matters: `stratlab/REGULAR_BATCH5.md` ("Does the
+  profit need the opening price?") - GF3_8's whole profit sits in the 23 % of trades that opened at the day's best
+  price. Every close also logs `[agent] closed SYMBOL SIDE xQTY: entry .. exit .. net ..` (`ValidatedAgent._close`).
 - No path may place a real-money order for these strategies: they refuse LIVE (`live_mode_refused`), the paper helpers
   raise in LIVE, `kite_client.paper_fill_at` raises in LIVE. Never weaken these guards.
 
@@ -410,7 +419,7 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   owner's request 17 Dec 2026): at most one open builder position per STOCK across all rules / tiers / sides — a pick
   in a held stock is skipped `symbol_held` (09:15 gap, all-day minute and swing entries), and `drop_duplicates` (run
   at the 09:15 entry after the swing exits) closes leftover extras at the open as RECONCILE, keeping the best tier,
-  then the oldest, then the higher rank; index futures and option legs are exempt; `VALIDATED_BUILDER_PROMOTED_NOTIONAL_SCALE` sizes trades. Open positions are listed in
+  then the oldest, then the higher rank; index futures and option legs are exempt; `VALIDATED_BUILDER_ONE_PER_SYMBOL_SCOPE` (28 Dec 2026, default `all` = unchanged; `product`: only a position in the same product row refuses an entry, so a same-day MIS pick is no longer refused because another rule holds a multi-day CNC position in that stock, and `drop_duplicates` judges duplicates per row; another agent's short always refuses); the entry summaries count the skip reasons (`why_text`) and one line names the picks refused as `symbol_held` (`_log_blocked`); `VALIDATED_BUILDER_PROMOTED_NOTIONAL_SCALE` sizes trades. Open positions are listed in
   `overnight_holdings()` so the 15:15 square-off leaves them to their own exit. OPTION rules (11 Dec 2026; `is_option`:
   options-agent rules on NIFTY / BANKNIFTY, every structure incl. long_otm / credit_spread / short_otm / short_straddle / iron_fly): the 07:05
   builder forward run writes `options[rule]` = `stratlab.builder_options.live_step` (the engine's own decision for the

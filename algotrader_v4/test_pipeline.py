@@ -3649,6 +3649,107 @@ run("GF3_8: auction entry, held through the square-off, 15:15 exit; off by defau
 run("GF3_8: registered (candidate, master flag off), 09:15 / 15:15 jobs",              t_gfc_registered_and_scheduled)
 
 
+def t_touch_measured_next_to_opening_price_entries():
+    """28 Dec 2026: an entry booked AT the opening price is decided seconds after that price printed, so it also
+    records what a real order sent at that moment would pay (the quote's ask for a buy, its bid for a sell). A
+    measurement only: picks, sizes and fills are unchanged; the position and its ledger row carry the touch and the
+    rupees it would have cost; a quote without a touch records nothing."""
+    from agents.validated_base import touch_of as _touch_of, touch_text as _touch_text
+    assert _touch_of({"bid": 99.5, "ask": 100.5, "ltp": 100.2}, "BUY", 100.0) == {
+        "touch_px": 100.5, "touch_cost_bps": 50.0, "ltp_px": 100.2}
+    assert _touch_of({"bid": 99.5, "ask": 100.5}, "SELL", 100.0) == {"touch_px": 99.5, "touch_cost_bps": 50.0}
+    assert _touch_of({"bid": 100.2, "ask": 100.4}, "SELL", 100.0)["touch_cost_bps"] == -20.0   # sold above the open
+    assert _touch_of({"bid": 0.0, "ask": 0.0, "ltp": 100.0}, "BUY", 100.0) == {}               # no touch: nothing
+    assert _touch_of(None, "BUY", 100.0) == {} and _touch_of({"ask": 100.5}, "BUY", 0.0) == {}
+    assert _touch_of({"ask": "x"}, "BUY", 100.0) == {}
+    assert _touch_text({}) == "" and "+50.0 bps" in _touch_text({"touch_px": 100.5, "touch_cost_bps": 50.0})
+    want = {"ABB": (103.9, 9.6), "ADANIENT": (190.5, 26.3), "AMBUJACEM": (46.9, -21.3)}
+    opens = dict(_VA_OPEN, ABB=_va_q(104.0, 103.9, 104.1), ADANIENT=_va_q(190.0, 189.8, 190.5),
+                 AMBUJACEM=_va_q(47.0, 46.8, 46.9))
+    # auc_fade: same three orders at the opening price as without a touch; the touch rides in the position
+    with _va_env(_va_at(_D_va, 9, 15, 5), _VA_PC, opens) as (a, clock):
+        assert asyncio.run(a.enter()) == {"entered": 3, "planned": 3}
+        ins = {o["tradingsymbol"]: o for o in _va_orders("VAL-AUC-IN")}
+        assert {k: (o["transaction_type"], o["quantity"], o["price"], o["average_price"]) for k, o in ins.items()} == {
+            "ABB": ("SELL", 961, 104.0, 104.0), "ADANIENT": ("BUY", 526, 190.0, 190.0),
+            "AMBUJACEM": ("BUY", 2127, 47.0, 47.0)}
+        got = {x.symbol: (x.meta["touch_px"], x.meta["touch_cost_bps"]) for x in a.positions()}
+        assert got == want, got
+        assert any(e["symbol"] == "ABB" and "touch 103.9 (+9.6 bps vs the open)" in e["reason"] for e in a.day_log)
+    with _va_env(_va_at(_D_va, 9, 15, 5), _VA_PC, _VA_OPEN) as (a, clock):           # quotes without a bid / ask
+        assert asyncio.run(a.enter()) == {"entered": 3, "planned": 3}
+        assert all(set(x.meta) == {"gap", "rank"} for x in a.positions()), [x.meta for x in a.positions()]
+    # gap_close: entry -> 15:15 exit; the ledger row carries the touch and what it would have cost in rupees
+    ag = _gfc.GapCloseAgent()
+    clock_ref = []
+
+    def quotes(ins):
+        if clock_ref[0].t.time() < time(15, 15):
+            return {s: opens[s] for s in ins if s in opens}
+        out = {"ABB": _va_q(103.0, 102.9, 103.1), "ADANIENT": _va_q(195.0, 194.9, 195.1),
+               "AMBUJACEM": _va_q(48.0, 47.9, 48.1)}
+        return {s: out[s] for s in ins if s in out}
+    with _va_env(_va_at(_D_va, 9, 15, 5), _VA_PC, quotes, agent=ag) as (a, clock):
+        clock_ref.append(clock)
+        old = settings.validated_gap_close_enabled
+        _bs_va.set_agent_enabled("gap_close", True)
+        with _patch.object(_gfc, "now_ist", clock), _patch.object(_gfc, "_sleep", lambda s: asyncio.sleep(0)):
+            try:
+                settings.validated_gap_close_enabled = True
+                assert asyncio.run(a.enter()) == {"entered": 3, "planned": 3}
+                assert {x.symbol: (x.meta["touch_px"], x.meta["touch_cost_bps"]) for x in a.positions()} == want
+                clock.t = _va_at(_D_va, 15, 15, 0)
+                assert asyncio.run(a.exit()) == {"closed": 3, "open": 0}
+                rows = {t["symbol"]: t for t in _perf_va.trades if t["strategy"] == "gap_close"}
+                assert {k: (t["touch_px"], t["touch_cost_bps"], t["touch_cost_rs"]) for k, t in rows.items()} == {
+                    "ABB": (103.9, 9.6, 96.1), "ADANIENT": (190.5, 26.3, 263.0), "AMBUJACEM": (46.9, -21.3, -212.7)}, rows
+                assert (rows["ABB"]["exit"], rows["ADANIENT"]["exit"], rows["AMBUJACEM"]["exit"]) == (103.1, 194.9, 47.9)
+            finally:
+                settings.validated_gap_close_enabled = old
+
+
+def t_day_breakdown_and_scoreboard_lines():
+    """28 Dec 2026: the 15:35 job writes the day's result per agent to the log (it was Telegram only): closed trades,
+    money traded, net, the net with opening-price entries re-priced at their measured touch, open positions."""
+    import platform_scheduler as _ps_d
+    p, _ = _fresh_perf()
+    day = _perf_mod.now_ist().date().isoformat()
+    p.record_trade("auc_fade", "ABB", "SELL", 100, 104.0, 150.0, exit_price=102.5, cost_kind="equity_mis",
+                   extra={"touch_cost_rs": 40.0})
+    p.record_trade("auc_fade", "ACC", "BUY", 50, 200.0, -100.0, exit_price=198.0, cost_kind="equity_mis",
+                   extra={"touch_cost_rs": -10.0})
+    p.record_trade("attn_on", "NHPC", "BUY", 1000, 80.0, 500.0, exit_price=80.5, cost_kind="equity_cnc")
+    p.trades.append({"t": "2026-01-01T10:00:00+05:30", "strategy": "auc_fade", "symbol": "OLD", "qty": 1, "entry": 1.0,
+                     "gross": 9e9, "cost": 0.0, "net": 9e9})                                   # another day: left out
+    b = p.day_breakdown(day)
+    assert set(b) == {"auc_fade", "attn_on", "_total"}, b
+    af, tot = b["auc_fade"], b["_total"]
+    assert (af["trades"], af["wins"], af["traded"], af["touch_trades"], af["touch_cost_rs"]) == (2, 1, 20_400.0, 2, 30.0)
+    assert af["net"] == round(sum(t["net"] for t in p.trades if t["strategy"] == "auc_fade" and t["t"][:10] == day), 2)
+    assert (tot["trades"], tot["traded"], tot["touch_trades"]) == (3, 100_400.0, 2)
+    assert b["attn_on"]["touch_trades"] == 0 and p.day_breakdown("1999-01-01") == {}
+    marks = {"attn_on": {"n": 2, "unrealised": 1234.5, "unmarked": 1}, "vrp_naked": {"n": 2, "unrealised": -50.0,
+                                                                                    "unmarked": 0}}
+    lines = _ps_d.scoreboard_lines(b, day, marks)
+    assert len(lines) == 4 and lines[-1].startswith(f"{day} ALL AGENTS: 3 closed trade(s), 2 won"), lines
+    assert lines[0].startswith(f"{day} attn_on: 1 closed trade(s), 1 won, Rs 80,000 traded, net Rs "), lines[0]
+    assert "open: 2 position(s), unrealised Rs +1,234 (1 without a price)" in lines[0], lines[0]   # best net first
+    la = next(x for x in lines if " auc_fade: " in x)
+    assert f"at the entry touch Rs {af['net'] - 30.0:+,.0f} (2 of 2 entries measured)" in la, la
+    assert next(x for x in lines if " vrp_naked: " in x).endswith(
+        "vrp_naked: no closed trade | open: 2 position(s), unrealised Rs -50"), lines
+    assert "open: 4 position(s), unrealised Rs +1,184 (1 without a price)" in lines[-1], lines[-1]
+    assert _ps_d.scoreboard_lines({}, day) == [f"{day} ALL AGENTS: no closed trade"]
+    src = Path(_ps_d.__file__).read_text()
+    assert "scoreboard_lines(performance.day_breakdown(" in src and 'logger.info("[scoreboard] {}", line)' in src
+
+
+run("opening-price entries record the market's touch (auc_fade, gap_close): decisions unchanged, ledger carries it",
+    t_touch_measured_next_to_opening_price_entries)
+run("15:35 scoreboard: the day's result per agent in the log (closed, traded, net, at the touch, open)",
+    t_day_breakdown_and_scoreboard_lines)
+
+
 # ── SP_D1_5 intraday short after a split (agents/candidate_splitshort.py, REGULAR_BATCH17.md) ──
 import agents.candidate_splitshort as _sps
 import stratlab.regular_split_short as _RSS
@@ -7575,6 +7676,95 @@ def t_bld_swing_exit_frees_stock_for_entry():
 
 run("builder: a swing exit at the open frees the stock for a same-open entry (exits of all tiers before entries)",
     t_bld_swing_exit_frees_stock_for_entry)
+
+
+def t_bld_one_per_stock_scope():
+    """28 Dec 2026: VALIDATED_BUILDER_ONE_PER_SYMBOL_SCOPE. "all" (default) = unchanged: any held stock refuses a new
+    builder entry. "product": only a position in the same product row refuses (a multi-day CNC position no longer
+    refuses a same-day MIS pick, and the other way round); another agent's short always refuses; duplicates are
+    judged per row; skip reasons are counted in the summary log lines."""
+    from agents import builder_promoted as _BPq
+    from agents.validated_base import ValidatedPosition as _VP
+    import config as _cfg_q
+    assert _cfg_q.Settings.model_fields["validated_builder_one_per_symbol_scope"].default == "all"
+    assert _BPq.one_per_symbol_scope() == "all"
+    assert _BPq.why_text({}) == "" and _BPq.why_text(
+        {"a": "symbol_held", "b": "gross_cap", "c": "symbol_held", "d": "sebi: too large"}) == \
+        " (symbol_held 2, gross_cap 1, sebi 1)"
+    cand = {"agent": "futures", "block": "willr_high", "entry": "next_open", "exit": ["hold", 3],
+            "instrument": "STOCKS", "mtype": "RISING", "params": [["thr", 5.0], ["mode", "high"]], "product": "fut",
+            "size": "c10", "structure": "", "universe": "TOP500"}
+    today = date(2026, 12, 18)
+    p, _ = _fresh_perf()
+    with _pb_isolated():
+        prev_mode = settings.trading_mode
+        settings.trading_mode = "PAPER"
+        try:
+            a = _BPq.BuilderPromotedAgent()
+
+            def pos(oid, sym, product, tier, kind=None, rank=1.0):
+                meta = {"rule": f"r_{oid}", "tier": tier, "day": "2026-12-16", "rank": rank, "cand": cand, "esym": sym}
+                if kind:
+                    meta["kind"] = kind
+                a._positions[oid] = _VP(oid=oid, agent=a.name, symbol=sym, exchange="NSE", product=product, side="BUY",
+                                        qty=10, entry_px=100.0, entry_ref=100.0, opened="2026-12-16T09:15:05+05:30",
+                                        overnight=True, meta=meta)
+            pos("s1", "GAIL", "CNC", "bench", "swing", 0.5)          # a multi-day position
+            pos("m1", "INFY", "MIS", "watchlist")                    # a same-day gap position
+            assert a._held_syms() == a._held_syms("MIS") == a._held_syms("CNC") == {"GAIL", "INFY"}
+            assert a._blocked_text({"id": "r_new", "tier": "promoted"}, "GAIL") == "GAIL (promoted r_new <- bench swing r_s1)"
+            assert a._blocked_text({"id": "r_new", "tier": "bench"}, "SBIN") == "SBIN (bench r_new <- another agent's short)"
+            with _patch.object(settings, "validated_builder_one_per_symbol_scope", "nonsense"):
+                assert _BPq.one_per_symbol_scope() == "all" and a._held_syms("MIS") == {"GAIL", "INFY"}
+            with _patch.object(settings, "validated_builder_one_per_symbol_scope", " Product "):
+                assert _BPq.one_per_symbol_scope() == "product"
+                assert a._held_syms("MIS") == {"INFY"} and a._held_syms("CNC") == {"GAIL"}
+                assert a._held_syms() == {"GAIL", "INFY"}                       # no row named: every position counts
+                short = _VP(oid="x", agent="split_short", symbol="SBIN", exchange="NSE", product="MIS", side="SELL",
+                            qty=1, entry_px=1.0, entry_ref=1.0, opened="2026-12-18T09:15:05+05:30")
+                with _patch.object(_BPq.ValidatedAgent, "positions", return_value=[short]):
+                    assert a._held_syms("CNC") == {"GAIL", "SBIN"}              # another agent's short always refuses
+                with _patch.object(settings, "validated_builder_one_per_symbol", False):
+                    assert a._held_syms("MIS") == set() and a._held_syms("CNC") == set()
+            # entries: the promoted rule wants GAIL (held in CNC by s1) and INFY (held in MIS by m1) as CNC swing longs
+            plans = {"promoted": {"last_daily": 20261217, "trades": {},
+                                  "pending": {"r_p": [["GAIL", 1, 0.9], ["INFY", 1, 0.8]]}}}
+            q = lambda ins: {i.split(":", 1)[1]: {"open": 101.0, "ltp": 101.0, "bid": 100.9, "ask": 101.2}   # noqa: E731
+                             for i in ins}
+            rp = {"id": "r_p", "tier": "promoted", "cand": cand, "ok": True}
+
+            def swing():
+                with _patch.object(_perf_mod, "performance", p), _patch.object(_BPq.VD, "quotes", side_effect=q), \
+                     _patch.object(_BPq.VD, "price_adjusting_actions", return_value=False), \
+                     _patch.object(_BPq, "plan_for", side_effect=lambda tier, d: plans.get(tier)), \
+                     _patch.object(_sebi_x, "pre_order_check", return_value=(True, "ALGO-BLD", "ok")):
+                    return asyncio.run(a._swing(today, [rp], tier="promoted", phase="entries"))
+            out = swing()
+            assert out["entered"] == [] and out["skipped"] == {"r_p:GAIL": "symbol_held", "r_p:INFY": "symbol_held"}, out
+            with _patch.object(settings, "validated_builder_one_per_symbol_scope", "product"):
+                out = swing()
+                assert out["entered"] == ["r_p:INFY"] and out["skipped"] == {"r_p:GAIL": "symbol_held"}, out
+                new = next(v for v in a._positions.values() if v.meta.get("rule") == "r_p")
+                assert (new.symbol, new.product, new.meta["touch_px"], new.meta["touch_cost_bps"]) == \
+                    ("INFY", "CNC", 101.2, 19.8), new.meta                       # the swing entry's touch is measured too
+                assert sorted((v.symbol, v.product) for v in a._positions.values() if a._still_open(v)) == [
+                    ("GAIL", "CNC"), ("INFY", "CNC"), ("INFY", "MIS")]
+                # duplicates are judged per row: INFY's MIS and CNC positions both stay
+                with _patch.object(_perf_mod, "performance", p), _patch.object(_BPq.VD, "quotes", side_effect=q):
+                    assert asyncio.run(a.drop_duplicates(today)) == []
+                    pos("s2", "GAIL", "CNC", "bench", "swing", 0.9)
+                    assert asyncio.run(a.drop_duplicates(today)) == ["r_s1:GAIL"]      # same row: the higher rank stays
+            with _patch.object(_perf_mod, "performance", p), _patch.object(_BPq.VD, "quotes", side_effect=q):
+                closed = asyncio.run(a.drop_duplicates(today))                         # back to "all": one per stock
+            assert closed == ["r_m1:INFY"], closed                                     # the promoted position is kept
+            src = Path(_BPq.__file__).read_text()
+            assert src.count('self._held_syms("MIS")') == 2 and src.count('self._held_syms("CNC")') == 1
+        finally:
+            settings.trading_mode = prev_mode
+
+
+run("builder: one-per-stock scope (default all = unchanged; product = an MIS pick and a CNC position do not block each other)",
+    t_bld_one_per_stock_scope)
 
 
 # ══════════════════════════════════════════════════════════════════════════

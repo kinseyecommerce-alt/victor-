@@ -174,6 +174,34 @@ def paper_fill_at(symbol: str, exchange: str, side: str, qty: int, product: str,
     return oid, fill
 
 
+def touch_of(quote: Optional[dict], side: str, open_px: float) -> dict:
+    """An entry booked AT the opening price (fill kind AUCTION) is decided seconds after that price printed, so a real
+    order would trade at the market's touch of that moment instead. This measures the difference from the quote the
+    agent already holds: `touch_px` = the ask for a BUY / the bid for a SELL, `touch_cost_bps` = how much WORSE than
+    the opening price that is for the trade (negative = better), `ltp_px` = the last traded price. {} when the quote
+    has no touch or no opening price. A measurement only: nothing reads it to decide, size or fill a trade."""
+    q = quote or {}
+    try:
+        px = float((q.get("ask") if side == "BUY" else q.get("bid")) or 0)
+        op = float(open_px or 0)
+        ltp = float(q.get("ltp") or 0)
+    except (TypeError, ValueError):
+        return {}
+    if px <= 0 or op <= 0:
+        return {}
+    out = {"touch_px": round(px, 2), "touch_cost_bps": round((px / op - 1) * 1e4 * (1 if side == "BUY" else -1), 1)}
+    if ltp > 0:
+        out["ltp_px"] = round(ltp, 2)
+    return out
+
+
+def touch_text(t: dict) -> str:
+    """touch_of's result for an entry's log line ("" when there is none)."""
+    if not t:
+        return ""
+    return f" | touch {t['touch_px']} ({t['touch_cost_bps']:+.1f} bps vs the open)"
+
+
 # ── the agent base ────────────────────────────────────────────────────────────
 class ValidatedAgent(BaseAgent):
     scheduled = True                  # driven by platform_scheduler jobs, never by tick_engine
@@ -445,7 +473,7 @@ class ValidatedAgent(BaseAgent):
             return 0.0
         sign = 1 if pos.side == "BUY" else -1
         pnl = round((float(exit_px) - pos.entry_px) * pos.qty * sign, 2)
-        extra = {"lab_id": self.LAB_ID, "exit_kind": kind, **self._ledger_extra(pos, exit_px)}
+        extra = {"lab_id": self.LAB_ID, "exit_kind": kind, **self._touch_extra(pos), **self._ledger_extra(pos, exit_px)}
         if kind != "normal":
             extra["deviation"] = kind
         row = performance.record_trade(self.name, pos.symbol, pos.side, pos.qty, pos.entry_px, pnl, pos.exchange,
@@ -456,8 +484,29 @@ class ValidatedAgent(BaseAgent):
         self._positions.pop(pos.oid, None)
         self.state.pnl_today += net
         self._log("exit", pos.symbol, "closed", f"{note} @ {float(exit_px):.2f} net {net:.2f}")
+        tc = extra.get("touch_cost_rs")
+        logger.info("[{}] closed {} {} x{}: entry {:.2f} exit {:.2f} net {:+.2f}{} ({})", self.name, pos.symbol,
+                    pos.side, pos.qty, pos.entry_px, float(exit_px), net,
+                    "" if tc is None else f", {net - tc:+.2f} at the entry touch", str(note)[:80])
         self._save_book(force=True)
         return net
+
+    @staticmethod
+    def _touch_extra(pos: ValidatedPosition) -> dict:
+        """Ledger fields of an entry booked at the opening price whose touch was measured (touch_of): the touch, its
+        distance from the open and `touch_cost_rs` = the rupees the same entry would have cost more at the touch
+        (negative = less); the trade's net at the touch = net - touch_cost_rs. Costs are not re-computed. Both prices
+        are before PAPER_SLIPPAGE_BPS, which the booked fill carries either way."""
+        m = pos.meta or {}
+        try:
+            tp = float(m.get("touch_px") or 0)
+        except (TypeError, ValueError):
+            return {}
+        if tp <= 0 or not pos.entry_ref:
+            return {}
+        sign = 1 if pos.side == "BUY" else -1
+        return {"touch_px": round(tp, 2), "touch_cost_bps": m.get("touch_cost_bps"),
+                "touch_cost_rs": round((tp - float(pos.entry_ref)) * pos.qty * sign, 2)}
 
     @staticmethod
     def _save_book(force: bool = False) -> None:
