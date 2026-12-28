@@ -180,17 +180,18 @@ def touch_of(quote: Optional[dict], side: str, open_px: float) -> dict:
     agent already holds: `touch_px` = the ask for a BUY / the bid for a SELL, `touch_cost_bps` = how much WORSE than
     the opening price that is for the trade (negative = better), `ltp_px` = the last traded price. {} when the quote
     has no touch or no opening price. A measurement only: nothing reads it to decide, size or fill a trade."""
-    q = quote or {}
     try:
+        q = quote or {}
         px = float((q.get("ask") if side == "BUY" else q.get("bid")) or 0)
         op = float(open_px or 0)
         ltp = float(q.get("ltp") or 0)
-    except (TypeError, ValueError):
+    except Exception:                                 # a measurement must never break the entry it rides on
         return {}
-    if px <= 0 or op <= 0:
+    inf = float("inf")
+    if not (0 < px < inf and 0 < op < inf):           # also false for NaN
         return {}
     out = {"touch_px": round(px, 2), "touch_cost_bps": round((px / op - 1) * 1e4 * (1 if side == "BUY" else -1), 1)}
-    if ltp > 0:
+    if 0 < ltp < inf:
         out["ltp_px"] = round(ltp, 2)
     return out
 
@@ -484,10 +485,13 @@ class ValidatedAgent(BaseAgent):
         self._positions.pop(pos.oid, None)
         self.state.pnl_today += net
         self._log("exit", pos.symbol, "closed", f"{note} @ {float(exit_px):.2f} net {net:.2f}")
-        tc = extra.get("touch_cost_rs")
-        logger.info("[{}] closed {} {} x{}: entry {:.2f} exit {:.2f} net {:+.2f}{} ({})", self.name, pos.symbol,
-                    pos.side, pos.qty, pos.entry_px, float(exit_px), net,
-                    "" if tc is None else f", {net - tc:+.2f} at the entry touch", str(note)[:80])
+        try:                                              # the trade's result in the log; never in the way of the save
+            tc = extra.get("touch_cost_rs")
+            logger.info("[{}] closed {} {} x{}: entry {:.2f} exit {:.2f} net {:+.2f}{} ({})", self.name, pos.symbol,
+                        pos.side, pos.qty, pos.entry_px, float(exit_px), net,
+                        "" if tc is None else f", {net - tc:+.2f} at the entry touch", str(note)[:80])
+        except Exception:
+            pass
         self._save_book(force=True)
         return net
 
@@ -497,16 +501,16 @@ class ValidatedAgent(BaseAgent):
         distance from the open and `touch_cost_rs` = the rupees the same entry would have cost more at the touch
         (negative = less); the trade's net at the touch = net - touch_cost_rs. Costs are not re-computed. Both prices
         are before PAPER_SLIPPAGE_BPS, which the booked fill carries either way."""
-        m = pos.meta or {}
         try:
-            tp = float(m.get("touch_px") or 0)
-        except (TypeError, ValueError):
+            m = pos.meta or {}
+            tp, ref = float(m.get("touch_px") or 0), float(pos.entry_ref or 0)
+            if not (0 < tp < float("inf") and ref > 0):
+                return {}
+            sign = 1 if pos.side == "BUY" else -1
+            return {"touch_px": round(tp, 2), "touch_cost_bps": m.get("touch_cost_bps"),
+                    "touch_cost_rs": round((tp - ref) * pos.qty * sign, 2)}
+        except Exception:                                 # a measurement must never break a close
             return {}
-        if tp <= 0 or not pos.entry_ref:
-            return {}
-        sign = 1 if pos.side == "BUY" else -1
-        return {"touch_px": round(tp, 2), "touch_cost_bps": m.get("touch_cost_bps"),
-                "touch_cost_rs": round((tp - float(pos.entry_ref)) * pos.qty * sign, 2)}
 
     @staticmethod
     def _save_book(force: bool = False) -> None:

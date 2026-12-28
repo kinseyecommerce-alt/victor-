@@ -3661,7 +3661,10 @@ def t_touch_measured_next_to_opening_price_entries():
     assert _touch_of({"bid": 100.2, "ask": 100.4}, "SELL", 100.0)["touch_cost_bps"] == -20.0   # sold above the open
     assert _touch_of({"bid": 0.0, "ask": 0.0, "ltp": 100.0}, "BUY", 100.0) == {}               # no touch: nothing
     assert _touch_of(None, "BUY", 100.0) == {} and _touch_of({"ask": 100.5}, "BUY", 0.0) == {}
-    assert _touch_of({"ask": "x"}, "BUY", 100.0) == {}
+    assert _touch_of({"ask": "x"}, "BUY", 100.0) == {} and _touch_of(["ask", 100.5], "BUY", 100.0) == {}
+    assert _touch_of({"ask": float("nan")}, "BUY", 100.0) == {} and _touch_of({"bid": float("inf")}, "SELL", 100.0) == {}
+    assert _touch_of({"bid": 99.5, "ask": 100.5, "ltp": float("nan")}, "BUY", 100.0) == {
+        "touch_px": 100.5, "touch_cost_bps": 50.0}                                  # a measurement never raises
     assert _touch_text({}) == "" and "+50.0 bps" in _touch_text({"touch_px": 100.5, "touch_cost_bps": 50.0})
     want = {"ABB": (103.9, 9.6), "ADANIENT": (190.5, 26.3), "AMBUJACEM": (46.9, -21.3)}
     opens = dict(_VA_OPEN, ABB=_va_q(104.0, 103.9, 104.1), ADANIENT=_va_q(190.0, 189.8, 190.5),

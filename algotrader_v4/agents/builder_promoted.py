@@ -730,11 +730,14 @@ class BuilderPromotedAgent(ValidatedAgent):
 
     def _blocked_text(self, r: dict, sym: str) -> str:
         """Log text of a pick refused as symbol_held: the pick's tier and rule, and what holds the stock."""
-        own = sorted((p for p in self._own_stock_positions() if p.symbol == sym),
-                     key=lambda p: TIER_RANK.get(tier_of(p.meta), 9))
-        who = (f"{tier_of(own[0].meta)} {own[0].meta.get('kind') or 'gap'} {own[0].meta.get('rule')}" if own
-               else "another agent's short")
-        return f"{sym} ({tier_of(r)} {r.get('id')} <- {who})"
+        try:
+            own = sorted((p for p in self._own_stock_positions() if p.symbol == sym),
+                         key=lambda p: TIER_RANK.get(tier_of(p.meta), 9))
+            who = (f"{tier_of(own[0].meta)} {own[0].meta.get('kind') or 'gap'} {own[0].meta.get('rule')}" if own
+                   else "another agent's short")
+            return f"{sym} ({tier_of(r)} {r.get('id')} <- {who})"
+        except Exception:                                 # log text only: never in the way of the entries
+            return str(sym)
 
     @staticmethod
     def _log_blocked(stage: str, blocked: list) -> None:
