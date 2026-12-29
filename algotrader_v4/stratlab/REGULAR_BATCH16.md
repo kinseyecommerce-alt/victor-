@@ -12,6 +12,10 @@ files, 17 Jan 2013 - 14 Dec 2026, FINAL from 12 Oct 2022.
 > entry was the best price of the day. The two SG bullets under "Reading" are withdrawn. The other rows (CR, SU, IPO, WEIN_PIT)
 > never use that number and stand. `regular_batch16.py` is frozen and unchanged.
 
+> **ERRATUM 2 (29 Dec 2026).** The held rules use the exit of `REGULAR_BATCH15.md`'s erratum: a share moved to the trade-for-trade
+> series in the meantime was booked at half price. With the real price there CR_5 is 1.7 L and SU_5 9.3 L better (raw, on batch 25's
+> files); both still lose and fail the screen. IPO_* and WEIN_PIT do not change. No verdict changes.
+
 | Rule | Trades | Net | PF | DISC h1 / h2 | FINAL trades | FINAL net / PF | FINAL, slippage x2 | Frozen verdict |
 |---|---:|---:|---:|---|---:|---|---:|---|
 | SG_3_8 | 3,727 | +48.95 L | 2.60 | +31.66 L / +13.76 L | 596 | +3.53 L / 1.53 | +1.76 L | ADD |
