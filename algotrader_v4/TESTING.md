@@ -23,9 +23,11 @@ python3 test_option_bar_archiver.py
 python3 test_rebuild.py             # old state files load; trading states, approvals, risk budget, drift, v2 API
 python3 test_forward_lab.py         # forward lab: frozen rule, Bonferroni / bootstrap, looks, demotion, store,
                                     # engine process + time limit, no look-ahead, lab parity (needs the lab scratch)
-python3 -m pytest test_hardening.py test_lab_drift.py test_stock_quote_recorder.py test_index_quote_recorder.py
+python3 -m pytest test_hardening.py test_lab_drift.py test_stock_quote_recorder.py test_index_quote_recorder.py \
+    test_preopen_recorder.py test_auction_trail.py
                                     # pytest-style files: damaged files / auth; the drift references of the agents
-                                    # from the regular studies; the two quote recorders (a fake Kite, no orders)
+                                    # from the regular studies; the three quote recorders (a fake Kite, no orders);
+                                    # auc_fade's trailing stop against the study, minute by minute
 ```
 Every run must end with zero failures. The agents' lab-parity tests are the acceptance gate for any change to an
 agent, `validated_base.py`, `validated_data.py`, `pead_data.py` or the paper broker.

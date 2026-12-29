@@ -5,6 +5,8 @@ Jobs (IST):
   08:45 / 08:55 / 09:05   Kite daily login (user id + password + TOTP from the vault); also at startup when today's
                           token is missing
   08:55                   validated preflight: session store + corporate-action calendar, agents set running
+  09:00:20 - 09:13:50     expected opening prices every 30 s, compared with the paper trades at 15:34
+                          (preopen_recorder.py, PREOPEN_RECORDER_ENABLED; no orders)
   09:06:45 … 09:20        forward test of the opening-auction fade (forward_test.py; AUC readiness reads it)
   09:15:00                daily reset of the agents' day counters (and the paper book's session)
   09:15:05                attention exits at the open, auction-fade entries          (validated_open)
@@ -324,6 +326,13 @@ class PlatformScheduler:
                                     day_of_week=VALIDATED_DOW, misfire_grace_time=8, max_instances=1, coalesce=True)
             self._sched.add_job(self._index_quotes_summary, "cron", hour=15, minute=33, day_of_week=VALIDATED_DOW,
                                 id="index_quotes_summary", misfire_grace_time=3600)
+        if bool(getattr(settings, "preopen_recorder_enabled", False)):
+            # expected opening prices every 30 s 09:00:20-09:13:50 (preopen_recorder.py): 5 s or more from the forward
+            # test's quotes, over before the 09:15:05 entries; a run more than 8 s late is skipped
+            self._sched.add_job(self._preopen, "cron", hour=9, minute="0-13", second="20,50", id="preopen",
+                                day_of_week=VALIDATED_DOW, misfire_grace_time=8, max_instances=1, coalesce=True)
+            self._sched.add_job(self._preopen_summary, "cron", hour=15, minute=34, day_of_week=VALIDATED_DOW,
+                                id="preopen_summary", misfire_grace_time=3600)
         # engine upgrades: drawdown brake (every minute), drift monitor (after the last settlement retry)
         if self._alerts_on():
             self._sched.add_job(self._alert_morning, "cron", hour=8, minute=58, day_of_week=VALIDATED_DOW,
@@ -805,6 +814,14 @@ class PlatformScheduler:
     async def _index_quotes_summary(self) -> None:
         import index_quote_recorder
         await asyncio.to_thread(index_quote_recorder.run_summary)
+
+    async def _preopen(self) -> None:
+        import preopen_recorder
+        await asyncio.to_thread(preopen_recorder.run_snapshot)
+
+    async def _preopen_summary(self) -> None:
+        import preopen_recorder
+        await asyncio.to_thread(preopen_recorder.run_summary)
 
     async def _batch10_study(self) -> None:
         await self._open_scalp_study("batch10")

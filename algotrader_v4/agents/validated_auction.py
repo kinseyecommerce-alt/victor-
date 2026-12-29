@@ -24,8 +24,10 @@ the study: the next bar's open); the rest leaves at 15:15:00 (trail_exit). The w
 (trail_walk). With it on the agent has its own LAB_ID and VERSION, so its record starts afresh.
 
 Not executable with real money as tested: the signal reads the FINAL auction price, known only after pre-open
-order entry closes (~09:08). The paper record measures whether the effect persists; forward_test.py's
-"AUC-FADE-3PCT/live" rule (09:06:45 indicative price) measures the executable variant. See live_readiness().
+order entry closes (a random moment between 09:08 and 09:10 since 7 Sep 2026; market orders only until 09:05). The
+paper record measures whether the effect persists; forward_test.py's "AUC-FADE-3PCT/live" rule (09:06:45 indicative
+price) measures the executable variant, preopen_recorder.py which of these trades a limit order sent before 09:08 would
+have made. See live_readiness().
 
 Documented divergences from the lab (measured by the parity test, not hidden):
   * the lab drops a candidate whose 09:20..09:29 exit bar is missing (and a day whose session ends up < 200 bars)

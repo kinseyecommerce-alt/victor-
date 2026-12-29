@@ -258,6 +258,8 @@ class Settings(BaseSettings):
     stock_quote_recorder_enabled: bool = False
     # Bid / ask recorder of NIFTY options, every minute (index_quote_recorder.py); reads quotes, no orders
     index_quote_recorder_enabled: bool = False
+    # Expected opening prices 09:00-09:14 and what real orders before 09:08 would have traded (preopen_recorder.py); no orders
+    preopen_recorder_enabled: bool = False
 
     # ── Engine: risk budget, trading states, approvals, drift, execution (see REBUILD.md) ──
     # Risk budget (risk_budget.py). RISK_BUDGET_DAILY_VOL = the book's daily P&L standard deviation budget in ₹, split
