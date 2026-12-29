@@ -5,8 +5,8 @@ export const STRATEGY_ORDER = ['auc_fade', 'attn_on', 'vrp_winged', 'pead_h60']
 export const STRATEGY_INFO: Record<string, { title: string; what: string; when: string }> = {
   auc_fade: {
     title: 'Opening-auction fade',
-    what: 'When a stock opens far away from yesterday’s close at the 09:15 auction, it takes the opposite side and gets out at 09:20.',
-    when: 'Enters 09:15 · exits 09:20 · intraday',
+    what: 'When a stock opens far away from yesterday’s close at the 09:15 auction, it takes the opposite side and gets out at 09:20. With its trailing stop switched on, trades in profit at 09:20 stay open with a stop 2 % behind their best price.',
+    when: 'Enters 09:15 · exits 09:20 (trailing stop on: winners by 15:15) · intraday',
   },
   attn_on: {
     title: 'Attention overnight buy',

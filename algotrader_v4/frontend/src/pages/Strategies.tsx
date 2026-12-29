@@ -9,9 +9,12 @@ import { DriftBadge, ReadinessBar, StateSwitch, StatusBadge, VsLab } from '../co
 
 export function PositionLine({ p }: { p: any }) {
   return (
-    <div className="flex items-center justify-between gap-2 text-sm">
-      <span className="min-w-0 truncate"><Badge tone={p?.side === 'BUY' ? 'green' : 'red'}>{p?.side === 'BUY' ? 'Long' : p?.side === 'SELL' ? 'Short' : p?.side || '?'}</Badge> <b>{p?.symbol}</b> × {plain(p?.qty)} @ {fixed(p?.entry_px)}</span>
-      <span className={`shrink-0 tabular-nums ${pnlClass(p?.unrealised)}`}>{inr(p?.unrealised, { signed: true })}</span>
+    <div className="text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className="min-w-0 truncate"><Badge tone={p?.side === 'BUY' ? 'green' : 'red'}>{p?.side === 'BUY' ? 'Long' : p?.side === 'SELL' ? 'Short' : p?.side || '?'}</Badge> <b>{p?.symbol}</b> × {plain(p?.qty)} @ {fixed(p?.entry_px)}</span>
+        <span className={`shrink-0 tabular-nums ${pnlClass(p?.unrealised)}`}>{inr(p?.unrealised, { signed: true })}</span>
+      </div>
+      {p?.meta?.trail ? <div className="text-xs text-slate-500 dark:text-slate-400">trailing stop {fixed(p.meta.stop_px)}, out by 15:15</div> : null}
     </div>
   )
 }
@@ -52,6 +55,7 @@ export function StrategyCard({ c }: { c: any }) {
         {enabled && enabled.toggle === false && <Badge tone="slate">Off on the dashboard</Badge>}
         <DriftBadge status={c?.drift?.status} />
         <Badge tone="slate">Size ×{fixed(c?.allocator_scale, 2)}</Badge>
+        {c?.trailing_stop && <Badge tone={c.trailing_stop.pct ? 'green' : 'slate'}>Trailing stop {c.trailing_stop.pct ? `${c.trailing_stop.pct} %` : 'off'}</Badge>}
       </div>
 
       <div className="rounded-xl border border-slate-100 p-2.5 dark:border-slate-800">

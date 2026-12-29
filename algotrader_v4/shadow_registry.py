@@ -574,12 +574,15 @@ class ShadowRegistry:
 # ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════
 # backtest max drawdowns of DAILY net totals, lab size, lab period 2023-11..2026-11 (DISCOVERY + FINAL):
 #   AUC-FADE-3PCT 24,605.28 / AUC-FADE-2PCT 29,535.33 (dd/auction_final trades, 2.1 bps, 2026-11 costs)
+#   AUC-FADE-2PCT-RUN_2 67,259.27 (its trailing stop: stratlab/REGULAR_BATCH24.md, 2022-01..2026-11, 5 bps; the study's
+#     Rs 33,62,964 at Rs 50 lakh a trade / 50)
 #   SWING-ATTN-ON-3X 12,951.31 (dd/r2_swing_out trades, futures costs)
 #   VRP-STRANGLE-016-WINGED 129,760 (dd/vrp/final_run DISCOVERY max_dd, 2 lots; FINAL 104,495)
 #   AUC-FADE-1TO3PCT: never run in the lab -> None (demotion cannot fire; flagged in the evaluation)
 #   EV-PEAD-LONG-H60 1,118,594 (events/run1 ev_pead_long_h60_2023-26 trades, net summed by exit day, ₹1 L / trade,
 #     CNC costs, DISCOVERY + FINAL) — a CANDIDATE, enrolled only once VALIDATED_PEAD_ENABLED=true (agent.shadow_enrol)
 BACKTEST_MAX_DD = {"AUC-FADE-3PCT": 24605.28, "AUC-FADE-2PCT": 29535.33, "AUC-FADE-1TO3PCT": None,
+                   "AUC-FADE-2PCT-RUN_2": 67259.27,
                    "SWING-ATTN-ON-3X": 12951.31, "VRP-STRANGLE-016-WINGED": 129760.0,
                    "VRP-STRANGLE-016-NAKED": 82815.28, "r3_options_ic_25_10": None, "r3_options_wc_fri": None,
                    "EV-PEAD-LONG-H60": 1118594.0}

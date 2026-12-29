@@ -9,6 +9,8 @@ import { Badge, Card, Dot, LoadState, Notice, PageHeader, Progress, Stat } from 
 const JOB_LABEL: Record<string, string> = {
   validated_open: 'Opening-auction entries / overnight exits',
   validated_auc_exit: 'Auction-fade exit',
+  validated_auc_trail: 'Auction-fade trailing stop check',
+  validated_auc_trail_exit: 'Auction-fade last exit (trailing stop)',
   validated_attn_entry: 'Attention overnight entries',
   validated_vrp_entry: 'NIFTY strangle entry',
   validated_vrp_settle: 'Strangle expiry settlement',
@@ -71,7 +73,7 @@ export function Overview({ overview }: { overview: Poll }) {
     for (const w of d?.alerts || []) driftList.push({ name: n, text: String(w), alert: true })
     for (const w of d?.warnings || []) driftList.push({ name: n, text: String(w), alert: false })
   }
-  const jobs: any[] = (system.data?.jobs || []).filter((j: any) => !['risk_brake', 'validated_catch_up', 'validated_vrp_mark'].includes(j?.id)).slice(0, 6)
+  const jobs: any[] = (system.data?.jobs || []).filter((j: any) => !['risk_brake', 'validated_catch_up', 'validated_vrp_mark', 'validated_auc_trail', 'validated_auc_trail_exit'].includes(j?.id)).slice(0, 6)
 
   return (
     <div className="space-y-4">

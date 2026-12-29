@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     validated_auction_max_gross: float = 1_000_000.0
     validated_auction_daily_loss_stop: float = 16_000.0
     validated_auction_dd_kill: float = 37_000.0
+    # trailing stop (29 Dec 2026, stratlab/REGULAR_BATCH24.md, version RUN_2): 0 = off, every trade leaves at 09:20.
+    # 2 = a trade in profit at 09:20 stays open with a stop 2 % behind its best price (never worse than its entry
+    # price), out by 15:15. Only 2 on the 2PCT variant passed the test: any other value is ignored (= off).
+    validated_auction_trail_pct: float = 0.0
     # SWING-ATTN-ON-3X (agents/validated_attention.py)
     validated_attention_enabled: bool = True
     validated_attention_max_gross: float = 1_000_000.0

@@ -9,7 +9,8 @@ Jobs (IST):
   09:15:00                daily reset of the agents' day counters (and the paper book's session)
   09:15:05                attention exits at the open, auction-fade entries          (validated_open)
   09:15:10                PEAD entries (only with VALIDATED_PEAD_ENABLED)
-  09:20:00                auction-fade exit
+  09:20:00                auction-fade exit; with VALIDATED_AUCTION_TRAIL_PCT its winners stay in: trailing stop checked
+                          every minute at :10, the rest out at 15:15:00
   10:20:00                strangle entry; 15:01-16:51 every 10 min: strangle settlement; every 5 min: leg marks
   15:15 (SQUAREOFF_TIME)  paper square-off of leftover MIS / NRML rows (validated overnight holdings untouched)
   15:21:00                attention entry
@@ -135,6 +136,7 @@ class PlatformScheduler:
         for _fn, _id, _t, _grace in ((self._validated_preflight, "validated_preflight", (8, 55, 0), 300),
                                      (self._validated_open, "validated_open", (9, 15, 5), 50),
                                      (self._validated_auc_exit, "validated_auc_exit", (9, 20, 0), 60),
+                                     (self._validated_auc_trail_exit, "validated_auc_trail_exit", (15, 15, 0), 300),
                                      (self._validated_gfc_exit, "validated_gfc_exit", (15, 15, 0), 300),
                                      (self._validated_gfh_exit, "validated_gfh_exit", (9, 30, 5), 120),
                                      (self._validated_attn_entry, "validated_attn_entry", (15, 21, 0), 150),
@@ -143,6 +145,10 @@ class PlatformScheduler:
                                 id=_id, misfire_grace_time=_grace)
         self._sched.add_job(self._validated_vrp_entry, "cron", hour=10, minute=20, second=0, day_of_week=VALIDATED_DOW,
                             id="validated_vrp_entry", misfire_grace_time=50)
+        # AUC-FADE's trailing stop on the winners held past 09:20. Its two jobs exist whatever the setting says: a trade
+        # kept before a restart must be watched to its exit
+        self._sched.add_job(self._validated_auc_trail, "cron", hour="9-15", minute="*", second=10,
+                            day_of_week=VALIDATED_DOW, id="validated_auc_trail", misfire_grace_time=40)
         # AF2_HALF (gap_half): its half-gap target on completed minute bars, every minute until the 09:30:05 exit
         self._sched.add_job(self._validated_gfh_check, "cron", hour=9, minute="16-29", second=25,
                             day_of_week=VALIDATED_DOW, id="validated_gfh_check", misfire_grace_time=25)
@@ -537,6 +543,18 @@ class PlatformScheduler:
         """09:20:00: the auction fade's exit (it retries inside until 09:29:50)."""
         if _trading_today():
             await self._validated_call("auc_fade", "exit")
+
+    async def _validated_auc_trail(self) -> None:
+        """Every minute at :10: the trailing stop of the auction fade's winners (nothing to do without one)."""
+        a = self._validated_agents().get("auc_fade")
+        if a is not None and a.trailing() and _trading_today():
+            await self._validated_call("auc_fade", "check_trail")
+
+    async def _validated_auc_trail_exit(self) -> None:
+        """15:15:00: the winners the trailing stop still holds leave (it retries inside until 15:24:50)."""
+        a = self._validated_agents().get("auc_fade")
+        if a is not None and a.trailing() and _trading_today():
+            await self._validated_call("auc_fade", "trail_exit")
 
     async def _validated_gfc_exit(self) -> None:
         """15:15:00: GF3_8's exit (its positions are held out of the square-off; it retries until 15:24:50)."""

@@ -83,7 +83,8 @@ PROVEN = {"auc_fade": False, "attn_on": False, "vrp_winged": False, "pead_h60": 
           "split_short": False, "ban_short": False}
 WHY_NOT_PROVEN = {
     "auc_fade": "signal and entry use the final 09:15 auction price, which is not known while pre-open orders can "
-                "be placed (not executable as tested); DSR below 0.95 at the current N",
+                "be placed (not executable as tested); DSR below 0.95 at the current N. Its optional trailing stop "
+                "(stratlab/REGULAR_BATCH24.md) is no more proven: DSR 0, a loss when every entry is 0.3 % worse",
     "attn_on": "held as a delivery (CNC) position, and at CNC costs the lab result is negative on FINAL "
                "(-7.5 bps/trade); DSR below 0.95 at the current N",
     "vrp_winged": "passed only on modelled option prices; re-priced on real NSE closes (stratlab/STRANGLE_REALPRICE.md) "

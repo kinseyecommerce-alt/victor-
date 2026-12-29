@@ -257,15 +257,19 @@ def refresh_store(days: int = 40) -> dict:
 
 # ── live quotes / calendars ───────────────────────────────────────────────────
 def quotes(instruments: list[str]) -> dict:
-    """Kite quotes compacted like forward_test._compact (ltp, open, prev_close, bid, ask, volume ...) keyed by the
-    bare symbol. Never raises: {} on failure (logged)."""
+    """Kite quotes compacted like forward_test._compact (ltp, open, prev_close, bid, ask, volume ...) plus the day's
+    high / low so far, keyed by the bare symbol. Never raises: {} on failure (logged)."""
     from kite_client import kite_client
     ins = [i if ":" in i else f"NSE:{i}" for i in instruments]       # bare names default to NSE
     if not ins:
         return {}
     try:
-        raw = kite_client.quote_kite(ins) or {}
-        return {k.split(":", 1)[1] if ":" in k else k: forward_test._compact(q) for k, q in raw.items()}
+        out = {}
+        for k, q in (kite_client.quote_kite(ins) or {}).items():
+            day = q.get("ohlc") or {}
+            out[k.split(":", 1)[1] if ":" in k else k] = {**forward_test._compact(q), "high": day.get("high") or 0.0,
+                                                          "low": day.get("low") or 0.0}
+        return out
     except Exception as exc:
         logger.error("[validated_data] quote of {} instruments failed: {}", len(instruments), exc)
         return {}

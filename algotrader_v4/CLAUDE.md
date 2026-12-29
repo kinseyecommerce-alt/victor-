@@ -14,8 +14,8 @@ cd algotrader_v4 && python test_builder_data.py                               # 
 cd algotrader_v4 && python test_builder.py                                    # automatic strategy builder (synthetic data, no scratch)
 cd algotrader_v4 && python forward_lab_build.py baseline|parity|bench|warmup --scratch <lab scratch>   # offline tools
 cd algotrader_v4 && python lab_risk_build.py --scratch <lab scratch dir> --auc AUC-FADE-2PCT   # rebuild lab_risk.json
-cd algotrader_v4 && python lab_drift_build.py --b20 <f> --b9 <f> --sensex <f> --b5 <f> --split <f> --b21 <f>   # rebuild lab_drift.json (the regular studies' --out files)
-cd algotrader_v4 && python -m pytest test_hardening.py test_lab_drift.py test_stock_quote_recorder.py test_index_quote_recorder.py test_regular_batch5_open.py   # pytest-style files
+cd algotrader_v4 && python lab_drift_build.py --b20 <f> --b9 <f> --sensex <f> --b5 <f> --split <f> --b21 <f> --b24 <f> --b24-days <rows.json>   # rebuild lab_drift.json (the regular studies' --out files; one left out keeps its entries)
+cd algotrader_v4 && python -m pytest test_auction_trail.py test_hardening.py test_lab_drift.py test_stock_quote_recorder.py test_index_quote_recorder.py test_regular_batch5_open.py   # pytest-style files
 ```
 
 Copy `.env.example` to `.env` (only the variables `config.py` declares are read; others are ignored).
@@ -45,7 +45,7 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
 | `trading_state.py` | ACTIVE / REDUCE_ONLY / HALTED, global + per strategy + drawdown brake |
 | `approvals.py` | semi-auto approval mode (default off) |
 | `risk_budget.py` | size factor per strategy (default 1.0 = lab sizing) and the latching drawdown brake; reads `lab_risk.json` |
-| `drift_monitor.py` | live-vs-lab drift and fill quality, warnings only; lab reference = `lab_risk.json` (the first lab's 7 agents), else `lab_drift.json` (27 Dec 2026, `lab_drift_build.py`: the 19 agents from the regular studies; says what one lab trade is - `bet` row / group / day - and `fixed_size` for agents that ignore the notional scale; option agents' slippage reference = 1 % of the price, at least Rs 0.05, on the live entries' prices; `gap_half` is summary only: frequency and fills; `bld_promoted` has none). `lab_drift.json` is read ONLY by the drift monitor - never by `risk_budget`, so it cannot change a trade size (`test_lab_drift.py`) |
+| `drift_monitor.py` | live-vs-lab drift and fill quality, warnings only; lab reference = `lab_risk.json` (the first lab's 7 agents), else `lab_drift.json` (27 Dec 2026, `lab_drift_build.py`: the 19 agents from the regular studies; says what one lab trade is - `bet` row / group / day - and `fixed_size` for agents that ignore the notional scale; option agents' slippage reference = 1 % of the price, at least Rs 0.05, on the live entries' prices; `gap_half` is summary only: frequency and fills; `bld_promoted` has none; since 29 Dec 2026 also `AUC-FADE-2PCT-RUN_2` = `auc_fade` while its trailing stop is on). `lab_drift.json` is read ONLY by the drift monitor - never by `risk_budget`, so it cannot change a trade size (`test_lab_drift.py`) |
 | `live_readiness.py` | LIVE prerequisites (static IP …); LIVE stays impossible for the kept strategies |
 | `kite_client.py` | Kite wrapper; PAPER broker (`_paper_orders` / `_paper_positions`, `paper_fill_at`, stress slippage `PAPER_SLIPPAGE_BPS`); LIVE: MARKET requests become price-protected LIMITs (off the quote, else the price feed) and are REFUSED with no price at all (never an unprotected MARKET order); every LIVE order gets a unique tag (`unique_tag`: strategy prefix + 8 hex) and `_place_once` searches the order book for it before any retry, so an order whose outcome was unknown is never sent twice; `track_order` follows an order to COMPLETE / CANCELLED / REJECTED (part-fills visible); `reconcile_positions` lists app-vs-broker differences (broker = truth, logged as errors) |
 | `alerts.py` | owner alerts (`ALERTS_ENABLED`, default false; Telegram): every ERROR log line (rate limited: same text once per 30 min, 30 a day), a morning all-clear 08:58 and an evening report 15:50 on trading days; health checks (scheduler; Kite session from 08:58 on a trading day; price tick <= 300 s old in market hours) shown by `/health` (`status` ok / degraded) and `/health/strict` (HTTP 503 when failing, for an outside uptime monitor) |
@@ -148,6 +148,30 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   exits differ by a day there).
 - Live-only guards (not in the tested rule, listed in each `LAB_EXPECTATION["live_only_guards"]`): the
   corporate-action exclusion beyond the lab's `CA_GAPS` and the stale-store refusal.
+
+#### auc_fade's trailing stop (`VALIDATED_AUCTION_TRAIL_PCT`, `agents/validated_auction.py`)
+
+- Added 29 Dec 2026 (owner: "implement trailing stop automated to grab profit"): RUN_2 of `stratlab/regular_batch24.py`
+  (`stratlab/REGULAR_BATCH24.md`: 72 trailing exits on 23 strategies, this is the only one that passed; 1,200 sessions 2022-26,
+  2,626 trades at Rs 50 lakh: +Rs 188 L -> +Rs 326 L, better in every year; wins 40 % of the trades instead of 54 %; every entry
+  0.3 % worse than the open = a loss; DSR 0 -> NOT PROVEN). Default 0 = off = the 09:20 exit exactly as before. Only 2 on the 2PCT
+  variant was tested: any other value is off (`AuctionFadeAgent.trail`; the status says "ignored"). No other strategy got one: its
+  versions earned less or failed.
+- On: at 09:20 a trade whose price is better than its stop stays open (`_keep`: the quote; later, after a restart, the study's test
+  on the completed bars), every other one leaves as before. The stop = 2 % behind the best price since 09:15, never worse than the
+  entry, and only moves in the trade's favour. `check_trail` (job `validated_auc_trail`, every minute at :10) walks the day's
+  completed Kite 1-minute bars afresh with the study's own functions (`trail_walk`): a bar that reached the stop = out at the quote
+  touch (an exit without a quote stays owed and is retried; without current bars the last price guards the last known stop). The
+  rest leaves at 15:15:00 (`trail_exit`, job `validated_auc_trail_exit`, retried to 15:24:50). Both jobs exist whatever the
+  setting says, so a trade kept before the setting was switched off is still watched to its exit.
+- A kept position is `overnight=True` (MIS, same day; only so that the 15:15 square-off leaves it) with meta `trail`, `best_px`,
+  `stop_px`, `px_0920`; its ledger row carries them and `trail_gain_rs` = what the later exit made more than the 09:20 exit.
+- With it on the agent is another rule: `LAB_ID` AUC-FADE-2PCT-RUN_2, its own `VERSION`, fingerprint (`TRAIL_FINGERPRINT`, pinned in
+  the tests), shadow and drift reference (`lab_drift.json`), so its loss-limit counter and statistics start afresh; `base_id` is the
+  09:20 rule that `forward_test.py` keeps following, and `live_readiness` is never ready while it is on.
+- `reconcile` counts the other agents' quantities in the same row (`_others`) since the same day: the paper account keeps one net
+  row per stock and product, so another agent's opposite trade made a position look squared off.
+- Tests `test_auction_trail.py`: whole made-up days played minute by minute exit where the study exits (same minute, same price).
 
 #### Validated agents (lab protocol): SWING-ATTN-ON-3X (`agents/validated_attention.py`)
 

@@ -52,7 +52,7 @@ export function Trades() {
                       <span className={`shrink-0 text-sm font-semibold tabular-nums ${pnlClass(p?.unrealised)}`}>{inr(p?.unrealised, { signed: true })}</span>
                     </div>
                     <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                      {strategyTitle(String(p?.strategy || ''))} · {p?.product} · entry {fixed(p?.entry_px)} · {when(p?.opened)}{p?.overnight ? ' · held overnight' : ''}
+                      {strategyTitle(String(p?.strategy || ''))} · {p?.product} · entry {fixed(p?.entry_px)} · {when(p?.opened)}{p?.overnight && p?.product !== 'MIS' ? ' · held overnight' : ''}{p?.trailing_stop ? ` · trailing stop ${fixed(p.trailing_stop)}, out by 15:15` : ''}
                     </div>
                   </li>
                 ))}
