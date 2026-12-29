@@ -53,7 +53,8 @@ _MARKET_KEY = "__MARKET__"
 # exclude a symbol on its ex-date as the lab's adjusted data did (validated_data.price_adjusting_actions).
 _price_actions: dict[str, list] = {}
 # What a holder of last evening's share keeps apart from this morning's share, by symbol: [(ex_date, "dividend", Rs a
-# share | None)] and [(ex_date, "rights", (a, b, issue price) | None)] (None: the exchange's text states no amount).
+# share | None)], [(ex_date, "rights", (a, b, issue price) | None)] and [(ex_date, "buyback", None)] (None: the exchange's
+# text states no amount; a buyback's value depends on how many shares are tendered, known only weeks later).
 # Rebuilt with _price_actions. The share's price drops by that much on its ex-date without any news: see entitlement().
 _entitlements: dict[str, list] = {}
 _loaded_at: Optional[datetime] = None          # IST time of the last successful corporate-actions fetch
@@ -68,7 +69,8 @@ def price_adjusting_actions(symbol: str, d) -> list[str]:
 def entitlement(symbol: str, d, prev_close: float) -> Optional[float]:
     """Rs a share that leave the price of `symbol` on the morning of `d` because it is the ex-date: cash dividends, plus
     the value of a rights issue (a new for b held at an issue price: prev_close minus the theoretical ex-rights price).
-    0.0 = no payout known for that day; None = one is listed but the exchange's text states no amount."""
+    0.0 = no payout known for that day; None = one is listed but the exchange's text states no amount (always so for a
+    buyback)."""
     total = 0.0
     for ex, kind, x in _entitlements.get((symbol or "").upper(), []):
         if ex != d:
@@ -89,7 +91,8 @@ def entitlements_text(d) -> str:
     for s in sorted(_entitlements):
         for ex, kind, x in _entitlements[s]:
             if ex == d:
-                out.append(f"{s} ?" if x is None else f"{s} Rs {x:.2f}" if kind == "dividend"
+                out.append(f"{s} buyback" if kind == "buyback" else f"{s} ?" if x is None
+                           else f"{s} Rs {x:.2f}" if kind == "dividend"
                            else f"{s} rights {x[0]}:{x[1]} @ {x[2]:.2f}")
     return ", ".join(out)
 
@@ -254,7 +257,8 @@ def _stored_corporate_actions(today: date, to_date: date, root=None) -> Optional
 
 
 def _parse_entitlements(data: list) -> dict[str, list]:
-    """The cash dividends and rights issues of the feed, read by the lab's own parser (builder_data.lab_ca_parser)."""
+    """The cash dividends, rights issues and buybacks of the feed, read by the lab's own parser
+    (builder_data.lab_ca_parser)."""
     from builder_data import lab_ca_parser
     parse = lab_ca_parser()
     out: dict[str, list] = {}
@@ -282,6 +286,8 @@ def _parse_entitlements(data: list) -> dict[str, list]:
                 except (TypeError, ValueError):           # no face value: the issue price is not known
                     terms = None
                 out.setdefault(sym, []).append((ex, "rights", terms))
+            elif c["kind"] == "buyback":                     # a tender offer above the market: the right to it leaves too
+                out.setdefault(sym, []).append((ex, "buyback", None))
     return out
 
 

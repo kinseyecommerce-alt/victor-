@@ -91,7 +91,8 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
   audit), `gap_close`, `gap_half`; `builder_promoted.payout_picks` for the 09:15 gap rules and a second
   `BL.minute_signal` for the all-day minute rules. A real gap on an ex-date still trades; the guard never adds a pick and
   touches no price, size or exit. Amounts: `event_calendar.entitlement` = the exchange's corporate-action feed read by
-  `builder_data.lab_ca_parser` (a payout without a stated amount refuses the gap); the 08:55 refresh logs `[events]
+  `builder_data.lab_ca_parser` (a payout without a stated amount refuses the gap, and so does a buyback's record date:
+  VAML, 29 Dec 2026, a tender offer at Rs 425 against a price of Rs 348); the 08:55 refresh logs `[events]
   ex-dividend / ex-rights today: ..`. The lab's gap studies kept such days in (`stratlab/regular_batch5.py`: it biases
   long fades DOWN), so the tested numbers do not come from them. Not covered: a position HELD over an ex-date is not
   credited with the dividend (`attn_on`, `pead_h60`, builder swing: their results are slightly understated).

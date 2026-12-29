@@ -205,7 +205,7 @@ def touch_text(t: dict) -> str:
 
 
 EX_DATE_GUARD = ("only with VALIDATED_EX_DATE_GUARD (default off): no entry when the gap is only the dividend or rights "
-                 "value paid out that morning (skip 'ex_date')")
+                 "value paid out that morning, or on a buyback's record date (skip 'ex_date')")
 
 
 def plan_side(planned: tuple) -> int:

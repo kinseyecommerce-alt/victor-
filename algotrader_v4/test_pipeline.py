@@ -4312,6 +4312,7 @@ def t_ex_date_payout_is_no_gap():
             {"symbol": "ABB", "series": "EQ", "subject": "Rights 1:4 @ Premium Rs 48/-", "exDate": day, "faceVal": "2"},
             {"symbol": "TCS", "series": "EQ", "subject": "Rights", "exDate": day, "faceVal": "1"},
             {"symbol": "ITC", "series": "EQ", "subject": "Interim Dividend", "exDate": day, "faceVal": "1"},
+            {"symbol": "WIPRO", "series": "EQ", "subject": "Buy Back", "exDate": day, "faceVal": "2"},          # VAML, 29 Dec
             {"symbol": "SBIN", "series": "N1", "subject": text, "exDate": day, "faceVal": "1000"},            # a bond
             {"symbol": "INFY", "series": "EQ", "subject": "Annual General Meeting", "exDate": day, "faceVal": "5"}]
     with _patch.object(_ec_va, "_price_actions", {}), _patch.object(_ec_va, "_entitlements", {}), \
@@ -4321,9 +4322,10 @@ def t_ex_date_payout_is_no_gap():
         assert ent("GAIL", 186.5) == 5.0 and ent("GAIL", 186.5, date(2026, 11, 12)) == 0.0 and ent("ACC", 900.0) == 3.5
         assert ent("ABB", 100.0) == 10.0 and ent("ABB", 40.0) == 0.0                      # 1 x (100 - 50) / 5; under water
         assert ent("TCS", 100.0) is None and ent("ITC", 100.0) is None                    # no terms / no amount stated
+        assert ent("WIPRO", 250.0) is None and ent("WIPRO", 250.0, date(2026, 11, 12)) == 0.0         # a buyback
         assert ent("SBIN", 100.0) == 0.0 and ent("INFY", 100.0) == 0.0 and not _ec_va._price_actions
         assert _ec_va.entitlements_text(_D_va) == (          # the 08:55 log line
-            "ABB rights 1:4 @ 50.00, ACC Rs 3.50, GAIL Rs 5.00, ITC ?, TCS ?"), _ec_va._entitlements
+            "ABB rights 1:4 @ 50.00, ACC Rs 3.50, GAIL Rs 5.00, ITC ?, TCS ?, WIPRO buyback"), _ec_va._entitlements
         assert _ec_va.entitlements_text(date(2026, 11, 12)) == ""
         with _patch.object(_ec_va, "entitlement", side_effect=RuntimeError("x")):
             assert ent("GAIL", 186.5) == 0.0                                              # never raises into an entry
