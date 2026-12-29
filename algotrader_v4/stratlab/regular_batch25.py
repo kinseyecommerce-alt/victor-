@@ -13,8 +13,8 @@ DATA    regular_batch21's price panel (NSE daily files from 2012-01, EQ prices, 
         (the latest file dated on or before the session of the move). An announcement carries the company's symbol of today:
         it is matched through every symbol the company ever had, then through its ISIN. The feed still holds the companies that
         have left the exchange since (checked on the 500 most traded shares of early 2012: 491 found at once, the others had been
-        renamed or did not file with NSE). A filing counts from the time it was published where the feed has that time (since
-        2020; later by more than an hour in under 1 % of the rows, and those leave an S mark at their first time too).
+        renamed or did not file with NSE). A filing counts from the time it was published where the feed has that time (from
+        2020-21 on; later by more than an hour in under 1 % of the rows, and those leave an S mark at their first time too).
 KINDS   every announcement has a kind, sorted by kind_class into five groups. The table was written from the names of the 468
         kinds and samples of their texts, before any price was read:
           R  results: financial results, the outcome of a board meeting, audit reports; also the day of a board meeting that
