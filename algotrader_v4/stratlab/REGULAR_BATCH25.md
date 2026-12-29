@@ -66,8 +66,8 @@ the other columns start at that open.
 - **Order wins are paid at the open.** From the open to the close the share gives back 0.44 % on average before slippage, and it
   did so in every one of the 14 years. The opposite trade is no idea either: 0.30 % slippage and 0.08 % costs leave nothing of it.
 - **Only results drift on, in both directions and in both periods.** The rises are what `pead_h60` already trades. The falls were
-  tested as a 20-session short in futures (event study, `README.md`: PF 1.02 and 0.94, failed); before costs and in all 500
-  shares they look better, but most of those shares have no future to sell.
+  tested as a 20-session short in futures (event study, `README.md`: PF 0.94 and, on other years, 1.02: failed); before costs
+  and in all 500 shares they look better, but most of those shares have no future to sell.
 - The best of the 14, NONE_UP_DAY, wins in 7 of 14 years.
 
 ## Checks made after the result
@@ -75,8 +75,9 @@ the other columns start at that open.
 - The files are those of the earlier batches: batch 16's CR_DAY and SU_DAY, run on them up to 14 Dec 2026, give 3,493 and 6,348
   trades (published 3,492 and 6,345), -8.4 L and -3.7 L (-8.6 L and -3.4 L), and the same 513 new listings. The rest of the
   difference is the set of days: this one has all 19 weekend sessions since 2012, the earlier one had few of them.
-- The largest losses were compared with the exchange's printed prices: RUSHIL, 26 Feb 2013 (171.80; one price a day at the lower
-  limit until 41.00 on 1 Apr), FRETAIL, 12 Mar 2020 (212.60; sold at 60.70 on 9 Apr). They are real.
+- The largest losses were compared with the exchange's printed prices, and they are real. RUSHIL closed at 171.80 on 26 Feb 2013,
+  was bought at 137.45 the next morning, then had one price a day at its lower limit and could be sold at 41.00 on 1 Apr. FRETAIL
+  closed at 212.60 on 12 Mar 2020, was bought at 170.10 and could be sold at 60.70 on 9 Apr.
 - Trades that could not be closed any more (suspended, or locked at the lower limit for 21 sessions or up to the end of the data;
   booked at half the last price): 10, 8 and 5 in the three NONE_DN rules (raw -5.0, -4.8 and -3.0 L), 2 in NEWS_UP_20, 1 each in
   NONE_UP_5_S and QUERY_DN_5. Without them every one of these rules still loses.
