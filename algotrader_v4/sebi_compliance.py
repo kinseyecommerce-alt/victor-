@@ -87,8 +87,9 @@ _STRATEGY_DISCLOSURES: dict[str, dict] = {
                        "09:20; the 10 largest |gap| per day (ties by symbol), Rs 1 lakh each",
         "instruments": "NSE equities (MIS)",
         "order_types": ["MARKET (pre-open, filled at the auction price)", "LIMIT (marketable exit)"],
-        "holding_period": "5 minutes (09:15 to 09:20)",
-        "risk_controls": "No stop or target (as tested); per-agent daily loss stop and drawdown kill",
+        "holding_period": "5 minutes (09:15 to 09:20); with the optional trailing stop winners are held to 15:15 at most",
+        "risk_controls": "No stop or target before 09:20 (as tested); optional 2 % trailing stop on the winners after it "
+                         "(off by default); per-agent daily loss stop and drawdown kill",
         "parameters": {"min_gap": 0.03, "max_gap": 0.20, "max_per_day": 10, "notional": 100000, "exit": "09:20"},
     },
     "vrp_winged": {

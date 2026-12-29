@@ -4,7 +4,9 @@ came from the REGULAR studies (10-25 Dec 2026). Research-data step, run by hand;
 
     python lab_drift_build.py --b20 <regular_batch20 result> --b9 <regular_batch9 result> --sensex <regular_sensex result>
                               --b5 <regular_batch5 result> --split <regular_split_short result>
-                              --b21 <regular_batch21 result> [--out lab_drift.json]
+                              --b21 <regular_batch21 result>
+                              --b24 <regular_batch24 result> --b24-days <its work directory's rows.json> [--out lab_drift.json]
+    A result file that is not given keeps its strategies' present entries (--sensex needs --b20 for the calendar).
 
 WHY (27 Dec 2026): lab_risk.json covers the 7 agents of the first lab. The 19 agents added later had nothing to be compared
 with, so the monitor could not warn when one of them stopped behaving as tested.
@@ -21,6 +23,10 @@ Each result file is the study's own `--out` (trades at the study's size and cost
   --b5      stratlab/regular_batch5.py: GF3_8, one row a stock and day
   --split   stratlab/regular_split_short.py: SP_D1_5, one row a stock and day
   --b21     stratlab/regular_batch21.py: BANIN_S, one row a stock and day
+  --b24     stratlab/regular_batch24.py: auc_fade with its trailing stop (RUN_2), one row a stock and day at the study's
+            Rs 50 lakh a trade, here divided by 50 = the agent's Rs 1 lakh at scale 1.0; --b24-days = the study's sessions.
+            Used only while VALIDATED_AUCTION_TRAIL_PCT is on (the agent's LAB_ID is then AUC-FADE-2PCT-RUN_2); the
+            present 09:20 exit keeps its lab_risk.json reference
 AF2_HALF (gap_half) ran on the server (open_scalp_job.py), which kept no trade table: its entry holds only what the study's
 own log line gives (stratlab/OPEN_SCALP.md), so that agent is checked for trade frequency and entry slippage only.
 `builder/promoted` (bld_promoted) has no entry: it is not one rule; the builder's forward family follows each of its rules.
@@ -60,7 +66,7 @@ from stratlab import regular_swing as RS
 from stratlab import robustness as R
 
 HORIZON, MEAN_BLOCK, WINDOW = 726, 10.0, 20
-FILES = ("b20", "b9", "sensex", "b5", "split", "b21")            # the result files, one argument each
+FILES = ("b20", "b9", "sensex", "b5", "split", "b21", "b24")     # the result files, one argument each
 OPT_FILL = ("sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; "
             "a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)")
 OPT = {"cal": "nifty", "bet": "day", "fixed_size": True, "slip": 100.0, "floor": 0.05, "fill": OPT_FILL}
@@ -96,6 +102,10 @@ SOURCES = {
                 "fixed_size": False, "slip": 10.0, "study": "stratlab/REGULAR_BATCH21.md",
                 "fill": "short at the official open, cover at the official close, 10 bps slippage a side (live: the bid "
                         "at 09:15:05, out at 15:15)"},
+    "AUC-FADE-2PCT-RUN_2": {"src": "b24", "table": ("auc_fade", "RUN_2"), "cal": "b24", "size": 50.0, "bet": "row",
+                            "fixed_size": False, "slip": 5.0, "study": "stratlab/REGULAR_BATCH24.md",
+                            "fill": "entry = the 09:15 bar's open, exit = the 09:20 bar's open, or for a winner the open of "
+                                    "the bar after the one that reached the stop / the 15:15 bar's open, 5 bps slippage a side"},
 }
 # open_scalp/v1's own log line of 23 Dec 2026 (the study kept no trade table): 13,156 trades in 2,705 sessions
 # 2016-01-01..2026-12-22, net Rs 13,389,623 = Rs 1,017.8 a trade at Rs 5 lakh a trade
@@ -142,16 +152,32 @@ def stats(nets, daily, n_mc: int = 2000, sessions: int | None = None) -> dict:
             "horizon": int(min(HORIZON, len(daily)))}
 
 
-def _report_row(rep: dict, rid: str) -> dict:
-    return next((r for r in rep.get("results") or [] if r.get("id") == rid), {})
+def _report_row(rep: dict, spec: dict) -> dict:
+    """The study's own total of this rule, to check the table against."""
+    rid = spec["table"][1]
+    if spec["cal"] == "b24":
+        r = ((rep["strategies"].get(spec["table"][0]) or {}).get("versions") or {}).get(rid) or {}
+        return {"trades": r["trades"], "net": r["net"] / spec["size"]} if r else {}
+    return (rep.get("refs") or {}).get(rid) or next((r for r in rep.get("results") or [] if r.get("id") == rid), {})
 
 
 def series(spec: dict, files: dict) -> tuple[list, list, str, str, int]:
     """(net per bet in time order, net per session with the days without a trade as 0, first day, last day, the
     study's own number of sessions)."""
     j = files[spec["src"]]
-    rows = j[spec["table"][0]][spec["table"][1]]
     rep = j["report"]
+    if spec["cal"] == "b24":                                 # rows = [strategy, symbol, day, {version: {"net": ..}}]
+        cal = [f"{d // 10000}-{d // 100 % 100:02d}-{d % 100:02d}" for d in j["days"]]
+        ses = rep["sessions"][spec["table"][0]]              # [first, first of FINAL, last, number]
+        if [cal[0], cal[-1], len(cal)] != [ses[0], ses[2], ses[3]]:
+            raise ValueError(f"{spec['table'][0]}: the list of sessions is not the study's ({ses})")
+        pos, daily = {d: i for i, d in enumerate(cal)}, [0.0] * len(cal)
+        rows = sorted((t[2], t[1], float(t[3][spec["table"][1]]["net"]) / spec["size"]) for t in j["rows"]
+                      if t[0] == spec["table"][0])
+        for d, _s, net in rows:
+            daily[pos[d]] += net
+        return [net for _d, _s, net in rows], daily, cal[0], cal[-1], len(cal)
+    rows = j[spec["table"][0]][spec["table"][1]]
     if spec["cal"] == "j":                                   # stock studies: `j0` = the session's index, WARM = the first
         ses = rep["sessions"]
         n, first, last = (ses, rep["first"], rep["last"]) if isinstance(ses, int) else (ses[2], ses[0], ses[1])
@@ -182,10 +208,11 @@ def build(files: dict, n_mc: int = 2000, log=print) -> dict:
     out = {"built": date.today().isoformat(), "horizon": HORIZON,
            "source": "the regular studies' own result files, study size and costs (lab_drift_build.py)", "strategies": {}}
     for lab_id, spec in SOURCES.items():
+        if spec["src"] not in files:
+            continue
         nets, daily, first, last, sessions = series(spec, files)
         st = stats(nets, daily, n_mc, sessions)
-        rep = files[spec["src"]]["report"]
-        was = (rep.get("refs") or {}).get(spec["table"][1]) or _report_row(rep, spec["table"][1])
+        was = _report_row(files[spec["src"]]["report"], spec)
         if not was:                                          # the table must be the one the study reported on
             raise ValueError(f"{lab_id}: the study's report has no row for {spec['table'][1]}")
         if int(was["trades"]) != st["trades"] or abs(float(was["net"]) - st["net_total"]) > 1.0:
@@ -206,15 +233,23 @@ def build(files: dict, n_mc: int = 2000, log=print) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     for k in FILES:
-        ap.add_argument(f"--{k}", required=True)
+        ap.add_argument(f"--{k}")
+    ap.add_argument("--b24-days")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab_drift.json"))
     ap.add_argument("--mc", type=int, default=2000)
     a = ap.parse_args(argv)
     files = {}
     for k in FILES:
-        with open(getattr(a, k)) as fh:
-            files[k] = json.load(fh)
+        if getattr(a, k):
+            with open(getattr(a, k)) as fh:
+                files[k] = json.load(fh)
+    if "b24" in files:
+        with open(a.b24_days) as fh:
+            files["b24"]["days"] = json.load(fh)["cal"]
     res = build(files, a.mc)
+    if len(files) < len(FILES):
+        with open(a.out) as fh:
+            res["strategies"] = {**json.load(fh)["strategies"], **res["strategies"]}
     with open(a.out, "w") as fh:
         json.dump(res, fh, indent=1, sort_keys=True)
     print("written", a.out)

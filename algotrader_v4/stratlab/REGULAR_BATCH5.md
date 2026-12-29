@@ -50,3 +50,40 @@ Reproduce (the data stays in the scratchpad and is never committed):
 
     cd algotrader_v4
     python -m stratlab.regular_batch5 <yahoo json dir> --out rb5.json
+
+## Does the profit need the opening price? (checked 28 Dec 2026; no rule changed)
+
+Asked after the owner's "1.5 cr made 35 k, find mistakes" (28 Dec): the study enters AT the official open, the paper
+agent `gap_close` decides about five seconds after that price printed, and a real order would trade at the market's
+price of that moment. `stratlab/regular_batch5_open.py` reads the study's own trades again on the same bars. It tests
+no rule, so N does not change.
+
+GF3_8, all 3,303 trades:
+
+| | Trades | Net | A trade |
+|---|---:|---:|---:|
+| the open was the day's best price for the trade (within 0.1 % of the low for a long, of the high for a short) | 746 (23 %) | +22.85 L | Rs 3,063 |
+| every other trade | 2,557 | **-2.84 L** | -Rs 111 |
+
+| Every entry worse than the open by | Net | PF | FINAL net | FINAL PF | Years positive |
+|---|---:|---:|---:|---:|---|
+| 0 (as tested) | +20.01 L | 1.55 | +3.99 L | 1.43 | 14 of 14 |
+| 0.1 % | +16.72 L | 1.44 | +3.07 L | 1.32 | 14 of 14 |
+| 0.2 % | +13.43 L | 1.34 | +2.15 L | 1.21 | 12 of 14 |
+| 0.3 % | +10.15 L | 1.25 | +1.22 L | 1.12 | 12 of 14 |
+| 0.5 % | +3.57 L | 1.08 | **-0.62 L** | 0.95 | 7 of 14 |
+
+The two wider bands are more fragile: GF2_5's FINAL net is gone at 0.2 % (-0.11 L) and GF1_3's at 0.1 % (-3.35 L); the
+trades that opened at the day's best price make 137 % and 183 % of their profit.
+
+- **All of GF3_8's profit, and more, comes from the 23 % of trades that opened at the best price of the day.** On
+  exactly those days a later order can only get a worse price. The other 77 % of the trades lose money together.
+- GF3_8 still passes the study's FINAL gate (PF >= 1.10) with every entry 0.3 % worse and fails with 0.5 %. So the
+  rule is real only if the fill a few seconds after the open is, on average, within about 0.3 % of the opening price.
+- The paper agents book these entries AT the opening price. From 28 Dec 2026 `auc_fade`, `gap_close`, `gap_half` and
+  the builder's opening entries record the market's touch at the moment of the order next to it (`touch_px`,
+  `touch_cost_bps`, `touch_cost_rs` in the ledger; `validated_base.touch_of`), and the 15:35 log lines show each
+  agent's day both ways. That measurement, not this table, decides which row live trading is in.
+- Until it is known, `gap_close` should not be made bigger on the strength of its "0.6 % a trade".
+
+Reproduce: `python -m stratlab.regular_batch5_open <yahoo json dir>`

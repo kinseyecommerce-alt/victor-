@@ -3649,6 +3649,110 @@ run("GF3_8: auction entry, held through the square-off, 15:15 exit; off by defau
 run("GF3_8: registered (candidate, master flag off), 09:15 / 15:15 jobs",              t_gfc_registered_and_scheduled)
 
 
+def t_touch_measured_next_to_opening_price_entries():
+    """28 Dec 2026: an entry booked AT the opening price is decided seconds after that price printed, so it also
+    records what a real order sent at that moment would pay (the quote's ask for a buy, its bid for a sell). A
+    measurement only: picks, sizes and fills are unchanged; the position and its ledger row carry the touch and the
+    rupees it would have cost; a quote without a touch records nothing."""
+    from agents.validated_base import touch_of as _touch_of, touch_text as _touch_text
+    assert _touch_of({"bid": 99.5, "ask": 100.5, "ltp": 100.2}, "BUY", 100.0) == {
+        "touch_px": 100.5, "touch_cost_bps": 50.0, "ltp_px": 100.2}
+    assert _touch_of({"bid": 99.5, "ask": 100.5}, "SELL", 100.0) == {"touch_px": 99.5, "touch_cost_bps": 50.0}
+    assert _touch_of({"bid": 100.2, "ask": 100.4}, "SELL", 100.0)["touch_cost_bps"] == -20.0   # sold above the open
+    assert _touch_of({"bid": 0.0, "ask": 0.0, "ltp": 100.0}, "BUY", 100.0) == {}               # no touch: nothing
+    assert _touch_of(None, "BUY", 100.0) == {} and _touch_of({"ask": 100.5}, "BUY", 0.0) == {}
+    assert _touch_of({"ask": "x"}, "BUY", 100.0) == {} and _touch_of(["ask", 100.5], "BUY", 100.0) == {}
+    assert _touch_of({"ask": float("nan")}, "BUY", 100.0) == {} and _touch_of({"bid": float("inf")}, "SELL", 100.0) == {}
+    assert _touch_of({"bid": 99.5, "ask": 100.5, "ltp": float("nan")}, "BUY", 100.0) == {
+        "touch_px": 100.5, "touch_cost_bps": 50.0}                                  # a measurement never raises
+    assert _touch_text({}) == "" and "+50.0 bps" in _touch_text({"touch_px": 100.5, "touch_cost_bps": 50.0})
+    want = {"ABB": (103.9, 9.6), "ADANIENT": (190.5, 26.3), "AMBUJACEM": (46.9, -21.3)}
+    opens = dict(_VA_OPEN, ABB=_va_q(104.0, 103.9, 104.1), ADANIENT=_va_q(190.0, 189.8, 190.5),
+                 AMBUJACEM=_va_q(47.0, 46.8, 46.9))
+    # auc_fade: same three orders at the opening price as without a touch; the touch rides in the position
+    with _va_env(_va_at(_D_va, 9, 15, 5), _VA_PC, opens) as (a, clock):
+        assert asyncio.run(a.enter()) == {"entered": 3, "planned": 3}
+        ins = {o["tradingsymbol"]: o for o in _va_orders("VAL-AUC-IN")}
+        assert {k: (o["transaction_type"], o["quantity"], o["price"], o["average_price"]) for k, o in ins.items()} == {
+            "ABB": ("SELL", 961, 104.0, 104.0), "ADANIENT": ("BUY", 526, 190.0, 190.0),
+            "AMBUJACEM": ("BUY", 2127, 47.0, 47.0)}
+        got = {x.symbol: (x.meta["touch_px"], x.meta["touch_cost_bps"]) for x in a.positions()}
+        assert got == want, got
+        assert any(e["symbol"] == "ABB" and "touch 103.9 (+9.6 bps vs the open)" in e["reason"] for e in a.day_log)
+    with _va_env(_va_at(_D_va, 9, 15, 5), _VA_PC, _VA_OPEN) as (a, clock):           # quotes without a bid / ask
+        assert asyncio.run(a.enter()) == {"entered": 3, "planned": 3}
+        assert all(set(x.meta) == {"gap", "rank"} for x in a.positions()), [x.meta for x in a.positions()]
+    # gap_close: entry -> 15:15 exit; the ledger row carries the touch and what it would have cost in rupees
+    ag = _gfc.GapCloseAgent()
+    clock_ref = []
+
+    def quotes(ins):
+        if clock_ref[0].t.time() < time(15, 15):
+            return {s: opens[s] for s in ins if s in opens}
+        out = {"ABB": _va_q(103.0, 102.9, 103.1), "ADANIENT": _va_q(195.0, 194.9, 195.1),
+               "AMBUJACEM": _va_q(48.0, 47.9, 48.1)}
+        return {s: out[s] for s in ins if s in out}
+    with _va_env(_va_at(_D_va, 9, 15, 5), _VA_PC, quotes, agent=ag) as (a, clock):
+        clock_ref.append(clock)
+        old = settings.validated_gap_close_enabled
+        _bs_va.set_agent_enabled("gap_close", True)
+        with _patch.object(_gfc, "now_ist", clock), _patch.object(_gfc, "_sleep", lambda s: asyncio.sleep(0)):
+            try:
+                settings.validated_gap_close_enabled = True
+                assert asyncio.run(a.enter()) == {"entered": 3, "planned": 3}
+                assert {x.symbol: (x.meta["touch_px"], x.meta["touch_cost_bps"]) for x in a.positions()} == want
+                clock.t = _va_at(_D_va, 15, 15, 0)
+                assert asyncio.run(a.exit()) == {"closed": 3, "open": 0}
+                rows = {t["symbol"]: t for t in _perf_va.trades if t["strategy"] == "gap_close"}
+                assert {k: (t["touch_px"], t["touch_cost_bps"], t["touch_cost_rs"]) for k, t in rows.items()} == {
+                    "ABB": (103.9, 9.6, 96.1), "ADANIENT": (190.5, 26.3, 263.0), "AMBUJACEM": (46.9, -21.3, -212.7)}, rows
+                assert (rows["ABB"]["exit"], rows["ADANIENT"]["exit"], rows["AMBUJACEM"]["exit"]) == (103.1, 194.9, 47.9)
+            finally:
+                settings.validated_gap_close_enabled = old
+
+
+def t_day_breakdown_and_scoreboard_lines():
+    """28 Dec 2026: the 15:35 job writes the day's result per agent to the log (it was Telegram only): closed trades,
+    money traded, net, the net with opening-price entries re-priced at their measured touch, open positions."""
+    import platform_scheduler as _ps_d
+    p, _ = _fresh_perf()
+    day = _perf_mod.now_ist().date().isoformat()
+    p.record_trade("auc_fade", "ABB", "SELL", 100, 104.0, 150.0, exit_price=102.5, cost_kind="equity_mis",
+                   extra={"touch_cost_rs": 40.0})
+    p.record_trade("auc_fade", "ACC", "BUY", 50, 200.0, -100.0, exit_price=198.0, cost_kind="equity_mis",
+                   extra={"touch_cost_rs": -10.0})
+    p.record_trade("attn_on", "NHPC", "BUY", 1000, 80.0, 500.0, exit_price=80.5, cost_kind="equity_cnc")
+    p.trades.append({"t": "2026-01-01T10:00:00+05:30", "strategy": "auc_fade", "symbol": "OLD", "qty": 1, "entry": 1.0,
+                     "gross": 9e9, "cost": 0.0, "net": 9e9})                                   # another day: left out
+    b = p.day_breakdown(day)
+    assert set(b) == {"auc_fade", "attn_on", "_total"}, b
+    af, tot = b["auc_fade"], b["_total"]
+    assert (af["trades"], af["wins"], af["traded"], af["touch_trades"], af["touch_cost_rs"]) == (2, 1, 20_400.0, 2, 30.0)
+    assert af["net"] == round(sum(t["net"] for t in p.trades if t["strategy"] == "auc_fade" and t["t"][:10] == day), 2)
+    assert (tot["trades"], tot["traded"], tot["touch_trades"]) == (3, 100_400.0, 2)
+    assert b["attn_on"]["touch_trades"] == 0 and p.day_breakdown("1999-01-01") == {}
+    marks = {"attn_on": {"n": 2, "unrealised": 1234.5, "unmarked": 1}, "vrp_naked": {"n": 2, "unrealised": -50.0,
+                                                                                    "unmarked": 0}}
+    lines = _ps_d.scoreboard_lines(b, day, marks)
+    assert len(lines) == 4 and lines[-1].startswith(f"{day} ALL AGENTS: 3 closed trade(s), 2 won"), lines
+    assert lines[0].startswith(f"{day} attn_on: 1 closed trade(s), 1 won, Rs 80,000 traded, net Rs "), lines[0]
+    assert "open: 2 position(s), unrealised Rs +1,234 (1 without a price)" in lines[0], lines[0]   # best net first
+    la = next(x for x in lines if " auc_fade: " in x)
+    assert f"at the entry touch Rs {af['net'] - 30.0:+,.0f} (2 of 2 entries measured)" in la, la
+    assert next(x for x in lines if " vrp_naked: " in x).endswith(
+        "vrp_naked: no closed trade | open: 2 position(s), unrealised Rs -50"), lines
+    assert "open: 4 position(s), unrealised Rs +1,184 (1 without a price)" in lines[-1], lines[-1]
+    assert _ps_d.scoreboard_lines({}, day) == [f"{day} ALL AGENTS: no closed trade"]
+    src = Path(_ps_d.__file__).read_text()
+    assert "scoreboard_lines(performance.day_breakdown(" in src and 'logger.info("[scoreboard] {}", line)' in src
+
+
+run("opening-price entries record the market's touch (auc_fade, gap_close): decisions unchanged, ledger carries it",
+    t_touch_measured_next_to_opening_price_entries)
+run("15:35 scoreboard: the day's result per agent in the log (closed, traded, net, at the touch, open)",
+    t_day_breakdown_and_scoreboard_lines)
+
+
 # ── SP_D1_5 intraday short after a split (agents/candidate_splitshort.py, REGULAR_BATCH17.md) ──
 import agents.candidate_splitshort as _sps
 import stratlab.regular_split_short as _RSS
@@ -4190,6 +4294,117 @@ def t_gfh_registered_and_scheduled():
 run("AF2_HALF: picks and exits = open_scalp's rule (200 random days), pinned",          t_gfh_equals_the_study)
 run("AF2_HALF: auction entry, half-gap target on completed bars, 09:30 exit; off by default", t_gfh_enter_target_and_0930_exit)
 run("AF2_HALF: registered (candidate, master flag off), 09:15 / check / 09:30 jobs",    t_gfh_registered_and_scheduled)
+
+
+def t_ex_date_payout_is_no_gap():
+    """29 Dec 2026: a share opens lower by the dividend (or the rights value) it pays out that morning. GAIL, 22 Dec
+    2026: 186.50 -> 181.00 = -2.95 %, of which Rs 5 dividend: -0.28 % without it, and auc_fade bought Rs 50 lakh of it.
+    With VALIDATED_EX_DATE_GUARD the opening-gap agents refuse exactly those picks; every other pick, price, quantity
+    and exit stays as it is, and off (the default) nothing changes."""
+    from agents.validated_base import payout_only as _payout_only, plan_side as _plan_side
+    assert type(settings).model_fields["validated_ex_date_guard"].default is False
+    # 1) the exchange's texts -> what leaves the price, read by the lab's own parser
+    day, text = "13-Nov-2026", "Interim Dividend - Rs 5 Per Share"
+    feed = [{"symbol": "GAIL", "series": "EQ", "subject": text, "exDate": day, "faceVal": "10"},
+            {"symbol": "GAIL", "series": "EQ", "subject": text, "exDate": day, "faceVal": "10"},          # listed twice
+            {"symbol": "ACC", "series": "EQ", "exDate": day, "faceVal": "10",
+             "subject": "Dividend - Rs 2 Per Share/Special Dividend - Rs 1.50 Per Share"},
+            {"symbol": "ABB", "series": "EQ", "subject": "Rights 1:4 @ Premium Rs 48/-", "exDate": day, "faceVal": "2"},
+            {"symbol": "TCS", "series": "EQ", "subject": "Rights", "exDate": day, "faceVal": "1"},
+            {"symbol": "ITC", "series": "EQ", "subject": "Interim Dividend", "exDate": day, "faceVal": "1"},
+            {"symbol": "WIPRO", "series": "EQ", "subject": "Buy Back", "exDate": day, "faceVal": "2"},          # VAML, 29 Dec
+            {"symbol": "SBIN", "series": "N1", "subject": text, "exDate": day, "faceVal": "1000"},            # a bond
+            {"symbol": "INFY", "series": "EQ", "subject": "Annual General Meeting", "exDate": day, "faceVal": "5"}]
+    with _patch.object(_ec_va, "_price_actions", {}), _patch.object(_ec_va, "_entitlements", {}), \
+         _patch.object(_ec_va, "_loaded_at", None):
+        _ec_va._parse_corporate_actions(feed)
+        ent = lambda s, pc, d=_D_va: _vd.entitlement(s, d, pc)                            # noqa: E731
+        assert ent("GAIL", 186.5) == 5.0 and ent("GAIL", 186.5, date(2026, 11, 12)) == 0.0 and ent("ACC", 900.0) == 3.5
+        assert ent("ABB", 100.0) == 10.0 and ent("ABB", 40.0) == 0.0                      # 1 x (100 - 50) / 5; under water
+        assert ent("TCS", 100.0) is None and ent("ITC", 100.0) is None                    # no terms / no amount stated
+        assert ent("WIPRO", 250.0) is None and ent("WIPRO", 250.0, date(2026, 11, 12)) == 0.0         # a buyback
+        assert ent("SBIN", 100.0) == 0.0 and ent("INFY", 100.0) == 0.0 and not _ec_va._price_actions
+        assert _ec_va.entitlements_text(_D_va) == (          # the 08:55 log line
+            "ABB rights 1:4 @ 50.00, ACC Rs 3.50, GAIL Rs 5.00, ITC ?, TCS ?, WIPRO buyback"), _ec_va._entitlements
+        assert _ec_va.entitlements_text(date(2026, 11, 12)) == ""
+        with _patch.object(_ec_va, "entitlement", side_effect=RuntimeError("x")):
+            assert ent("GAIL", 186.5) == 0.0                                              # never raises into an entry
+        with _patch.object(_ec_va, "_parse_entitlements", side_effect=RuntimeError("x")):
+            _ec_va._parse_corporate_actions(feed + [{"symbol": "BEL", "series": "EQ", "subject": "Bonus 1:1", "exDate": day}])
+            assert "BEL" in _ec_va._price_actions and _ec_va._entitlements == {}          # the split / bonus list still loads
+
+    # 2) the three opening-gap agents. AMBUJACEM: only a dividend; ADANIENT: a dividend AND a real gap; ADANIPORTS: a
+    #    rights issue without terms; ABB opens up; DLF: a payout, no gap in the raw prices either; TCS: nothing
+    pcs = {"AMBUJACEM": 186.5, "ADANIENT": 200.0, "ADANIPORTS": 100.0, "ABB": 100.0, "DLF": 100.0, "TCS": 100.0}
+    opens = {"AMBUJACEM": _va_q(180.0), "ADANIENT": _va_q(186.0), "ADANIPORTS": _va_q(96.0), "ABB": _va_q(104.0),
+             "DLF": _va_q(99.0), "TCS": _va_q(95.0)}
+    paid = {"AMBUJACEM": [(_D_va, "dividend", 5.0)], "ADANIENT": [(_D_va, "dividend", 4.0)],
+            "ADANIPORTS": [(_D_va, "rights", None)], "DLF": [(_D_va, "dividend", 5.0)],
+            "TCS": [(date(2026, 11, 12), "dividend", 5.0)]}                               # yesterday's ex-date: no matter
+    fake, real = {"AMBUJACEM", "ADANIPORTS"}, {"ADANIENT", "ABB", "TCS"}
+
+    def book(a):
+        return {x.symbol: (x.side, x.qty, x.entry_px) for x in a.positions()}
+
+    def three(name, module, make, flag, exit_at):
+        """One agent: the guard off, on, on without any payout; its exit with the guard switched on after the entry."""
+        got = {}
+        for case, on, ents in (("off", False, paid), ("on", True, paid), ("on, no payout", True, {}), ("late", False, paid)):
+            with _va_env(_va_at(_D_va, 9, 15, 5), pcs, opens, agent=make()) as (a, clock):
+                old = getattr(settings, flag)
+                old_en = _bs_va.is_agent_enabled(name)
+                _bs_va.set_agent_enabled(name, True)
+                extra = [_patch.object(module, "now_ist", clock), _patch.object(settings, "validated_ex_date_guard", on),
+                         _patch.object(_ec_va, "_entitlements", ents)]
+                if module is not _va:
+                    extra.append(_patch.object(module, "_sleep", lambda s: asyncio.sleep(0)))
+                if module is _gfh:
+                    extra += [_patch.object(_gfh, "universe", lambda: sorted(pcs)),
+                              _patch.object(_gfh, "prev_closes", lambda names, d: dict(pcs)),
+                              _patch.object(_gfh, "day_minutes", lambda sym, d: None)]
+                try:
+                    for x in extra:
+                        x.start()
+                    setattr(settings, flag, True)
+                    asyncio.run(a.enter())
+                    got[case] = book(a)
+                    got[case + " why"] = {e["symbol"]: e["reason"] for e in a.day_log
+                                          if e["outcome"] == "skip" and e["reason"].startswith("ex_date")}
+                    if case == "on" and module is _va:       # 15:40: the day re-planned from its bars, the same guard
+                        for s in pcs:
+                            _vd._cache["symbols"][s].append(_vd.SessionSummary(
+                                20261113, 375, 1e6, opens[s]["open"], 555, opens[s]["open"]))
+                        assert a.parity_audit()["match"] and not a.deviations, a.day_state()["parity_audit"]
+                    if case == "late":                       # entered with the guard off: the exit never asks it
+                        settings.validated_ex_date_guard = True
+                        clock.t = _va_at(_D_va, *exit_at)
+                        assert asyncio.run(a.exit())["open"] == 0 and not a.positions(), (name, a.positions())
+                finally:
+                    setattr(settings, flag, old)
+                    _bs_va.set_agent_enabled(name, old_en)
+                    for x in reversed(extra):
+                        x.stop()
+        assert set(got["off"]) == fake | real and got["off why"] == {}, (name, got)
+        assert got["on"] == {s: v for s, v in got["off"].items() if s in real}, (name, got)   # same side, size, price
+        assert set(got["on why"]) == fake and got["on, no payout"] == got["off"], (name, got)
+        assert got["on why"]["AMBUJACEM"] == ("ex_date: Rs 5.00 a share paid out today, gap -3.49% is -0.83% without it")
+        assert got["on why"]["ADANIPORTS"] == "ex_date: a payout today without a stated amount", got
+    three("auc_fade", _va, AuctionFadeAgent, "validated_auction_enabled", (9, 20, 0))
+    three("gap_close", _gfc, _gfc.GapCloseAgent, "validated_gap_close_enabled", (15, 15, 0))
+    three("gap_half", _gfh, _gfh.GapHalfAgent, "validated_gap_half_enabled", (9, 30, 5))
+
+    # 3) GAIL's own numbers under auc_fade's live 2 % rule, and IOC's Rs 3 on 30 Dec 2026
+    side = lambda px, lo: (lambda c: _plan_side(plan_auction([AuctionInput("X", c, px)], lo)))    # noqa: E731
+    with _patch.object(settings, "validated_ex_date_guard", True), _patch.object(_ec_va, "_entitlements", {
+            "GAIL": [(date(2026, 12, 22), "dividend", 5.0)], "IOC": [(date(2026, 12, 30), "dividend", 3.0)]}):
+        assert "gap -2.95% is -0.28% without it" in _payout_only("GAIL", date(2026, 12, 22), 186.5, 181.0, side(181.0, 0.02))
+        assert _payout_only("IOC", date(2026, 12, 30), 147.0, 143.9, side(143.9, 0.02))
+        assert _payout_only("IOC", date(2026, 12, 30), 147.0, 139.0, side(139.0, 0.02)) is None    # -3.5 % without it
+        assert _payout_only("IOC", date(2026, 12, 29), 147.0, 143.9, side(143.9, 0.02)) is None    # not the ex-date
+
+
+run("opening-gap agents: a dividend or rights drop is no gap (guard off = unchanged, exits never asked)",
+    t_ex_date_payout_is_no_gap)
 
 
 # ── review fixes (AUC-FADE): stale store, overlapping job + catch_up ──
@@ -6163,6 +6378,174 @@ run("strangle: never a partial structure (missing leg quote; short rejected afte
 run("strangle: expiry_mismatch, no_contract, lot_mismatch (Kite lot), risk_cap, VIX fallback", t_vs_contract_checks)
 run("strangle: VIX brake (entries only, default off, +25 % over 5 VIX sessions)", t_vs_vix_brake)
 run("builder promoted: option rules trade from the forward plan (15:24, NRML legs, exits never gated)", t_bp_options_live_path)
+
+
+def t_bld_stock_rules_entry_to_exit():
+    """29 Dec 2026 ("test buy sell strategies entry and exit"): the builder's stock rules from the signal to the ledger, a
+    BUY and a SELL on each path - the 09:15 gap rule and the all-day minute rule: the order's side, size and price, the
+    engine's own exit price (target, stop, time), the opposite order of the same quantity, the result after costs. With
+    VALIDATED_EX_DATE_GUARD a pick that is only the day's dividend is refused on both paths, nothing else changes, and
+    a position already open leaves by its rule."""
+    import agents.builder_promoted as _BP
+    from costs import trade_cost as _tc_x
+    from stratlab import builder_engine as _BE
+    from stratlab import builder_live as _BL
+    from agents.strategy_agents import ALL_AGENTS as _ALL
+    import numpy as _np
+    today, yday = date(2026, 12, 22), 20261221
+
+    def bars(*knots):
+        """1-minute bars 09:15..15:29 on straight lines through (minute, price); a bar opens at its minute's price."""
+        tt = _np.arange(555, 930)
+        o = _np.round(_np.interp(tt, [k[0] for k in knots], [k[1] for k in knots]), 2)
+        c = _np.r_[o[1:], o[-1]]
+        return {"tt": tt, "o": o, "h": _np.maximum(o, c), "l": _np.minimum(o, c), "c": c, "v": _np.full(len(tt), 1e3)}
+    flat = bars((555, 100.0), (929, 100.0))
+    day = {"AAA": bars((555, 190.0), (565, 192.0), (929, 192.0)),            # -5 %: BUY, target +0.75 %
+           "BBB": bars((555, 104.0), (565, 105.0), (929, 105.0)),            # +4 %: SELL, stop 0.5 %
+           "CCC": bars((555, 141.0), (929, 141.0)),                          # -6 % with a Rs 3 dividend: a real gap, out 15:15
+           "GAIL": bars((555, 181.0), (929, 181.0)),                         # -2.95 %, -0.28 % without its Rs 5
+           "DDD": bars((555, 100.0), (659, 104.0), (662, 104.0), (680, 106.0), (929, 106.0)),   # +4 % by 10:59: BUY
+           "EEE": bars((555, 100.0), (659, 96.0), (662, 96.0), (680, 94.0), (929, 94.0)),       # -4 %: SELL
+           "FFF": bars((555, 100.0), (659, 96.2), (929, 96.2)),              # -3.8 %, -0.31 % without its Rs 3.50
+           "NIFTY 50": flat, "NIFTY BANK": flat}
+    pcs = {"AAA": 200.0, "BBB": 100.0, "CCC": 150.0, "GAIL": 186.5, "_NIFTY50_min": 100.0}
+    late = {"DDD": 100.0, "EEE": 100.0, "FFF": 100.0, "_NIFTY50_min": 100.0, "_NIFTYBANK_min": 100.0}
+    base = {"agent": "intraday", "mtype": "RISING", "instrument": "STOCKS", "product": "mis", "structure": "",
+            "universe": "NIFTY100", "size": "c10", "exit": ["bracket", 0.005, 1.5]}
+    gap = dict(base, block="gap_fade", params=[["g", 0.01], ["mode", "fade_day"]], entry="o0915")
+    surge = dict(base, block="surge", params=[["x", 0.03], ["mode", "cont"]], entry="o1100")
+    rel = dict(base, block="rel_open30", params=[["x", 0.01], ["mode", "cont"]], entry="o0945", exit=["time", "o1430"])
+    rules = [{"id": "r_gap", "ok": True, "tier": "promoted", "cand": gap, "universe_names": ["AAA", "BBB", "CCC", "GAIL"]},
+             {"id": "r_surge", "ok": True, "tier": "promoted", "cand": surge, "universe_names": ["DDD", "EEE", "FFF"]},
+             {"id": "r_rel", "ok": True, "tier": "promoted", "cand": rel, "universe_names": ["FFF"]}]
+    # the live panel's history: three quiet sessions of the engine's own minute fields
+    cal = [20261217, 20261218, yday]
+    cols = [{s: _BL.today_fields(flat, 100.0, d, 930) for s in late} for d in cal]
+    hist = {"syms": sorted(late), "cal": cal, "special": [],
+            "fields": {k: [[c[s][k] for c in cols] for s in sorted(late)] for k in cols[0]["DDD"]}}
+    plan = {"last_daily": yday, "pending": {}, "minute_hist": hist}
+    paid = {"GAIL": [(today, "dividend", 5.0)], "CCC": [(today, "dividend", 3.0)], "FFF": [(today, "dividend", 3.5)]}
+    prev = {k: getattr(settings, k) for k in ("trading_mode", "paper_data_source", "validated_only", "paper_slippage_bps",
+                                              "validated_builder_promoted_enabled", "validated_ex_date_guard",
+                                              "validated_builder_promoted_max_gross")}
+    prev_en, prev_agent = _bs_va.is_agent_enabled("bld_promoted"), _ALL.get("bld_promoted")
+
+    def session(guard, paid_now, guard_after_entry=None):
+        """The whole day; returns ({symbol: entry facts}, {symbol: ledger row}, why nothing was bought, the agent)."""
+        clk = [_vs_at(today, 9, 15, 5)]
+        p, _ = _fresh_perf()
+
+        def quotes(ins):
+            out = {}
+            for i in ins:
+                s = i.split(":", 1)[1]
+                b, m = day.get(s), clk[0].hour * 60 + clk[0].minute
+                if b is not None:
+                    ltp = float(b["o"][_np.searchsorted(b["tt"], min(m, 929))])
+                    out[s] = {"open": float(b["o"][0]), "ltp": ltp, "bid": round(ltp - 0.05, 2), "ask": round(ltp + 0.05, 2)}
+            return out
+        a = _BP.BuilderPromotedAgent()
+        a.state.running = True
+        _ALL["bld_promoted"] = a
+        settings.trading_mode, settings.paper_data_source, settings.validated_only = "PAPER", "KITE", True
+        settings.validated_builder_promoted_enabled, settings.paper_slippage_bps = True, 5.0
+        settings.validated_builder_promoted_max_gross = 50_000_000.0
+        settings.validated_ex_date_guard = guard
+        _bs_va._agent_enabled["bld_promoted"] = True
+        entered, skipped = [], {}
+        with _patch.object(_BP, "now_ist", side_effect=lambda: clk[0], create=True), \
+             _patch.object(_perf_mod, "now_ist", side_effect=lambda: clk[0]), \
+             _patch.object(_pb, "now_ist", side_effect=lambda: clk[0]), \
+             _patch.object(_perf_mod, "performance", p), \
+             _patch.object(_ec_va, "_entitlements", paid_now), _patch.object(_ec_va, "_price_actions", {}), \
+             _patch.object(_BP.VD, "quotes", side_effect=quotes), \
+             _patch.object(_BP, "all_rules", side_effect=lambda: [dict(r) for r in rules]), \
+             _patch.object(_BP, "market_labels", side_effect=lambda d: {yday: "RISING"}), \
+             _patch.object(_BP, "plan_for", side_effect=lambda tier, d: plan), \
+             _patch.object(_BP, "prev_closes", side_effect=lambda names, d: {
+                 s: {**pcs, **late}[s] for s in names if s in {**pcs, **late}}), \
+             _patch.object(_BP, "day_minutes", side_effect=lambda s, d: day.get(s)), \
+             _patch.object(_sebi_x, "pre_order_check", return_value=(True, "ALGO-BLD", "ok")):
+            out = asyncio.run(a.enter(clk[0]))
+            entered += out["entered"]
+            skipped.update(out["skipped"])
+            if guard_after_entry is not None:
+                settings.validated_ex_date_guard = guard_after_entry
+            for hh, mm in ((9, 25), (9, 46), (10, 0), (11, 1), (11, 30), (14, 31), (15, 16)):
+                clk[0] = _vs_at(today, hh, mm, 8)
+                m = asyncio.run(a.enter_minute(clk[0]))
+                entered += m["entered"]
+                skipped.update(m["skipped"])
+                asyncio.run(a.exit_due(clk[0]))
+            assert not a.positions(), a.positions()
+        orders = [o for o in _te_kite_client._paper_orders if o.get("tag") == _BP.TAG]
+        return entered, skipped, {t["symbol"]: t for t in p.trades}, orders, a
+
+    want = {"AAA": ("BUY", 190.0, "target"), "BBB": ("SELL", 104.0, "stop"), "CCC": ("BUY", 141.0, "time"),
+            "GAIL": ("BUY", 181.0, "time"), "DDD": ("BUY", 104.0, "target"), "EEE": ("SELL", 96.0, "target"),
+            "FFF": ("SELL", None, None)}
+    try:
+        with _pb_isolated():
+            entered, skipped, rows, orders, a = session(False, paid)
+            assert sorted(entered) == ["r_gap:AAA", "r_gap:BBB", "r_gap:CCC", "r_gap:GAIL", "r_rel:FFF", "r_surge:DDD",
+                                       "r_surge:EEE"], (entered, skipped)
+            assert skipped == {"r_surge:FFF": "symbol_held"}, skipped            # one builder position per stock
+            assert len(orders) == 14 and set(rows) == set(want), orders
+            for s, (side, px, reason) in want.items():
+                o_in, o_out = [o for o in orders if o["tradingsymbol"] == s]
+                sg = 1 if side == "BUY" else -1
+                back = "SELL" if side == "BUY" else "BUY"
+                assert (o_in["transaction_type"], o_out["transaction_type"]) == (side, back), (s, o_in, o_out)
+                assert o_in["quantity"] == o_out["quantity"] == int(500_000 // o_in["ideal_price"]) > 0, (s, o_in)   # Rs 5 lakh
+                # paper slippage is always against the trade: a buy above its ideal price, a sale below it
+                assert (o_in["average_price"] - o_in["ideal_price"]) * sg > 0 > (o_out["average_price"] - o_out["ideal_price"]) * sg
+                t = rows[s]
+                assert (t["side"], t["entry"], t["exit"]) == (side, o_in["average_price"], o_out["average_price"]), t
+                gross = (t["exit"] - t["entry"]) * t["qty"] * sg
+                cost = _tc_x(t["entry"], t["exit"], t["qty"], side, "NSE", "MIS", s)
+                assert abs(t["gross"] - gross) < 0.02 and abs(t["net"] - (gross - cost)) < 0.05 and cost > 0, (s, t, cost)
+                if px is not None:
+                    assert o_in["ideal_price"] == px and reason in t["note"], (s, o_in, t["note"])
+                    # the exit is the engine's own walk on the day's bars
+                    m0 = 555 if s in pcs else 660
+                    walk = _BP.walk_of(_BP.G.Candidate.from_json(gap if s in pcs else surge))
+                    assert walk[0] == m0, walk
+                    b = day[s]
+                    res = _BE.walk_session(b["tt"], b["o"], b["h"], b["l"], b["c"], b["v"], sg, walk, 20261222)
+                    assert o_out["ideal_price"] == round(res[1], 2) and res[3] == reason, (s, res, o_out)
+            assert rows["AAA"]["net"] > 0 > rows["BBB"]["net"] and rows["DDD"]["net"] > 0 and rows["EEE"]["net"] > 0
+            # the all-day entries are booked at the 11:00 bar's open and decided at 11:01: what an order pays then is measured
+            assert (rows["DDD"]["touch_px"], rows["EEE"]["touch_px"]) == (104.05, 95.95), (rows["DDD"], rows["EEE"])
+            assert rows["DDD"]["touch_cost_rs"] > 0 and rows["EEE"]["touch_cost_rs"] > 0
+            base_rows = rows
+
+        with _pb_isolated():                                                     # the guard on
+            entered, skipped, rows, orders, a = session(True, paid)
+            # GAIL's gap and FFF's 10:59 fall are only the dividend; CCC's gap is real; r_rel never reads yesterday's
+            # close, so its FFF stays
+            assert skipped == {"r_gap:GAIL": "ex_date", "r_surge:FFF": "ex_date"}, skipped
+            assert set(rows) == set(want) - {"GAIL"} and a.state.skip_counts.get("ex_date") == 2, (rows, a.state.skip_counts)
+            same = ("side", "qty", "entry", "exit", "net")
+            assert all(rows[s][k] == base_rows[s][k] for s in rows for k in same), rows
+        with _pb_isolated():                                                     # on, but nothing pays out: no change at all
+            entered, skipped, rows, orders, a = session(True, {})
+            assert len(rows) == 7 and all(rows[s][k] == base_rows[s][k] for s in rows for k in same), rows
+        with _pb_isolated():                                                     # an amount not stated: no trade on that gap
+            entered, skipped, rows, orders, a = session(True, {"AAA": [(today, "rights", None)]})
+            assert skipped.get("r_gap:AAA") == "ex_date" and "AAA" not in rows and "GAIL" in rows, skipped
+        with _pb_isolated():                                                     # switched on with positions open: they leave
+            entered, skipped, rows, orders, a = session(False, paid, guard_after_entry=True)
+            assert rows["GAIL"]["exit"] == base_rows["GAIL"]["exit"] and len(orders) == 14, rows
+    finally:
+        _ALL["bld_promoted"] = prev_agent
+        for k, v in prev.items():
+            setattr(settings, k, v)
+        _bs_va._agent_enabled["bld_promoted"] = prev_en
+
+
+run("builder promoted: stock rules, buy and sell, from the signal to the ledger (09:15 gap, all day; ex-date guard)",
+    t_bld_stock_rules_entry_to_exit)
 run("strangle: entry window / late catch-up entry / blocks / one structure at a time", t_vs_entry_window_and_blocks)
 run("strangle: LIVE refused (no orders, no settlement fills); kill switch still settles", t_vs_live_mode_refused_and_kill_switch_still_settles)
 run("strangle: drawdown kill (scales with lots); scheduler jobs never send Telegram", t_vs_drawdown_kill_and_no_telegram)
@@ -7577,6 +7960,95 @@ run("builder: a swing exit at the open frees the stock for a same-open entry (ex
     t_bld_swing_exit_frees_stock_for_entry)
 
 
+def t_bld_one_per_stock_scope():
+    """28 Dec 2026: VALIDATED_BUILDER_ONE_PER_SYMBOL_SCOPE. "all" (default) = unchanged: any held stock refuses a new
+    builder entry. "product": only a position in the same product row refuses (a multi-day CNC position no longer
+    refuses a same-day MIS pick, and the other way round); another agent's short always refuses; duplicates are
+    judged per row; skip reasons are counted in the summary log lines."""
+    from agents import builder_promoted as _BPq
+    from agents.validated_base import ValidatedPosition as _VP
+    import config as _cfg_q
+    assert _cfg_q.Settings.model_fields["validated_builder_one_per_symbol_scope"].default == "all"
+    assert _BPq.one_per_symbol_scope() == "all"
+    assert _BPq.why_text({}) == "" and _BPq.why_text(
+        {"a": "symbol_held", "b": "gross_cap", "c": "symbol_held", "d": "sebi: too large"}) == \
+        " (symbol_held 2, gross_cap 1, sebi 1)"
+    cand = {"agent": "futures", "block": "willr_high", "entry": "next_open", "exit": ["hold", 3],
+            "instrument": "STOCKS", "mtype": "RISING", "params": [["thr", 5.0], ["mode", "high"]], "product": "fut",
+            "size": "c10", "structure": "", "universe": "TOP500"}
+    today = date(2026, 12, 18)
+    p, _ = _fresh_perf()
+    with _pb_isolated():
+        prev_mode = settings.trading_mode
+        settings.trading_mode = "PAPER"
+        try:
+            a = _BPq.BuilderPromotedAgent()
+
+            def pos(oid, sym, product, tier, kind=None, rank=1.0):
+                meta = {"rule": f"r_{oid}", "tier": tier, "day": "2026-12-16", "rank": rank, "cand": cand, "esym": sym}
+                if kind:
+                    meta["kind"] = kind
+                a._positions[oid] = _VP(oid=oid, agent=a.name, symbol=sym, exchange="NSE", product=product, side="BUY",
+                                        qty=10, entry_px=100.0, entry_ref=100.0, opened="2026-12-16T09:15:05+05:30",
+                                        overnight=True, meta=meta)
+            pos("s1", "GAIL", "CNC", "bench", "swing", 0.5)          # a multi-day position
+            pos("m1", "INFY", "MIS", "watchlist")                    # a same-day gap position
+            assert a._held_syms() == a._held_syms("MIS") == a._held_syms("CNC") == {"GAIL", "INFY"}
+            assert a._blocked_text({"id": "r_new", "tier": "promoted"}, "GAIL") == "GAIL (promoted r_new <- bench swing r_s1)"
+            assert a._blocked_text({"id": "r_new", "tier": "bench"}, "SBIN") == "SBIN (bench r_new <- another agent's short)"
+            with _patch.object(settings, "validated_builder_one_per_symbol_scope", "nonsense"):
+                assert _BPq.one_per_symbol_scope() == "all" and a._held_syms("MIS") == {"GAIL", "INFY"}
+            with _patch.object(settings, "validated_builder_one_per_symbol_scope", " Product "):
+                assert _BPq.one_per_symbol_scope() == "product"
+                assert a._held_syms("MIS") == {"INFY"} and a._held_syms("CNC") == {"GAIL"}
+                assert a._held_syms() == {"GAIL", "INFY"}                       # no row named: every position counts
+                short = _VP(oid="x", agent="split_short", symbol="SBIN", exchange="NSE", product="MIS", side="SELL",
+                            qty=1, entry_px=1.0, entry_ref=1.0, opened="2026-12-18T09:15:05+05:30")
+                with _patch.object(_BPq.ValidatedAgent, "positions", return_value=[short]):
+                    assert a._held_syms("CNC") == {"GAIL", "SBIN"}              # another agent's short always refuses
+                with _patch.object(settings, "validated_builder_one_per_symbol", False):
+                    assert a._held_syms("MIS") == set() and a._held_syms("CNC") == set()
+            # entries: the promoted rule wants GAIL (held in CNC by s1) and INFY (held in MIS by m1) as CNC swing longs
+            plans = {"promoted": {"last_daily": 20261217, "trades": {},
+                                  "pending": {"r_p": [["GAIL", 1, 0.9], ["INFY", 1, 0.8]]}}}
+            q = lambda ins: {i.split(":", 1)[1]: {"open": 101.0, "ltp": 101.0, "bid": 100.9, "ask": 101.2}   # noqa: E731
+                             for i in ins}
+            rp = {"id": "r_p", "tier": "promoted", "cand": cand, "ok": True}
+
+            def swing():
+                with _patch.object(_perf_mod, "performance", p), _patch.object(_BPq.VD, "quotes", side_effect=q), \
+                     _patch.object(_BPq.VD, "price_adjusting_actions", return_value=False), \
+                     _patch.object(_BPq, "plan_for", side_effect=lambda tier, d: plans.get(tier)), \
+                     _patch.object(_sebi_x, "pre_order_check", return_value=(True, "ALGO-BLD", "ok")):
+                    return asyncio.run(a._swing(today, [rp], tier="promoted", phase="entries"))
+            out = swing()
+            assert out["entered"] == [] and out["skipped"] == {"r_p:GAIL": "symbol_held", "r_p:INFY": "symbol_held"}, out
+            with _patch.object(settings, "validated_builder_one_per_symbol_scope", "product"):
+                out = swing()
+                assert out["entered"] == ["r_p:INFY"] and out["skipped"] == {"r_p:GAIL": "symbol_held"}, out
+                new = next(v for v in a._positions.values() if v.meta.get("rule") == "r_p")
+                assert (new.symbol, new.product, new.meta["touch_px"], new.meta["touch_cost_bps"]) == \
+                    ("INFY", "CNC", 101.2, 19.8), new.meta                       # the swing entry's touch is measured too
+                assert sorted((v.symbol, v.product) for v in a._positions.values() if a._still_open(v)) == [
+                    ("GAIL", "CNC"), ("INFY", "CNC"), ("INFY", "MIS")]
+                # duplicates are judged per row: INFY's MIS and CNC positions both stay
+                with _patch.object(_perf_mod, "performance", p), _patch.object(_BPq.VD, "quotes", side_effect=q):
+                    assert asyncio.run(a.drop_duplicates(today)) == []
+                    pos("s2", "GAIL", "CNC", "bench", "swing", 0.9)
+                    assert asyncio.run(a.drop_duplicates(today)) == ["r_s1:GAIL"]      # same row: the higher rank stays
+            with _patch.object(_perf_mod, "performance", p), _patch.object(_BPq.VD, "quotes", side_effect=q):
+                closed = asyncio.run(a.drop_duplicates(today))                         # back to "all": one per stock
+            assert closed == ["r_m1:INFY"], closed                                     # the promoted position is kept
+            src = Path(_BPq.__file__).read_text()
+            assert src.count('self._held_syms("MIS")') == 2 and src.count('self._held_syms("CNC")') == 1
+        finally:
+            settings.trading_mode = prev_mode
+
+
+run("builder: one-per-stock scope (default all = unchanged; product = an MIS pick and a CNC position do not block each other)",
+    t_bld_one_per_stock_scope)
+
+
 # ══════════════════════════════════════════════════════════════════════════
 section("VALIDATED AGENTS — integration: VALIDATED_ONLY switch, scheduler, status")
 # ══════════════════════════════════════════════════════════════════════════
@@ -7804,7 +8276,26 @@ def t_rv_live_calendars_match_lab():
     assert _VA.attention_exclusions(date(2026, 11, 12), _ntd(date(2026, 11, 12)), sp, no_ca, ["X"]) == {}
 
 
+def t_calendar_2027_from_the_exchange():
+    """The ten weekday holidays of 2027 (NSE/CMTR/78111 and NSE/FAOP/78112, 22 Dec 2026): no trading job runs on them, the
+    next trading day skips them, the weekly NIFTY expiry of Tuesday 26 January is not a trading day, and the year is known
+    (the app warns about a year without a list)."""
+    from ist_clock import (NSE_HOLIDAYS, SPECIAL_SESSIONS, holiday_calendar_known, holiday_name, is_trading_day as _itd,
+                           next_trading_day as _ntd)
+    days = [date(2027, 1, 26), date(2027, 3, 10), date(2027, 3, 22), date(2027, 3, 26), date(2027, 4, 14),
+            date(2027, 4, 15), date(2027, 4, 19), date(2027, 5, 17), date(2027, 6, 16), date(2027, 10, 29)]
+    assert sorted(d for d in NSE_HOLIDAYS if d.year == 2027) == days and all(d.weekday() < 5 for d in days)
+    assert not any(_itd(d) for d in days) and all(holiday_name(d) for d in days)
+    assert _itd(date(2027, 1, 1)) and _itd(date(2027, 1, 25)) and _ntd(date(2027, 1, 25)) == date(2027, 1, 27)
+    assert _ntd(date(2027, 3, 25)) == date(2027, 3, 29) and _ntd(date(2027, 4, 13)) == date(2027, 4, 16)
+    assert holiday_calendar_known(date(2027, 6, 1)) and not holiday_calendar_known(date(2028, 1, 3))
+    assert date(2027, 10, 29) in SPECIAL_SESSIONS                      # the Muhurat evening: never an ordinary session
+    weekdays = [date(2027, 1, 1) + timedelta(days=i) for i in range(365)]
+    assert sum(_itd(d) for d in weekdays) == sum(d.weekday() < 5 for d in weekdays) - 10
+
+
 import inspect as _inspect_rv
+run("calendar: the exchange's ten 2027 holidays, and an unknown year is said to be unknown", t_calendar_2027_from_the_exchange)
 run("attention: 15:21 job + catch_up → one basket; 09:15 exit + catch_up → one SELL each (stage lock)",
     t_rv_attention_job_and_catch_up_serialised)
 run("strangle: 10:20 job + catch_up → one structure; settlement + catch_up → 4 fills, rows flat (stage lock)",

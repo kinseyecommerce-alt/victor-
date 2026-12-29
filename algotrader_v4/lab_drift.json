@@ -1,5 +1,5 @@
 {
- "built": "2026-12-27",
+ "built": "2026-12-29",
  "horizon": 726,
  "source": "the regular studies' own result files, study size and costs (lab_drift_build.py)",
  "strategies": {
@@ -17,6 +17,43 @@
    "study": "stratlab/OPEN_SCALP.md",
    "trades": 13156,
    "trades_per_session": 4.8636
+  },
+  "AUC-FADE-2PCT-RUN_2": {
+   "bet": "row",
+   "block_dd": {
+    "p5": 29040.75,
+    "p50": 47377.62,
+    "p95": 81271.18,
+    "p99": 107215.15
+   },
+   "block_total": {
+    "p5": 196117.09,
+    "p50": 398011.63,
+    "p95": 616476.63,
+    "p99": 709591.31
+   },
+   "fill_model": "entry = the 09:15 bar's open, exit = the 09:20 bar's open, or for a winner the open of the bar after the one that reached the stop / the 15:15 bar's open, 5 bps slippage a side",
+   "first": "2022-01-03",
+   "fixed_size": false,
+   "horizon": 726,
+   "last": "2026-11-13",
+   "mean20_band": {
+    "p5": -693.32,
+    "p50": 201.94,
+    "p95": 1229.54,
+    "p99": 2017.48
+   },
+   "net_mean": 248.35,
+   "net_std": 2187.89,
+   "net_total": 652172.94,
+   "observed_max_dd": 67259.27,
+   "ref_slippage_bps": 5.0,
+   "sessions": 1200,
+   "study": "stratlab/REGULAR_BATCH24.md",
+   "trades": 2626,
+   "trades_per_session": 2.1883,
+   "win_pct": 39.9,
+   "worst_day": -23441.58
   },
   "BANIN_S": {
    "bet": "row",

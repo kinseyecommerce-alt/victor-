@@ -462,7 +462,8 @@ def resume_agent(name: str):
 
 @app.get("/validated", tags=["Agents"])
 def validated_status():
-    """The lab-validated PAPER agents: full status, plus forward_test's auction comparison."""
+    """The lab-validated PAPER agents: full status, plus forward_test's auction comparison and what the pre-opening
+    recorder found so far (preopen_recorder.py: the opening-price trades against real orders sent before 09:08)."""
     agents_ = {}
     for n, a in ALL_AGENTS.items():
         if getattr(a, "scheduled", False):
@@ -475,8 +476,13 @@ def validated_status():
         fwd = forward_test.status().get("summary")
     except Exception as exc:
         fwd = {"error": str(exc)[:200]}
+    try:
+        import preopen_recorder
+        pre = preopen_recorder.summary()
+    except Exception as exc:
+        pre = {"error": str(exc)[:200]}
     return {"validated_only": settings.validated_only, "scale": settings.validated_notional_scale,
-            "agents": agents_, "forward_test": fwd}
+            "agents": agents_, "forward_test": fwd, "preopen": pre}
 
 
 @app.get("/settings/agent-enables", tags=["Settings"])

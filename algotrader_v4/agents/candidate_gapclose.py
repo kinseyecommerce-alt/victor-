@@ -37,7 +37,8 @@ from loguru import logger
 import stratlab.regular_batch5 as RB5
 import validated_data
 from agents.validated_auction import AuctionFadeAgent, AuctionInput, apply_gross_cap
-from agents.validated_base import PlannedTrade, paper_fill_at, paper_marketable, paper_row, serialized
+from agents.validated_base import (EX_DATE_GUARD, PlannedTrade, paper_fill_at, paper_marketable, paper_row, serialized,
+                                   touch_of, touch_text)
 from config import settings
 from ist_clock import is_trading_day, now_ist  # noqa: F401  (now_ist: module-level clock the tests patch)
 
@@ -59,7 +60,7 @@ LAB_EXPECTATION = {
     "live_only_guards": {
         "corporate_action": "skip a symbol with a price-adjusting corporate action today (skip 'corporate_action')",
         "store_stale": "no entries when the session store misses the previous trading day (skip "
-                       "'no_data:store_stale')"},
+                       "'no_data:store_stale')", "ex_date": EX_DATE_GUARD},
     "known_gaps": ["exit 15:15 at the touch vs the official close", "prev_close = last 1-minute close vs the "
                    "official close"],
 }
@@ -131,6 +132,9 @@ class GapCloseAgent(AuctionFadeAgent):
     def dd_limit(self) -> float:
         return float(settings.validated_gap_close_dd_kill) * self._scale()
 
+    def _plan_one(self, x: AuctionInput) -> tuple:
+        return plan_gap_close([x])
+
     # ── entry (09:15:05, with auc_fade's quote) ──────────────────────────────
     @serialized
     async def enter(self, q: Optional[dict] = None) -> dict:
@@ -169,6 +173,10 @@ class GapCloseAgent(AuctionFadeAgent):
             if ca:
                 self._note("entry", s, "skip", f"corporate_action: {'; '.join(ca)[:80]}")
                 continue
+            why = self._payout_only(s, today, float(pc), ap)
+            if why:
+                self._note("entry", s, "skip", why)
+                continue
             inputs.append(AuctionInput(s, float(pc), ap))
         plan, skips = plan_gap_close(inputs, NOTIONAL * self._scale() * self.alloc_scale())
         for s, why in skips.items():
@@ -193,9 +201,11 @@ class GapCloseAgent(AuctionFadeAgent):
                     continue
                 oid, fill = paper_fill_at(p.symbol, "NSE", side, p.qty, "MIS", p.entry_ref, ENTRY_TAG, "AUCTION")
                 sebi_compliance.record_order_id(self.name, p.symbol, oid)
+                touch = touch_of(q.get(p.symbol), side, p.entry_ref)    # what a real order sent now would pay
                 self._open(p, "MIS", "NSE", fill, oid, overnight=True,
-                           meta={"gap": round(float(p.key), 6), "rank": n + 1})
-                self._note("entry", p.symbol, "entered", f"{side} x{p.qty} @ {p.entry_ref} gap {p.key * 100:+.2f}%")
+                           meta={"gap": round(float(p.key), 6), "rank": n + 1, **touch})
+                self._note("entry", p.symbol, "entered",
+                           f"{side} x{p.qty} @ {p.entry_ref} gap {p.key * 100:+.2f}%{touch_text(touch)}")
                 n += 1
             except Exception as exc:
                 self.state.errors.append(f"entry {p.symbol}: {exc}"[:200])

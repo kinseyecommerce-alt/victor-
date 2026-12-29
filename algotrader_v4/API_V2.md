@@ -103,6 +103,7 @@ A strategy card (plus `day_log`, the day's decision log, only on this endpoint).
  "drift": {"status": "ok", "warnings": [], "alerts": [], "...": "see /api/v2/drift"},
  "limits": {"daily_loss_stop": 16000.0, "dd_kill": 37000.0},
  "deviations": {}, "skip_counts": {"no_signal": 87}, "flags": {}, "errors": [],
+ "trailing_stop": {"pct": 0.0, "held": 0, "text": "off: every trade leaves at 09:20"},
  "next_jobs": [{"id": "validated_open", "next_run": "2026-11-17T09:15:05+05:30"},
                {"id": "validated_auc_exit", "next_run": "2026-11-17T09:20:00+05:30"}]
 }
@@ -110,19 +111,22 @@ A strategy card (plus `day_log`, the day's decision log, only on this endpoint).
 Notes: `status` is `proven` (auc_fade, attn_on) or `candidate` (vrp_winged, pead_h60). `today.plan` is the agent's
 working state and differs per strategy (show it as key/value). `lab_reference` money figures are scaled to the
 strategy's current size. `readiness.progress` = trades / target (null when the target is not a trade count).
+`trailing_stop` is only on `auc_fade` (null elsewhere): `pct` 0 = off, `held` = winners open past 09:20 now.
 `today.approval` is today's semi-auto ticket (see approvals) or null.
 
 ### GET /api/v2/positions
 ```json
 {"positions": [{"strategy": "attn_on", "symbol": "NHPC", "exchange": "NSE", "product": "CNC", "side": "BUY",
                 "qty": 1250, "entry_px": 80.05, "entry_ref": 80.05, "opened": "2026-11-16T15:21:02+05:30",
-                "overnight": true, "group": "", "unrealised": -62.5}],
+                "overnight": true, "group": "", "unrealised": -62.5, "trailing_stop": null}],
  "broker_rows": [{"tradingsymbol": "NHPC", "exchange": "NSE", "product": "CNC", "quantity": 1250,
                   "average_price": 80.05, "last_price": 80.0, "pnl": -62.5, "buy_value": 100062.5, "sell_value": 0.0}],
  "orphan_rows": []}
 ```
 `broker_rows` = the paper broker's net rows; `orphan_rows` = open rows no kept strategy owns (left by the removed
-engine) — show them as a warning.
+engine) — show them as a warning. `overnight` = left open by the 15:15 square-off because the strategy closes the
+position itself (an `MIS` one the same day). `trailing_stop` = the stop price of an `auc_fade` winner held past 09:20
+(null otherwise).
 
 ### GET /api/v2/trades?strategy=&since=&n=200
 Newest first. `since` = ISO time prefix (e.g. `2026-11-01`). `n` ≤ 2000.

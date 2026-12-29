@@ -5,15 +5,18 @@ Jobs (IST):
   08:45 / 08:55 / 09:05   Kite daily login (user id + password + TOTP from the vault); also at startup when today's
                           token is missing
   08:55                   validated preflight: session store + corporate-action calendar, agents set running
+  09:00:20 - 09:13:50     expected opening prices every 30 s, compared with the paper trades at 15:34
+                          (preopen_recorder.py, PREOPEN_RECORDER_ENABLED; no orders)
   09:06:45 … 09:20        forward test of the opening-auction fade (forward_test.py; AUC readiness reads it)
   09:15:00                daily reset of the agents' day counters (and the paper book's session)
   09:15:05                attention exits at the open, auction-fade entries          (validated_open)
   09:15:10                PEAD entries (only with VALIDATED_PEAD_ENABLED)
-  09:20:00                auction-fade exit
+  09:20:00                auction-fade exit; with VALIDATED_AUCTION_TRAIL_PCT its winners stay in: trailing stop checked
+                          every minute at :10, the rest out at 15:15:00
   10:20:00                strangle entry; 15:01-16:51 every 10 min: strangle settlement; every 5 min: leg marks
   15:15 (SQUAREOFF_TIME)  paper square-off of leftover MIS / NRML rows (validated overnight holdings untouched)
   15:21:00                attention entry
-  15:35                   daily scoreboard (ledger snapshot vs NIFTY 50, Telegram)
+  15:35                   daily scoreboard (ledger snapshot vs NIFTY 50, Telegram; [scoreboard] log lines per agent)
   15:40                   session-store refresh + parity audits
   16:10                   option-bar archive (OPTION_BAR_ARCHIVER_ENABLED)
   16:45                   forward lab: every lab strategy on today's bars, no orders (FORWARD_LAB_ENABLED)
@@ -65,6 +68,55 @@ def _trading_today() -> bool:
     return is_trading_day(_now_ist().date())
 
 
+def open_marks() -> dict:
+    """Every agent's open positions at the last price the paper book has: {agent: {n, unrealised, unmarked}} (agents
+    with none are left out). Display only."""
+    from agents.strategy_agents import ALL_AGENTS
+    out = {}
+    for name, a in ALL_AGENTS.items():
+        try:
+            ps = list(a.positions())
+            marks = [a._mark(p) for p in ps]
+        except Exception:
+            continue
+        if ps:
+            out[name] = {"n": len(ps), "unrealised": round(sum(m for m in marks if m is not None), 2),
+                         "unmarked": sum(m is None for m in marks)}
+    return out
+
+
+def scoreboard_lines(breakdown: dict, day: str | None, marks: dict | None = None) -> list[str]:
+    """The day's result as log lines, one per agent (best first) and a last line for all of them (display only):
+    closed trades, the money they traded, the net after costs; the same net with every opening-price entry re-priced
+    at the market's touch of that moment where it was measured (performance.day_breakdown); open positions and their
+    unrealised P&L (open_marks)."""
+    breakdown, marks = breakdown or {}, marks or {}
+
+    def one(label: str, r: dict | None, m: dict | None) -> str:
+        parts = []
+        if r and r.get("trades"):
+            pct = f" = {r['net'] / r['traded'] * 100:+.2f} % of it" if r.get("traded") else ""
+            parts.append(f"{r['trades']} closed trade(s), {r['wins']} won, Rs {r['traded']:,.0f} traded, "
+                         f"net Rs {r['net']:+,.0f}{pct}")
+            if r.get("touch_trades"):
+                parts.append(f"at the entry touch Rs {r['net'] - r['touch_cost_rs']:+,.0f} "
+                             f"({r['touch_trades']} of {r['trades']} entries measured)")
+        else:
+            parts.append("no closed trade")
+        if m and m.get("n"):
+            parts.append(f"open: {m['n']} position(s), unrealised Rs {m['unrealised']:+,.0f}"
+                         + (f" ({m['unmarked']} without a price)" if m.get("unmarked") else ""))
+        return f"{day} {label}: " + " | ".join(parts)
+
+    names = sorted((set(breakdown) | set(marks)) - {"_total"},
+                   key=lambda k: (-float((breakdown.get(k) or {}).get("net", 0.0)), k))
+    lines = [one(k, breakdown.get(k), marks.get(k)) for k in names]
+    tot = ({"n": sum(m["n"] for m in marks.values()), "unrealised": sum(m["unrealised"] for m in marks.values()),
+            "unmarked": sum(m.get("unmarked", 0) for m in marks.values())} if marks else None)
+    lines.append(one("ALL AGENTS", breakdown.get("_total"), tot))
+    return lines
+
+
 class PlatformScheduler:
     def __init__(self) -> None:
         self._sched = AsyncIOScheduler(timezone="Asia/Kolkata")
@@ -86,6 +138,7 @@ class PlatformScheduler:
         for _fn, _id, _t, _grace in ((self._validated_preflight, "validated_preflight", (8, 55, 0), 300),
                                      (self._validated_open, "validated_open", (9, 15, 5), 50),
                                      (self._validated_auc_exit, "validated_auc_exit", (9, 20, 0), 60),
+                                     (self._validated_auc_trail_exit, "validated_auc_trail_exit", (15, 15, 0), 300),
                                      (self._validated_gfc_exit, "validated_gfc_exit", (15, 15, 0), 300),
                                      (self._validated_gfh_exit, "validated_gfh_exit", (9, 30, 5), 120),
                                      (self._validated_attn_entry, "validated_attn_entry", (15, 21, 0), 150),
@@ -94,6 +147,10 @@ class PlatformScheduler:
                                 id=_id, misfire_grace_time=_grace)
         self._sched.add_job(self._validated_vrp_entry, "cron", hour=10, minute=20, second=0, day_of_week=VALIDATED_DOW,
                             id="validated_vrp_entry", misfire_grace_time=50)
+        # AUC-FADE's trailing stop on the winners held past 09:20. Its two jobs exist whatever the setting says: a trade
+        # kept before a restart must be watched to its exit
+        self._sched.add_job(self._validated_auc_trail, "cron", hour="9-15", minute="*", second=10,
+                            day_of_week=VALIDATED_DOW, id="validated_auc_trail", misfire_grace_time=40)
         # AF2_HALF (gap_half): its half-gap target on completed minute bars, every minute until the 09:30:05 exit
         self._sched.add_job(self._validated_gfh_check, "cron", hour=9, minute="16-29", second=25,
                             day_of_week=VALIDATED_DOW, id="validated_gfh_check", misfire_grace_time=25)
@@ -269,6 +326,13 @@ class PlatformScheduler:
                                     day_of_week=VALIDATED_DOW, misfire_grace_time=8, max_instances=1, coalesce=True)
             self._sched.add_job(self._index_quotes_summary, "cron", hour=15, minute=33, day_of_week=VALIDATED_DOW,
                                 id="index_quotes_summary", misfire_grace_time=3600)
+        if bool(getattr(settings, "preopen_recorder_enabled", False)):
+            # expected opening prices every 30 s 09:00:20-09:13:50 (preopen_recorder.py): 5 s or more from the forward
+            # test's quotes, over before the 09:15:05 entries; a run more than 8 s late is skipped
+            self._sched.add_job(self._preopen, "cron", hour=9, minute="0-13", second="20,50", id="preopen",
+                                day_of_week=VALIDATED_DOW, misfire_grace_time=8, max_instances=1, coalesce=True)
+            self._sched.add_job(self._preopen_summary, "cron", hour=15, minute=34, day_of_week=VALIDATED_DOW,
+                                id="preopen_summary", misfire_grace_time=3600)
         # engine upgrades: drawdown brake (every minute), drift monitor (after the last settlement retry)
         if self._alerts_on():
             self._sched.add_job(self._alert_morning, "cron", hour=8, minute=58, day_of_week=VALIDATED_DOW,
@@ -368,6 +432,12 @@ class PlatformScheduler:
         try:
             from performance import performance
             snap = await asyncio.to_thread(performance.snapshot_today)
+            try:                                                 # the day's result per agent, readable from the log
+                for line in scoreboard_lines(performance.day_breakdown(snap.get("date")), snap.get("date"),
+                                             open_marks()):
+                    logger.info("[scoreboard] {}", line)
+            except Exception as exc:
+                logger.warning("[platform] scoreboard log lines failed: {}", exc)
             sb = performance.scoreboard()
             p = sb["periods"]
             await send_telegram(
@@ -482,6 +552,18 @@ class PlatformScheduler:
         """09:20:00: the auction fade's exit (it retries inside until 09:29:50)."""
         if _trading_today():
             await self._validated_call("auc_fade", "exit")
+
+    async def _validated_auc_trail(self) -> None:
+        """Every minute at :10: the trailing stop of the auction fade's winners (nothing to do without one)."""
+        a = self._validated_agents().get("auc_fade")
+        if a is not None and a.trailing() and _trading_today():
+            await self._validated_call("auc_fade", "check_trail")
+
+    async def _validated_auc_trail_exit(self) -> None:
+        """15:15:00: the winners the trailing stop still holds leave (it retries inside until 15:24:50)."""
+        a = self._validated_agents().get("auc_fade")
+        if a is not None and a.trailing() and _trading_today():
+            await self._validated_call("auc_fade", "trail_exit")
 
     async def _validated_gfc_exit(self) -> None:
         """15:15:00: GF3_8's exit (its positions are held out of the square-off; it retries until 15:24:50)."""
@@ -732,6 +814,14 @@ class PlatformScheduler:
     async def _index_quotes_summary(self) -> None:
         import index_quote_recorder
         await asyncio.to_thread(index_quote_recorder.run_summary)
+
+    async def _preopen(self) -> None:
+        import preopen_recorder
+        await asyncio.to_thread(preopen_recorder.run_snapshot)
+
+    async def _preopen_summary(self) -> None:
+        import preopen_recorder
+        await asyncio.to_thread(preopen_recorder.run_summary)
 
     async def _batch10_study(self) -> None:
         await self._open_scalp_study("batch10")

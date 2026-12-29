@@ -194,6 +194,33 @@ class Performance:
                 "profit_factor": round(gp / gl, 2) if gl > 0 else (None if not wins else 99.0),
                 "max_drawdown": round(dd, 2)}
 
+    def day_breakdown(self, day: Optional[str] = None) -> dict:
+        """One day's CLOSED trades per strategy (display only; default: today, IST): {strategy: {trades, wins,
+        traded = the money the entries put in (entry price x quantity), gross, cost, net, touch_trades, touch_cost_rs}}
+        plus "_total". touch_*: the rows whose entry was booked at the opening price and carry the market's touch of
+        that moment (ValidatedAgent._touch_extra): their net at the touch = net - touch_cost_rs."""
+        day = day or now_ist().date().isoformat()
+        out: dict[str, dict] = {}
+
+        def add(key: str, t: dict) -> None:
+            r = out.setdefault(key, {"trades": 0, "wins": 0, "traded": 0.0, "gross": 0.0, "cost": 0.0, "net": 0.0,
+                                     "touch_trades": 0, "touch_cost_rs": 0.0})
+            r["trades"] += 1
+            r["wins"] += 1 if float(t.get("net", 0)) > 0 else 0
+            r["traded"] += float(t.get("entry", 0) or 0) * float(t.get("qty", 0) or 0)
+            for k in ("gross", "cost", "net"):
+                r[k] += float(t.get(k, 0) or 0)
+            if t.get("touch_cost_rs") is not None:
+                r["touch_trades"] += 1
+                r["touch_cost_rs"] += float(t["touch_cost_rs"])
+
+        with self._lock:
+            rows = [t for t in self.trades if str(t.get("t", ""))[:10] == day]
+        for t in rows:
+            add(str(t.get("strategy")), t)
+            add("_total", t)
+        return {k: {kk: (round(vv, 2) if isinstance(vv, float) else vv) for kk, vv in v.items()} for k, v in out.items()}
+
     def execution_stats(self) -> dict:
         """Entry slippage (fill vs signal price) per strategy, in basis points. Positive = paid more."""
         by: dict[str, list[float]] = defaultdict(list)

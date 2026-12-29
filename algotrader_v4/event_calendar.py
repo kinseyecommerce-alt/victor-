@@ -52,6 +52,11 @@ _MARKET_KEY = "__MARKET__"
 # (whose CORPORATE_ACTION filter drops consolidations and capital reductions) so that the validated agents can
 # exclude a symbol on its ex-date as the lab's adjusted data did (validated_data.price_adjusting_actions).
 _price_actions: dict[str, list] = {}
+# What a holder of last evening's share keeps apart from this morning's share, by symbol: [(ex_date, "dividend", Rs a
+# share | None)], [(ex_date, "rights", (a, b, issue price) | None)] and [(ex_date, "buyback", None)] (None: the exchange's
+# text states no amount; a buyback's value depends on how many shares are tendered, known only weeks later).
+# Rebuilt with _price_actions. The share's price drops by that much on its ex-date without any news: see entitlement().
+_entitlements: dict[str, list] = {}
 _loaded_at: Optional[datetime] = None          # IST time of the last successful corporate-actions fetch
 _PRICE_ADJUSTING = ("split", "bonus", "demerger", "consolidat", "reduction of capital")
 
@@ -59,6 +64,37 @@ _PRICE_ADJUSTING = ("split", "bonus", "demerger", "consolidat", "reduction of ca
 def price_adjusting_actions(symbol: str, d) -> list[str]:
     """Purposes of the price-adjusting corporate actions of `symbol` with ex-date `d` (a date)."""
     return [p for ex, p in _price_actions.get((symbol or "").upper(), []) if ex == d]
+
+
+def entitlement(symbol: str, d, prev_close: float) -> Optional[float]:
+    """Rs a share that leave the price of `symbol` on the morning of `d` because it is the ex-date: cash dividends, plus
+    the value of a rights issue (a new for b held at an issue price: prev_close minus the theoretical ex-rights price).
+    0.0 = no payout known for that day; None = one is listed but the exchange's text states no amount (always so for a
+    buyback)."""
+    total = 0.0
+    for ex, kind, x in _entitlements.get((symbol or "").upper(), []):
+        if ex != d:
+            continue
+        if x is None:
+            return None
+        if kind == "dividend":
+            total += float(x)
+        else:
+            a, b, issue = x
+            total += max(0.0, a * (float(prev_close) - issue) / (a + b))
+    return total
+
+
+def entitlements_text(d) -> str:
+    """The payouts of the ex-date `d` for the log: "IOC Rs 3.00, ABB rights 1:4 @ 50.00, ITC ?" (? = no amount stated)."""
+    out = []
+    for s in sorted(_entitlements):
+        for ex, kind, x in _entitlements[s]:
+            if ex == d:
+                out.append(f"{s} buyback" if kind == "buyback" else f"{s} ?" if x is None
+                           else f"{s} Rs {x:.2f}" if kind == "dividend"
+                           else f"{s} rights {x[0]}:{x[1]} @ {x[2]:.2f}")
+    return ", ".join(out)
 
 
 def ca_calendar_loaded() -> bool:
@@ -148,6 +184,8 @@ async def refresh_calendar() -> None:
             "[events] calendar loaded — {} symbols cached",
             sum(1 for k in _event_cache if k != _MARKET_KEY),
         )
+        from ist_clock import now_ist
+        logger.info("[events] ex-dividend / ex-rights today: {}", entitlements_text(now_ist().date())[:1500] or "none")
     except Exception as exc:
         logger.warning("[events] refresh_calendar top-level error: {}", exc)
 
@@ -218,9 +256,44 @@ def _stored_corporate_actions(today: date, to_date: date, root=None) -> Optional
         return None
 
 
+def _parse_entitlements(data: list) -> dict[str, list]:
+    """The cash dividends, rights issues and buybacks of the feed, read by the lab's own parser
+    (builder_data.lab_ca_parser)."""
+    from builder_data import lab_ca_parser
+    parse = lab_ca_parser()
+    out: dict[str, list] = {}
+    seen = set()
+    for item in data:
+        sym = (item.get("symbol") or "").strip().upper()
+        subject = " ".join((item.get("purpose") or item.get("subject") or "").split())
+        dt = _parse_dmy((item.get("exDate") or "").strip())
+        if not sym or dt is None or (item.get("series") or "EQ") not in ("EQ", "BE", "BZ"):
+            continue
+        ex = dt.date()
+        if (sym, ex, subject) in seen:                    # the stored copy may list one row twice
+            continue
+        seen.add((sym, ex, subject))
+        for c in parse(subject):
+            if c["kind"] == "dividend":
+                amount = c.get("dividend")
+                out.setdefault(sym, []).append((ex, "dividend", float(amount) if amount else None))
+            elif c["kind"] == "rights":
+                terms = None
+                try:
+                    if c.get("ratio_a") and c.get("ratio_b") and c.get("rights_premium") is not None:
+                        terms = (int(c["ratio_a"]), int(c["ratio_b"]),
+                                 float(c["rights_premium"]) + float(item.get("faceVal")))
+                except (TypeError, ValueError):           # no face value: the issue price is not known
+                    terms = None
+                out.setdefault(sym, []).append((ex, "rights", terms))
+            elif c["kind"] == "buyback":                     # a tender offer above the market: the right to it leaves too
+                out.setdefault(sym, []).append((ex, "buyback", None))
+    return out
+
+
 def _parse_corporate_actions(data: list) -> None:
     """Parse the NSE corporate-actions response and insert events into the cache."""
-    global _price_actions, _loaded_at
+    global _price_actions, _entitlements, _loaded_at
     pa: dict[str, list] = {}
     for item in data:
         sym = (item.get("symbol") or "").strip().upper()
@@ -229,6 +302,11 @@ def _parse_corporate_actions(data: list) -> None:
         if sym and dt is not None and any(k in purpose.lower() for k in _PRICE_ADJUSTING):
             pa.setdefault(sym, []).append((dt.date(), purpose))
     _price_actions = pa
+    try:
+        _entitlements = _parse_entitlements(data)
+    except Exception as exc:                              # never in the way of the split / bonus list above
+        _entitlements = {}
+        logger.warning("[events] dividends and rights not readable: {}", exc)
     try:
         from ist_clock import now_ist
         _loaded_at = now_ist()

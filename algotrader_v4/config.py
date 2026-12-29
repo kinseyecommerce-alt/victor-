@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     validated_auction_max_gross: float = 1_000_000.0
     validated_auction_daily_loss_stop: float = 16_000.0
     validated_auction_dd_kill: float = 37_000.0
+    # trailing stop (29 Dec 2026, stratlab/REGULAR_BATCH24.md, version RUN_2): 0 = off, every trade leaves at 09:20.
+    # 2 = a trade in profit at 09:20 stays open with a stop 2 % behind its best price (never worse than its entry
+    # price), out by 15:15. Only 2 on the 2PCT variant passed the test: any other value is ignored (= off).
+    validated_auction_trail_pct: float = 0.0
     # SWING-ATTN-ON-3X (agents/validated_attention.py)
     validated_attention_enabled: bool = True
     validated_attention_max_gross: float = 1_000_000.0
@@ -154,6 +158,9 @@ class Settings(BaseSettings):
     validated_strangle_k2_dd_kill: float = 85_000.0     # ~1.5 x the study's worst drawdown (Rs 50 k)
     validated_strangle_k3_enabled: bool = False         # NK_K3 (the same, 3 sessions before expiry)
     validated_strangle_k3_dd_kill: float = 85_000.0     # ~1.5 x the study's worst drawdown (Rs 56 k)
+    # opening gaps on an ex-dividend / ex-rights morning (validated_base.payout_only): no entry when the gap is only the
+    # payout. Off = unchanged. auc_fade, gap_close, gap_half, bld_promoted's gap and minute rules
+    validated_ex_date_guard: bool = False
     # SENSEX expiry-day straddles (stratlab/REGULAR_SENSEX.md), BSE options; PAPER only
     validated_sensex_1030_enabled: bool = False         # A_1030 (10:30, 30 % leg stops, out 15:15)
     validated_sensex_1030_dd_kill: float = 50_000.0     # ~2 x the study's worst drawdown (Rs 24 k)
@@ -189,6 +196,7 @@ class Settings(BaseSettings):
     validated_builder_promoted_notional_scale: float = 1.0      # per-trade size x this (the gross cap scales too)
     validated_builder_promoted_paused: str = ""                 # comma-separated promoted ids: no new entries
     validated_builder_one_per_symbol: bool = True               # one open builder position per stock
+    validated_builder_one_per_symbol_scope: str = "all"         # "all" | "product" (only the same product row refuses)
     validated_builder_promoted_daily_loss: float = 75_000.0
     validated_builder_promoted_dd_kill: float = 300_000.0
     # builder WATCHLIST tier (near misses, proof DSR >= 0.80): traded in PAPER by bld_promoted, small and labelled
@@ -250,6 +258,8 @@ class Settings(BaseSettings):
     stock_quote_recorder_enabled: bool = False
     # Bid / ask recorder of NIFTY options, every minute (index_quote_recorder.py); reads quotes, no orders
     index_quote_recorder_enabled: bool = False
+    # Expected opening prices 09:00-09:14 and what real orders before 09:08 would have traded (preopen_recorder.py); no orders
+    preopen_recorder_enabled: bool = False
 
     # ── Engine: risk budget, trading states, approvals, drift, execution (see REBUILD.md) ──
     # Risk budget (risk_budget.py). RISK_BUDGET_DAILY_VOL = the book's daily P&L standard deviation budget in ₹, split

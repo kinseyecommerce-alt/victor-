@@ -23,7 +23,8 @@ alphabetical order), at most `builder_engine.MAX_PER_DAY` (10) trades per strate
 and the exit is `builder_engine.walk_session` itself on the day's Kite minute bars (stop / target / time, raw prices).
 
 Live-only guards (not in the tested rule): a price-adjusting corporate action on the day (event_calendar) excludes the
-symbol, as for the auction fade; the agent's total gross notional is capped (VALIDATED_BUILDER_PROMOTED_MAX_GROSS,
+symbol, as for the auction fade; with VALIDATED_EX_DATE_GUARD a pick that is only the day's dividend or rights value is
+refused (`payout_picks`); the agent's total gross notional is capped (VALIDATED_BUILDER_PROMOTED_MAX_GROSS,
 default Rs 50 lakh: nine overlapping rules of up to 10 trades each would otherwise put several crore on one morning;
 strategies are served in registry order, each in its own rank order, and an entry beyond the cap is skipped and counted).
 
@@ -41,8 +42,8 @@ import numpy as np
 from loguru import logger
 
 import validated_data as VD
-from agents.validated_base import (ValidatedAgent, PlannedTrade, ValidatedPosition, fingerprint, paper_fill_at,
-                                   paper_marketable, serialized)
+from agents.validated_base import (EX_DATE_GUARD, ValidatedAgent, PlannedTrade, ValidatedPosition, fingerprint, paper_fill_at,
+                                   paper_marketable, serialized, touch_of)
 from config import settings
 from stratlab import builder_live as BL
 from ist_clock import SPECIAL_SESSIONS, is_trading_day
@@ -225,6 +226,32 @@ def plan_rule(c: G.Candidate, gaps: dict, nifty_gap: Optional[float], names, exc
         trig.append((sym, -_sgn(x), abs(x)))
     trig.sort(key=lambda r: (-r[2], r[0]))                 # engine: rank desc, then the name's sorted order
     return trig[:max_per_day]
+
+
+def ex_date_closes(names, day: date, pcs: dict) -> dict:
+    """{symbol: previous close without today's payout, None when its amount is not stated} of the `names` whose ex-date
+    is `day` (VD.entitlement: cash dividends, rights issues). {} unless settings.validated_ex_date_guard: the builder's
+    half of validated_base.payout_only (a gap that is only the payout is no gap)."""
+    if not getattr(settings, "validated_ex_date_guard", False):
+        return {}
+    out = {}
+    for s in names:
+        pc = float(pcs.get(s) or 0)
+        paid = VD.entitlement(s, day, pc) if pc > 0 else 0.0
+        if paid is None:
+            out[s] = None
+        elif 0 < paid < pc:
+            out[s] = pc - paid
+    return out
+
+
+def payout_picks(c: G.Candidate, gaps: dict, ex_gaps: dict, nifty_gap: Optional[float], names) -> set:
+    """The shares of `names` rule c would trade today only because of a payout: plan_rule on the share alone answers
+    differently with ex_gaps' gap (from the close without the payout; None = not known: no trade)."""
+    def side(sym, g):
+        p = plan_rule(c, {sym: g}, nifty_gap, [sym])
+        return p[0][1] if p else 0
+    return {s for s in set(names) & set(ex_gaps) if side(s, gaps[s]) and side(s, ex_gaps[s]) != side(s, gaps[s])}
 
 
 def walk_of(c: G.Candidate) -> tuple:
@@ -417,6 +444,26 @@ def one_per_symbol() -> bool:
     """VALIDATED_BUILDER_ONE_PER_SYMBOL (default on): at most one open builder position per stock across all rules
     and tiers; a later rule's pick in a held stock is skipped ("symbol_held")."""
     return bool(getattr(settings, "validated_builder_one_per_symbol", True))
+
+
+def one_per_symbol_scope() -> str:
+    """VALIDATED_BUILDER_ONE_PER_SYMBOL_SCOPE: "all" (default: a held stock refuses every new builder entry in it) or
+    "product" (it refuses only an entry in the same product row: a same-day MIS pick is no longer refused because
+    another rule holds a multi-day CNC position in that stock, and the other way round; the paper broker keeps one row
+    per stock and product, so the two never net). Any other value reads as "all"."""
+    v = str(getattr(settings, "validated_builder_one_per_symbol_scope", "all") or "all").strip().lower()
+    return "product" if v == "product" else "all"
+
+
+def why_text(skipped: dict) -> str:
+    """A skip map {key: reason} as " (reason n, reason n)" for a summary log line, most frequent first ("" if empty)."""
+    n: dict = {}
+    for why in (skipped or {}).values():
+        k = str(why).split(":")[0].strip()[:40] or "?"
+        n[k] = n.get(k, 0) + 1
+    if not n:
+        return ""
+    return " (" + ", ".join(f"{k} {v}" for k, v in sorted(n.items(), key=lambda kv: (-kv[1], kv[0]))) + ")"
 
 
 def paused_ids() -> set:
@@ -645,7 +692,8 @@ class BuilderPromotedAgent(ValidatedAgent):
     LAB_EXPECTATION = {"source": "the builder registry's promoted records (VALIDATION + FINAL references per strategy)",
                        "live_only_guards": {"corporate_action": "a price-adjusting corporate action on the day "
                                                                 "excludes the symbol",
-                                            "gross_cap": "VALIDATED_BUILDER_PROMOTED_MAX_GROSS over all strategies"}}
+                                            "gross_cap": "VALIDATED_BUILDER_PROMOTED_MAX_GROSS over all strategies",
+                                            "ex_date": EX_DATE_GUARD}}
 
     def __init__(self) -> None:
         super().__init__()
@@ -685,10 +733,17 @@ class BuilderPromotedAgent(ValidatedAgent):
         return out
 
     # ── one position per stock (VALIDATED_BUILDER_ONE_PER_SYMBOL) ──
-    def _held_syms(self) -> set:
+    def _own_stock_positions(self) -> list:
+        """The builder's open STOCK positions (index futures at the index level and option legs are not stocks)."""
+        return [p for p in self._positions.values()
+                if self._still_open(p) and not p.meta.get("index") and p.meta.get("kind") != "option"]
+
+    def _held_syms(self, product: Optional[str] = None) -> set:
         """Stocks with an open builder position (any rule, tier or side): no second position opens in them.
         Index futures (NIFTY / BANKNIFTY at the index level) and option legs are not stocks and are left out.
-        A stock split_short or ban_short is short in counts as held whatever the switch says."""
+        A stock split_short or ban_short is short in counts as held whatever the switch says.
+        product: the product row the new entry would use; under the scope "product" (one_per_symbol_scope) only the
+        builder's positions in that row count. Under the default scope "all" it is ignored."""
         from agents.strategy_agents import ALL_AGENTS
         shorts = set()                                   # their shorts share the broker's one MIS row per stock: never netted
         for k in ("split_short", "ban_short"):
@@ -696,8 +751,29 @@ class BuilderPromotedAgent(ValidatedAgent):
                 shorts |= {p.symbol for p in ALL_AGENTS[k].positions()}
         if not one_per_symbol():
             return shorts
-        return shorts | {p.symbol for p in self._positions.values()
-                         if self._still_open(p) and not p.meta.get("index") and p.meta.get("kind") != "option"}
+        own = self._own_stock_positions()
+        if product and one_per_symbol_scope() == "product":
+            own = [p for p in own if (p.product or "MIS") == product]
+        return shorts | {p.symbol for p in own}
+
+    def _blocked_text(self, r: dict, sym: str) -> str:
+        """Log text of a pick refused as symbol_held: the pick's tier and rule, and what holds the stock."""
+        try:
+            own = sorted((p for p in self._own_stock_positions() if p.symbol == sym),
+                         key=lambda p: TIER_RANK.get(tier_of(p.meta), 9))
+            who = (f"{tier_of(own[0].meta)} {own[0].meta.get('kind') or 'gap'} {own[0].meta.get('rule')}" if own
+                   else "another agent's short")
+            return f"{sym} ({tier_of(r)} {r.get('id')} <- {who})"
+        except Exception:                                 # log text only: never in the way of the entries
+            return str(sym)
+
+    @staticmethod
+    def _log_blocked(stage: str, blocked: list) -> None:
+        """One log line naming the picks refused because the stock was already held (the skip itself is not logged
+        pick by pick), so the cost of the one-position-per-stock rule can be read from the log."""
+        if blocked:
+            logger.info("[bld_promoted] {} picks refused, stock already held: {}{}", stage, "; ".join(blocked[:12]),
+                        "" if len(blocked) <= 12 else f"; +{len(blocked) - 12} more")
 
     async def drop_duplicates(self, today: date) -> list[str]:
         """Close every extra open position in a stock that holds more than one (left from before the one-per-stock
@@ -705,16 +781,16 @@ class BuilderPromotedAgent(ValidatedAgent):
         others close at today's open (else the LTP) as a RECONCILE exit. Returns the closed 'rule:symbol' keys."""
         if not one_per_symbol():
             return []
-        by_sym: dict[str, list] = {}
-        for p in self._positions.values():
-            if (self._still_open(p) and not p.meta.get("index") and p.meta.get("kind") != "option"):
-                by_sym.setdefault(p.symbol, []).append(p)
-        dups = {s: ps for s, ps in by_sym.items() if len(ps) > 1}
+        by_row = one_per_symbol_scope() == "product"     # then only positions in the same product row are duplicates
+        by_sym: dict[tuple, list] = {}
+        for p in self._own_stock_positions():
+            by_sym.setdefault((p.symbol, (p.product or "MIS") if by_row else ""), []).append(p)
+        dups = {k: ps for k, ps in by_sym.items() if len(ps) > 1}
         if not dups:
             return []
-        q = await asyncio.to_thread(VD.quotes, [f"NSE:{s}" for s in sorted(dups)])
+        q = await asyncio.to_thread(VD.quotes, [f"NSE:{s}" for s in sorted({k[0] for k in dups})])
         closed = []
-        for sym, ps in sorted(dups.items()):
+        for (sym, _row), ps in sorted(dups.items()):
             ps.sort(key=lambda p: (TIER_RANK.get(tier_of(p.meta), 9), str(p.meta.get("day") or ""),
                                    -float(p.meta.get("rank") or 0.0)))
             qs = q.get(sym) or {}
@@ -823,16 +899,28 @@ class BuilderPromotedAgent(ValidatedAgent):
         n_pc = pcs.get(NIFTY_KEY) or 0
         nifty_gap = n_open / n_pc - 1.0 if n_open > 0 and n_pc > 0 else None
         excluded = {s for s in allnames if VD.price_adjusting_actions(s, today)}
+        ex_gaps = {s: opens[s] / x - 1.0 if x else None for s, x in ex_date_closes(sorted(gaps), today, pcs).items()}
+        told: set = set()
+
+        def plan_of(r, c):
+            drop = payout_picks(c, gaps, ex_gaps, nifty_gap, names_of[r["id"]]) - excluded
+            for s in sorted(drop):
+                out["skipped"][f"{r['id']}:{s}"] = "ex_date"
+                g = "of an amount not stated" if ex_gaps[s] is None else f"without it: {ex_gaps[s] * 100:+.2f}%"
+                self._skip(s, f"ex_date: gap {gaps[s] * 100:+.2f}% with a payout today, {g}", log=s not in told)
+                told.add(s)
+            return plan_rule(c, gaps, nifty_gap, names_of[r["id"]], excluded | drop)
         cap = float(getattr(settings, "validated_builder_promoted_max_gross", 5_000_000.0)) * self._scale()
         gross = sum(p.entry_px * p.qty for p in self._positions.values())
-        held_syms = self._held_syms()
+        held_syms = self._held_syms("MIS")
+        blocked = []
         for r, c, sym, side, rank in tier_first(fair_order(
-                [(r, G.Candidate.from_json(r["cand"])) for r in live],
-                lambda r, c: plan_rule(c, gaps, nifty_gap, names_of[r["id"]], excluded))):
+                [(r, G.Candidate.from_json(r["cand"])) for r in live], plan_of)):
                 px = opens[sym]
                 if sym in held_syms:
                     out["skipped"][f"{r['id']}:{sym}"] = "symbol_held"
                     self._skip(sym, "symbol_held", log=False)
+                    blocked.append(self._blocked_text(r, sym))
                     continue
                 qty = self._stock_qty(r, c, side, px)
                 if gross + qty * px > cap:
@@ -859,15 +947,17 @@ class BuilderPromotedAgent(ValidatedAgent):
                                   exit_t=c.exit[0], key=r["id"])
                 self._open(pt, "MIS", "NSE", fill, oid,
                            meta={"rule": r["id"], "tier": tier_of(r), "gap": round(gaps[sym], 6), "rank": round(rank, 6),
-                                 "cand": r["cand"], "deadline_min": exit_deadline_min(c), "day": today.isoformat()})
+                                 "cand": r["cand"], "deadline_min": exit_deadline_min(c), "day": today.isoformat(),
+                                 **touch_of(q.get(sym), side_s, px)})     # what a real order sent now would pay
                 gross += qty * px
                 if one_per_symbol():
                     held_syms.add(sym)
                 out["entered"].append(f"{r['id']}:{sym}")
         self.mark_done("entry")
         self._save_book()
-        logger.info("[bld_promoted] {} entries ({} market): {} strategies, {} skipped", len(out["entered"]),
-                    mtype, len(live), len(out["skipped"]))
+        logger.info("[bld_promoted] {} entries ({} market): {} strategies, {} skipped{}", len(out["entered"]),
+                    mtype, len(live), len(out["skipped"]), why_text(out["skipped"]))
+        self._log_blocked("09:15", blocked)
         return out
 
     # ── all day (09:16 .. 14:35): minute / idx_minute rules on today's bars, prev_eod rules from the forward plan ──
@@ -970,6 +1060,8 @@ class BuilderPromotedAgent(ValidatedAgent):
         bars = await asyncio.to_thread(day_minutes_many, sorted(need), today)
         pcs = await asyncio.to_thread(prev_closes, sorted(need), today)
         excluded = {x for x in need if not x.startswith("_") and VD.price_adjusting_actions(x, today)}
+        ex_pcs = ex_date_closes(sorted(x for x in need if not x.startswith("_")), today, pcs)
+        told: set = set()
         cache: dict = {}
 
         def fields(psym: str, cut: int):
@@ -992,6 +1084,16 @@ class BuilderPromotedAgent(ValidatedAgent):
                 today_cols = {s: f for s in h["syms"] if s in need for f in [fields(s, cut)] if f is not None}
                 try:
                     cands = BL.minute_signal(c, h, today_cols, d, names)
+                    if any(x[0] in ex_pcs for x in cands):
+                        # an ex-date share stays only when the rule picks it from the close without the payout too
+                        cols = {s: {**f, "pc": ex_pcs[s] or float("nan")} if s in ex_pcs else f
+                                for s, f in today_cols.items()}
+                        real = {(x[0], x[1]) for x in BL.minute_signal(c, h, cols, d, names)}
+                        for s in [x[0] for x in cands if x[0] in ex_pcs and (x[0], x[1]) not in real]:
+                            out["skipped"][f"{r['id']}:{s}"] = "ex_date"
+                            self._skip(s, "ex_date: no signal without today's payout", "minute", log=s not in told)
+                            told.add(s)
+                        cands = [x for x in cands if x[0] not in ex_pcs or (x[0], x[1]) in real]
                 except Exception as exc:          # a block needing data the live panel does not carry
                     out["skipped"][r["id"]] = f"block {c.block}: {type(exc).__name__}"
                     self._skip("*", f"minute_block_unavailable:{c.block}", stage="minute", log=False)
@@ -1012,15 +1114,21 @@ class BuilderPromotedAgent(ValidatedAgent):
 
         cap = float(getattr(settings, "validated_builder_promoted_max_gross", 5_000_000.0)) * self._scale()
         gross = sum(p.entry_px * p.qty for p in self._positions.values() if self._still_open(p))
-        held_syms = self._held_syms()
+        held_syms = self._held_syms("MIS")
+        blocked = []
         from sebi_compliance import sebi_compliance
-        for r, c, esym, side, rank in tier_first(fair_order([(r, c) for r, c in todo if r["id"] in inputs], plan_of)):
+        picks = tier_first(fair_order([(r, c) for r, c in todo if r["id"] in inputs], plan_of))
+        stocks = sorted({x[2] for x in picks if x[2] not in OPTION_UNDERLYINGS})
+        # booked at the entry bar's open, decided a minute or two later: the quote only measures what an order pays now
+        q = await asyncio.to_thread(VD.quotes, [f"NSE:{x}" for x in stocks]) if stocks else {}
+        for r, c, esym, side, rank in picks:
             index = esym in OPTION_UNDERLYINGS
             sym = OPTION_UNDERLYINGS.get(esym, esym)
             key = f"{r['id']}:{esym}"
             if not index and sym in held_syms:
                 out["skipped"][key] = "symbol_held"
                 self._skip(sym, "symbol_held", stage="minute", log=False)
+                blocked.append(self._blocked_text(r, sym))
                 continue
             px = float(fields(BL.INDEX_ROWS.get(esym, esym), G.ENTRY_ALL[c.entry])[c.entry])
             side = 1 if side > 0 else -1
@@ -1053,15 +1161,16 @@ class BuilderPromotedAgent(ValidatedAgent):
                              "entry": c.entry, "rank": round(rank, 6), "cand": r["cand"], "esym": esym, "index": index,
                              "deadline_min": exit_deadline_min(c), "day": today.isoformat(), "cost_kind": ck,
                              **({"paper_only": "index futures at the index level, one lot (engine booking)"}
-                                if index else {})})
+                                if index else touch_of(q.get(sym), side_s, px))})
             gross += qty * px
             if not index and one_per_symbol():
                 held_syms.add(sym)
             out["entered"].append(key)
         done_all()
         self._save_book()
-        logger.info("[bld_promoted] minute entries {}: {} entered, {} rules, {} skipped", ",".join(due),
-                    len(out["entered"]), len(inputs), len(out["skipped"]))
+        logger.info("[bld_promoted] minute entries {}: {} entered, {} rules, {} skipped{}", ",".join(due),
+                    len(out["entered"]), len(inputs), len(out["skipped"]), why_text(out["skipped"]))
+        self._log_blocked("minute " + ",".join(due), blocked)
         return out
 
     def _note_minute(self, due: list, reason: str) -> None:
@@ -1193,7 +1302,7 @@ class BuilderPromotedAgent(ValidatedAgent):
             q = await asyncio.to_thread(VD.quotes, [f"NSE:{x}" for x in syms])
             cap = float(getattr(settings, "validated_builder_promoted_max_gross", 5_000_000.0)) * self._scale()
             gross = sum(p.entry_px * p.qty for p in self._positions.values() if self._still_open(p))
-            held_syms = self._held_syms()
+            held_syms = self._held_syms("CNC")
             from sebi_compliance import sebi_compliance
             for r, (esym, side, rank) in todo:
                 index = esym in OPTION_UNDERLYINGS            # an index-futures rule: booked at the index level
@@ -1244,14 +1353,15 @@ class BuilderPromotedAgent(ValidatedAgent):
                 self._open(pt, prod, "NSE", fill, oid, overnight=True,
                            meta={"rule": r["id"], "tier": tier_of(r), "kind": "swing", "rank": round(float(rank), 6), "cand": r["cand"],
                                  "day": today.isoformat(), "cost_kind": ck, "esym": esym, "index": index,
-                                 **({"paper_only": paper} if ck == "future" else {})})
+                                 **({"paper_only": paper} if ck == "future" else {}),
+                                 **({} if index else touch_of(q.get(sym), side_s, px))})
                 gross += qty * px
                 if not index and one_per_symbol():
                     held_syms.add(sym)
                 res["entered"].append(key)
         self._save_book()
-        logger.info("[bld_promoted] swing: {} entered, {} exited, {} skipped", len(res["entered"]),
-                    len(res["exited"]), len(res["skipped"]))
+        logger.info("[bld_promoted] swing: {} entered, {} exited, {} skipped{}", len(res["entered"]),
+                    len(res["exited"]), len(res["skipped"]), why_text(res["skipped"]))
         return res
 
     # ── option rules (NIFTY / BANKNIFTY, NRML): 15:24, the engine's decision for today from the forward plan ──

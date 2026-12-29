@@ -2,13 +2,15 @@
 forward_test.py — live-market paper test of the opening-auction fade (stratlab/auction.py).
 
 The 3-year lab test of this strategy used the final 09:15 auction price for both the signal and the fill.
-Live, an order has to go in during the 09:00-09:08 pre-open, when only the indicative price is known.
-So this module records, every trading day:
+Live, an order has to go in during the pre-open, when only the indicative price is known. Since 7 Sep 2026 it takes
+orders from 09:00 until a random moment between 09:08 and 09:10, from 09:05 on limit orders only, and matches by 09:12
+(before: entry closed between 09:07 and 09:08). preopen_recorder.py measures the new session in full; the times below
+stay, so that this record goes on unchanged. Every trading day:
 
-  09:06:45  "indicative_early": quotes while pre-open orders can still be placed (entry closes at a random
-            moment between 09:07 and 09:08) — the "live" rule uses this one
+  09:06:45  "indicative_early": quotes while pre-open orders can still be placed — the "live" rule uses this one
   09:07:30  "indicative": a second pre-open read, for measuring how the indicative price evolves
-  09:08:45  "auction":    quotes just after the call auction has matched
+  09:08:45  "auction":    quotes just after the call auction had matched (since 7 Sep 2026 it may still run then: the
+            official opening price is read from "open")
   09:15:05  "open":       quotes at the start of continuous trading (ohlc.open = official open)
   09:20:00  "exit":       quotes at the 5-minute exit
 

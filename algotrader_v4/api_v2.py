@@ -139,6 +139,8 @@ def _card(name: str, a, jobs: list[dict], drift: Optional[dict] = None) -> dict:
         pass
     unreal = [p.get("unrealised") for p in st.get("positions") or [] if p.get("unrealised") is not None]
     tk = approvals.ticket_for(name, now_ist().date().isoformat())
+    trail = st.get("trailing_stop") or {}
+    prefix = JOB_PREFIX.get(name, ("~",)) + (("validated_auc_trail_exit",) if trail.get("pct") else ())
     return {
         "name": name, "label": LABELS.get(name, name), "lab_id": st.get("lab_id"), "version": st.get("version"),
         "status": "proven" if PROVEN.get(name) else "candidate", "proven": bool(PROVEN.get(name)),
@@ -162,8 +164,8 @@ def _card(name: str, a, jobs: list[dict], drift: Optional[dict] = None) -> dict:
                       "criterion": rd.get("criteria") or rd.get("criterion"), "detail": rd},
         "drift": drift if drift is not None else {},
         "limits": st.get("limits"), "deviations": st.get("deviations"), "skip_counts": st.get("skip_counts"),
-        "flags": st.get("flags"), "errors": st.get("errors"),
-        "next_jobs": [j for j in jobs if j["id"].startswith(JOB_PREFIX.get(name, ("~",)))][:6],
+        "flags": st.get("flags"), "errors": st.get("errors"), "trailing_stop": trail or None,
+        "next_jobs": [j for j in jobs if j["id"].startswith(prefix)][:6],
     }
 
 
@@ -257,7 +259,8 @@ def v2_positions():
         for p in a.positions():
             out.append({"strategy": n, "symbol": p.symbol, "exchange": p.exchange, "product": p.product,
                         "side": p.side, "qty": p.qty, "entry_px": p.entry_px, "entry_ref": p.entry_ref,
-                        "opened": p.opened, "overnight": p.overnight, "group": p.group, "unrealised": a._mark(p)})
+                        "opened": p.opened, "overnight": p.overnight, "group": p.group, "unrealised": a._mark(p),
+                        "trailing_stop": p.meta.get("stop_px") if p.meta.get("trail") else None})
     try:
         rows = kite_client.positions().get("net", [])
     except Exception:

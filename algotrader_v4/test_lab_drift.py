@@ -26,6 +26,7 @@ REFS = json.loads((HERE / "lab_drift.json").read_text())["strategies"]
 OLD = json.loads((HERE / "lab_risk.json").read_text())["strategies"]
 NEW_AGENTS = sorted(n for n, a in ALL_AGENTS.items() if str(a.LAB_ID) in REFS)
 PCTS = ("p5", "p50", "p95", "p99")
+SWITCHED = {"AUC-FADE-2PCT-RUN_2"}      # auc_fade's LAB_ID while its trailing stop is on (VALIDATED_AUCTION_TRAIL_PCT, 29 Dec 2026)
 
 
 def _days(n, per_day=1, net=100.0, **kw):
@@ -59,7 +60,7 @@ def test_every_agent_with_one_tested_rule_has_a_reference():
     assert sorted(n for n, s in src.items() if s == "lab_risk") == sorted(
         ["auc_fade", "attn_on", "vrp_winged", "pead_h60", "vrp_naked", "opt_ic2510", "opt_wcfri"])
     assert len(NEW_AGENTS) == 19 and all(src[n] == "lab_drift" for n in NEW_AGENTS)
-    assert set(REFS) == {str(ALL_AGENTS[n].LAB_ID) for n in NEW_AGENTS}        # no entry without an agent
+    assert set(REFS) == {str(ALL_AGENTS[n].LAB_ID) for n in NEW_AGENTS} | SWITCHED        # no entry without an agent
     assert not set(REFS) & set(OLD)                                            # one reference per rule, in one file
 
 
@@ -88,6 +89,9 @@ def test_the_reference_file_is_consistent():
     assert (b["trades"], b["sessions"], round(b["net_total"]), b["ref_slippage_bps"]) == (1919, 3429, 994095, 10.0)
     assert not b["fixed_size"] and b["worst_day"] == -58034.23 and b["first"] == "2013-01-17"
     assert all(REFS[k]["bet"] == "day" for k in opt if not k.startswith("NK_"))
+    t = REFS["AUC-FADE-2PCT-RUN_2"]                      # stratlab/REGULAR_BATCH24.md at Rs 1 lakh a trade (the study: Rs 50 lakh)
+    assert (t["trades"], t["sessions"], round(t["net_total"] * 50), round(t["observed_max_dd"] * 50)) == (2626, 1200, 32608647, 3362964)
+    assert (t["bet"], t["fixed_size"], t["ref_slippage_bps"], t["win_pct"]) == ("row", False, 5.0, 39.9)
 
 
 def test_the_allocator_never_sees_these_references():
@@ -215,6 +219,7 @@ def _files(n_days=60, trades_ok=True):
     sx = {k: opt(i)[5:20] for i, k in enumerate(("A_1030", "A_1200"))}
     stock = lambda k: [{"j0": 260 + i // 3, "symbol": f"S{i % 3}", "net": 50.0 * ((i + k) % 5 - 1.5)} for i in range(90)]
     gf, sp, bn = stock(0), stock(1), stock(2)
+    tr = [["auc_fade", f"S{i % 3}", cal[i // 3], {"now": {"net": -1.0}, "RUN_2": {"net": 2500.0 * (i % 5 - 1.5)}}] for i in range(90)]
     row = lambda i, rows, off=0: {"id": i, **rep(rows, off)}
     return {
         "b20": {"ts": [[d, 0, 1.0] for d in cal], "ref": ref,
@@ -228,6 +233,9 @@ def _files(n_days=60, trades_ok=True):
                                                         "results": [row("SP_D1_5", sp)]}},
         "b21": {"trades": {"BANIN_S": bn}, "report": {"sessions": [cal[0], cal[29], 30, cal[20]],
                                                       "results": [row("BANIN_S", bn)]}},
+        "b24": {"rows": tr + [["gap_half", "S0", cal[0], {"RUN_2": {"net": 9e9}}]], "days": [int(d.replace("-", "")) for d in cal[:30]],
+                "report": {"sessions": {"auc_fade": [cal[0], cal[20], cal[29], 30]}, "strategies": {"auc_fade": {"versions": {
+                    "RUN_2": {"trades": 90, "net": sum(t[3]["RUN_2"]["net"] for t in tr)}}}}}},
     }
 
 
@@ -243,6 +251,8 @@ def test_the_builder_on_made_up_study_files():
     assert (s["trades"], s["sessions"], s["trades_per_session"], s["horizon"]) == (15, 30, 0.5, 36)
     g = out["GF3_8"]                                     # three trades a session, each a bet
     assert (g["trades"], g["sessions"], g["trades_per_session"]) == (90, 30, 3.0) and "slip_floor_rs" not in g
+    t = out["AUC-FADE-2PCT-RUN_2"]                       # booked at Rs 50 lakh a trade, kept at Rs 1 lakh
+    assert (t["trades"], t["sessions"], t["net_total"], t["first"], t["last"]) == (90, 30, 2250.0, "2024-01-01", "2024-01-30")
     assert out["AF2_HALF"]["trades_per_session"] == 4.8636 and out["AF2_HALF"]["partial"]
     again = B.build(_files(), n_mc=200, log=lambda *_a: None)["strategies"]
     assert again == out                                  # fixed seeds: the same inputs give the same file
@@ -265,6 +275,21 @@ def test_the_builder_refuses_a_table_the_study_did_not_report():
     f["b5"]["trades"]["GF3_8"][0]["j0"] = 999
     with pytest.raises(ValueError, match="outside the study's 30 sessions"):
         B.build(f, n_mc=50, log=lambda *_a: None)
+
+
+def test_one_study_alone_replaces_only_its_own_entries(tmp_path):
+    f = _files()["b24"]
+    days = f.pop("days")
+    for name, x in (("res", f), ("days", {"cal": days}), ("out", {"strategies": {"GF3_8": {"trades": 7}, "AUC-FADE-2PCT-RUN_2": {}}})):
+        (tmp_path / f"{name}.json").write_text(json.dumps(x))
+    p = {n: str(tmp_path / f"{n}.json") for n in ("res", "days", "out")}
+    assert B.main(["--b24", p["res"], "--b24-days", p["days"], "--out", p["out"], "--mc", "50"]) == 0
+    got = json.loads((tmp_path / "out.json").read_text())["strategies"]
+    assert set(got) == {"GF3_8", "AUC-FADE-2PCT-RUN_2", "AF2_HALF"} and got["GF3_8"] == {"trades": 7}
+    assert got["AUC-FADE-2PCT-RUN_2"]["trades"] == 90
+    (tmp_path / "days.json").write_text(json.dumps({"cal": days[:-1]}))
+    with pytest.raises(ValueError, match="the list of sessions is not the study's"):
+        B.main(["--b24", p["res"], "--b24-days", p["days"], "--out", p["out"], "--mc", "50"])
 
 
 def test_bands_come_from_runs_of_consecutive_bets():

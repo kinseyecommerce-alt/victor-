@@ -174,6 +174,68 @@ def paper_fill_at(symbol: str, exchange: str, side: str, qty: int, product: str,
     return oid, fill
 
 
+def touch_of(quote: Optional[dict], side: str, open_px: float) -> dict:
+    """An entry booked AT the opening price (fill kind AUCTION) is decided seconds after that price printed, and one
+    booked at its entry bar's open (BAR_OPEN, the builder's all-day rules) a minute or two after it, so a real order
+    would trade at the market's touch of that moment instead. This measures the difference from a quote of that moment:
+    `touch_px` = the ask for a BUY / the bid for a SELL, `touch_cost_bps` = how much WORSE than the booked opening price
+    that is for the trade (negative = better), `ltp_px` = the last traded price. {} when the quote has no touch or no
+    opening price. A measurement only: nothing reads it to decide, size or fill a trade."""
+    try:
+        q = quote or {}
+        px = float((q.get("ask") if side == "BUY" else q.get("bid")) or 0)
+        op = float(open_px or 0)
+        ltp = float(q.get("ltp") or 0)
+    except Exception:                                 # a measurement must never break the entry it rides on
+        return {}
+    inf = float("inf")
+    if not (0 < px < inf and 0 < op < inf):           # also false for NaN
+        return {}
+    out = {"touch_px": round(px, 2), "touch_cost_bps": round((px / op - 1) * 1e4 * (1 if side == "BUY" else -1), 1)}
+    if 0 < ltp < inf:
+        out["ltp_px"] = round(ltp, 2)
+    return out
+
+
+def touch_text(t: dict) -> str:
+    """touch_of's result for an entry's log line ("" when there is none)."""
+    if not t:
+        return ""
+    return f" | touch {t['touch_px']} ({t['touch_cost_bps']:+.1f} bps vs the open)"
+
+
+EX_DATE_GUARD = ("only with VALIDATED_EX_DATE_GUARD (default off): no entry when the gap is only the dividend or rights "
+                 "value paid out that morning, or on a buyback's record date (skip 'ex_date')")
+
+
+def plan_side(planned: tuple) -> int:
+    """The side of a one-share plan as the agents' plan functions return it ((trades, skip reasons)); 0 = no trade."""
+    return planned[0][0].side if planned[0] else 0
+
+
+def payout_only(symbol: str, day: date, prev_close: float, price: float, side_at) -> Optional[str]:
+    """Why an opening gap is no trade on an ex-date, or None. On the morning a share goes ex-dividend (or ex-rights) its
+    price drops by the payout without any news, and a gap measured from last evening's close counts that drop: GAIL
+    opened 2.95 % lower on 22 Dec 2026, its Rs 5 ex-dividend morning - 0.28 % without the dividend - and auc_fade bought
+    Rs 50 lakh of it. `side_at(previous close)` = the agent's OWN rule for this opening price against that close (+1 buy,
+    -1 sell, 0 no trade); the entry is refused when the rule answers differently once the payout is taken out of the
+    close. Only with settings.validated_ex_date_guard. Like the corporate-action guard it takes the share out of the
+    day's list (never puts one in) and touches no price, size or exit."""
+    if not getattr(settings, "validated_ex_date_guard", False):
+        return None
+    side = side_at(prev_close)
+    if not side:
+        return None
+    import validated_data
+    paid = validated_data.entitlement(symbol, day, prev_close)
+    if paid is None:
+        return "ex_date: a payout today without a stated amount"
+    if not 0 < paid < prev_close or side_at(prev_close - paid) == side:
+        return None
+    return (f"ex_date: Rs {paid:.2f} a share paid out today, gap {(price / prev_close - 1) * 100:+.2f}% is "
+            f"{(price / (prev_close - paid) - 1) * 100:+.2f}% without it")
+
+
 # ── the agent base ────────────────────────────────────────────────────────────
 class ValidatedAgent(BaseAgent):
     scheduled = True                  # driven by platform_scheduler jobs, never by tick_engine
@@ -445,7 +507,7 @@ class ValidatedAgent(BaseAgent):
             return 0.0
         sign = 1 if pos.side == "BUY" else -1
         pnl = round((float(exit_px) - pos.entry_px) * pos.qty * sign, 2)
-        extra = {"lab_id": self.LAB_ID, "exit_kind": kind, **self._ledger_extra(pos, exit_px)}
+        extra = {"lab_id": self.LAB_ID, "exit_kind": kind, **self._touch_extra(pos), **self._ledger_extra(pos, exit_px)}
         if kind != "normal":
             extra["deviation"] = kind
         row = performance.record_trade(self.name, pos.symbol, pos.side, pos.qty, pos.entry_px, pnl, pos.exchange,
@@ -456,8 +518,32 @@ class ValidatedAgent(BaseAgent):
         self._positions.pop(pos.oid, None)
         self.state.pnl_today += net
         self._log("exit", pos.symbol, "closed", f"{note} @ {float(exit_px):.2f} net {net:.2f}")
+        try:                                              # the trade's result in the log; never in the way of the save
+            tc = extra.get("touch_cost_rs")
+            logger.info("[{}] closed {} {} x{}: entry {:.2f} exit {:.2f} net {:+.2f}{} ({})", self.name, pos.symbol,
+                        pos.side, pos.qty, pos.entry_px, float(exit_px), net,
+                        "" if tc is None else f", {net - tc:+.2f} at the entry touch", str(note)[:80])
+        except Exception:
+            pass
         self._save_book(force=True)
         return net
+
+    @staticmethod
+    def _touch_extra(pos: ValidatedPosition) -> dict:
+        """Ledger fields of an entry booked at the opening price whose touch was measured (touch_of): the touch, its
+        distance from the open and `touch_cost_rs` = the rupees the same entry would have cost more at the touch
+        (negative = less); the trade's net at the touch = net - touch_cost_rs. Costs are not re-computed. Both prices
+        are before PAPER_SLIPPAGE_BPS, which the booked fill carries either way."""
+        try:
+            m = pos.meta or {}
+            tp, ref = float(m.get("touch_px") or 0), float(pos.entry_ref or 0)
+            if not (0 < tp < float("inf") and ref > 0):
+                return {}
+            sign = 1 if pos.side == "BUY" else -1
+            return {"touch_px": round(tp, 2), "touch_cost_bps": m.get("touch_cost_bps"),
+                    "touch_cost_rs": round((tp - ref) * pos.qty * sign, 2)}
+        except Exception:                                 # a measurement must never break a close
+            return {}
 
     @staticmethod
     def _save_book(force: bool = False) -> None:
