@@ -19,6 +19,10 @@ result existed under v1.)
 | `registered_on`, `forward_from` | registration date; trades count only when their exit date is ≥ registration + 1 + `max_hold_days`, so no trade decided before registration can enter (no backfill) |
 | ledger | `data/shadow/ledgers/<id>.jsonl`: append-only JSONL; every record has `seq`, `prev_hash`, `hash` (sha256 of the record without `hash`). The first record is a `genesis` that carries the config hash |
 
+A trade whose row in the app's ledger was put right later (`ledger_errata.py`; the row carries `erratum`) is corrected in the
+open: the daily job APPENDS a record of kind `correction` with the right values and the reason; the first record stays in the
+chain, `trades()` and every statistic use the last correction, and a look already taken is never recomputed.
+
 `data/shadow/registry.jsonl` is a second hash-chained file holding registrations, retirements, look results,
 status changes (promotion / demotion) and checkpoints of each ledger's head. `verify_chain(path)` detects an
 edited field, a deleted / inserted / reordered line or a re-hashed edit; the checkpoints also catch a truncated

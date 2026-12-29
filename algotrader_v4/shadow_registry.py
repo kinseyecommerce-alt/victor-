@@ -443,6 +443,15 @@ class ShadowRegistry:
             return None
         return self.ledger(shadow_id).append("trade", dict(trade))
 
+    def correct_trade(self, shadow_id: str, trade: dict, reason: str) -> Optional[dict]:
+        """A copied trade whose ledger row was put right later (performance.correct): a `correction` record with the right
+        values is APPENDED - the first record stays in the chain, nothing is rewritten - and trades() returns the corrected
+        trade. None when the trade was never copied or nothing differs."""
+        cur = next((t for t in self.trades(shadow_id) if t.get("key") == trade["key"]), None)
+        if cur is None or all(cur.get(k) == v for k, v in trade.items()):
+            return None
+        return self.ledger(shadow_id).append("correction", {**trade, "reason": reason})
+
     def record_paper_trade(self, shadow_id: str, key: str, day: str, symbol: str, side: str, qty: int,
                            entry_quote: Optional[dict] = None, exit_quote: Optional[dict] = None,
                            entry_ref: float = 0.0, exit_ref: float = 0.0, exchange: str = "NSE",
@@ -464,7 +473,13 @@ class ShadowRegistry:
         return self.entries().get(shadow_id)
 
     def trades(self, shadow_id: str) -> list[dict]:
-        return [r["data"] for r in self.ledger(shadow_id).records() if r["kind"] == "trade"]
+        """The shadow's trades in the order they were copied, each with its last correction."""
+        out: dict = {}
+        for r in self.ledger(shadow_id).records():
+            key = r["data"].get("key")
+            if r["kind"] == "trade" or (r["kind"] == "correction" and key in out):
+                out[key] = {**out.get(key, {}), **r["data"]}
+        return list(out.values())
 
     # ── verification ──
     def verify_all(self) -> dict:
@@ -706,14 +721,17 @@ def sync_validated_agents(reg: ShadowRegistry, agents: dict, ledger_rows: Option
             if getattr(a, "SHADOW_PER_FINGERPRINT", False) and str(row.get("opened") or "")[:10] < e["forward_from"]:
                 continue        # opened under an earlier fingerprint (or no entry time): not this shadow's trade
             key = str(row.get("oid") or f"{row.get('t')}:{row.get('symbol')}:{row.get('side')}")
-            r = reg.record_trade(spec.id, {
+            trade = {
                 "key": key, "trade_key": str(row.get("group") or key), "day": str(row.get("t", ""))[:10],
                 "symbol": row.get("symbol"), "side": row.get("side"), "qty": row.get("qty"),
                 "entry_fill": row.get("entry"), "exit_fill": row.get("exit"), "gross": row.get("gross"),
                 "cost": row.get("cost"), "net": float(row.get("net", 0.0)),
                 "notional": round(float(row.get("entry") or 0) * float(row.get("qty") or 0), 2),
-                "source": "performance_ledger", "exit_kind": row.get("exit_kind")})
+                "source": "performance_ledger", "exit_kind": row.get("exit_kind")}
+            r = reg.record_trade(spec.id, trade)
             n += r is not None
+            if r is None and row.get("erratum") and reg.correct_trade(spec.id, trade, str(row["erratum"])):
+                logger.warning("[shadow] {}: {} corrected ({})", spec.id, key, row["erratum"])
     return n
 
 

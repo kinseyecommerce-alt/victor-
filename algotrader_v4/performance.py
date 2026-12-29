@@ -5,6 +5,8 @@ performance.py — the trade ledger, per-strategy statistics and the daily score
   brokerage and taxes. The validated agents book the lab's cost assumption (cost_kind) and their lab id.
 * A daily snapshot stores the day's net P&L next to the NIFTY 50 close (Kite day candles), so the account can
   be compared with the index it could simply have held.
+* The stored day totals follow the ledger: a trade booked after the 15:35 snapshot (PEAD's evening stop) and a row
+  corrected later (ledger_errata.py) change the total of their day (`_resum_days`).
 * No automatic pruning: the validated agents carry their own drawdown kill and the shadow registry's
   pre-registered demotion rule. The ledger file keeps the "pruned" / "enabled_since" keys of older builds
   unchanged (round-tripped, never interpreted).
@@ -162,8 +164,54 @@ class Performance:
         with self._lock:
             self.trades.append(row)
             self.trades = self.trades[-MAX_TRADES:]
+            if row["t"][:10] in self.days:       # booked after the day's snapshot
+                self._resum_days()
             self._save()
         return row
+
+    # ── corrections ──────────────────────────────────────────────────────
+    def correct(self, erratum: str, changes: dict[str, dict]) -> list[dict]:
+        """Put right rows that were booked wrong (ledger_errata.py): changes = {order id: {field: right value}}. Nothing is
+        hidden: the row keeps the booked value of every changed field as `<field>_booked` and carries `erratum`, and the
+        file as it was is kept once as `performance.before-<erratum>.json`. The day totals follow. A row that already
+        carries an erratum is left alone, so a second run changes nothing. Returns the corrected rows; raises when the
+        copy of the old file cannot be written (then nothing is changed)."""
+        done = []
+        with self._lock:
+            todo = [i for i, t in enumerate(self.trades) if t.get("oid") in changes and not t.get("erratum")]
+            if not todo:
+                return done
+            keep = FILE.with_name(f"{FILE.stem}.before-{erratum}{FILE.suffix}")
+            if FILE.exists() and not keep.exists():
+                safe_store.write(keep, FILE.read_text())
+            for i in todo:
+                old = self.trades[i]
+                new = changes[old["oid"]]
+                self.trades[i] = {**old, **new, **{f"{k}_booked": old.get(k) for k in new}, "erratum": erratum}
+                done.append(self.trades[i])
+            self._resum_days()
+            self._save()
+        return done
+
+    def _resum_days(self) -> list[str]:
+        """Bring the stored day totals in line with the ledger's rows (call with the lock held). Only gross, costs, net and
+        the number of trades change, and the net by exactly their difference: the AI cost of the old builds and the index
+        closes stay. The oldest day of a trimmed ledger may be incomplete and is left alone. Returns the changed days."""
+        rows = defaultdict(list)
+        for t in self.trades:
+            rows[str(t.get("t"))[:10]].append(t)
+        cut = str(self.trades[0].get("t"))[:10] if len(self.trades) >= MAX_TRADES else ""
+        changed = []
+        for day, ts in rows.items():
+            s = self.days.get(day) or {}
+            if day <= cut or not all(isinstance(s.get(k), (int, float)) for k in ("gross", "costs", "net", "trades")):
+                continue
+            gross, costs = (round(sum(t.get(k) or 0.0 for t in ts), 2) for k in ("gross", "cost"))
+            if (gross, costs, len(ts)) != (s["gross"], s["costs"], s["trades"]):
+                self.days[day] = {**s, "gross": gross, "costs": costs, "trades": len(ts),
+                                  "net": round(s["net"] + (gross - s["gross"]) - (costs - s["costs"]), 2)}
+                changed.append(day)
+        return changed
 
     def _strategy_trades(self, strategy: str, since: Optional[str] = None, all_versions: bool = False) -> list[dict]:
         """Trades of the strategy's CURRENT version (an agent rebuilt under the same name must not inherit its
@@ -302,6 +350,7 @@ class Performance:
         with self._lock:
             self.days.update(rows)
             self.days[today] = snap
+            self._resum_days()
             self._save()
         return snap
 

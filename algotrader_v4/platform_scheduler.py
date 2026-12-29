@@ -333,6 +333,11 @@ class PlatformScheduler:
                                 day_of_week=VALIDATED_DOW, misfire_grace_time=8, max_instances=1, coalesce=True)
             self._sched.add_job(self._preopen_summary, "cron", hour=15, minute=34, day_of_week=VALIDATED_DOW,
                                 id="preopen_summary", misfire_grace_time=3600)
+        if bool(getattr(settings, "builder_data_enabled", False)):
+            # yesterday's booked share prices against the exchange's daily file (price_check.py; reads the data layer's
+            # copy, no request): after its 05:30 run, before the 07:05 forward run
+            self._sched.add_job(self._price_check, "cron", hour=6, minute=50, id="price_check",
+                                misfire_grace_time=6 * 3600, max_instances=1, coalesce=True)
         # engine upgrades: drawdown brake (every minute), drift monitor (after the last settlement retry)
         if self._alerts_on():
             self._sched.add_job(self._alert_morning, "cron", hour=8, minute=58, day_of_week=VALIDATED_DOW,
@@ -739,6 +744,20 @@ class PlatformScheduler:
                 logger.warning("[validated] catch-up: corporate-action calendar unavailable")
         for name in self._validated_agents():
             await self._validated_call(name, "catch_up", _now_ist())
+        try:                                  # last: book-keeping must never delay a trading stage
+            import ledger_errata
+            await asyncio.to_thread(ledger_errata.apply)
+        except Exception as exc:
+            logger.error("[platform] ledger corrections failed: {}", exc)
+
+    @staticmethod
+    async def _price_check() -> None:
+        """06:50: could the share prices booked yesterday have existed? A check only."""
+        try:
+            import price_check
+            await asyncio.to_thread(price_check.run, _now_ist().date())
+        except Exception as exc:
+            logger.error("[platform] price check failed: {}", exc)
 
     async def _forward_test(self, stage: str) -> None:
         """One stage of the opening-auction forward test; the 09:20 stage builds the day's paper trades."""

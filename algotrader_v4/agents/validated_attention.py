@@ -31,8 +31,8 @@ from typing import Callable, Iterable, Optional
 from loguru import logger
 
 import validated_data as VD
-from agents.validated_base import (ValidatedAgent, PlannedTrade, ValidatedPosition, fingerprint, paper_marketable,
-                                   paper_fill_at, serialized)
+from agents.validated_base import (ValidatedAgent, PlannedTrade, ValidatedPosition, fingerprint, order_touch,
+                                   paper_marketable, paper_fill_at, serialized)
 from config import settings
 from costs import round_trip_cost
 from ist_clock import now_ist, next_trading_day, is_trading_day
@@ -206,8 +206,7 @@ class AttentionOvernightAgent(ValidatedAgent):
             if pc is None or p20 is None:
                 self._skip(sym, "no_data:history")
                 continue
-            inputs.append(AttentionInput(sym, float(qs["volume"]), float(qs["ltp"]), pc, p20,
-                                         float(qs.get("ask") or 0) or float(qs["ltp"])))
+            inputs.append(AttentionInput(sym, float(qs["volume"]), float(qs["ltp"]), pc, p20, order_touch(qs, "BUY")))
         nxt = next_trading_day(today)
         if not VD.ca_calendar_loaded():
             await VD.ensure_ca_calendar(timeout=20.0)   # a restart after 09:10 has none in memory

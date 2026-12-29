@@ -84,7 +84,7 @@ A strategy card (plus `day_log`, the day's decision log, only on this endpoint).
                "symbol": "ABB", "side": "SELL", "qty": 961, "entry": 104.0, "exit": 103.1, "gross": 864.9,
                "cost": 82.6, "net": 782.3, "product": "MIS", "exchange": "NSE", "note": "09:20 exit",
                "oid": "PAPER-1A2B3C4D", "signal": 104.0, "slip_bps": 0.0, "lab_id": "AUC-FADE-2PCT",
-               "exit_kind": "normal"}],
+               "exit_kind": "normal", "opened": "2026-11-16T09:15:05+05:30"}],
    "realised": 782.3, "unrealised": 0.0,
    "approval": null
  },
@@ -138,7 +138,9 @@ Newest first. `since` = ISO time prefix (e.g. `2026-11-01`). `n` ≤ 2000.
                         "max_drawdown": 2900.0, "strategy": "auc_fade", "label": "Auction fade (validated)",
                         "version": "AUC-FADE-2PCT/auction1/v1", "kept": true, "enabled": true}}}
 ```
-Ledger rows of removed strategies may appear in `stats` with `"kept": false`.
+Ledger rows of removed strategies may appear in `stats` with `"kept": false`. A row that was booked at a wrong price and put right
+later (`ledger_errata.py`) carries `erratum` (which correction), the right values in the usual fields and what was booked before in
+`<field>_booked` (`entry_booked`, `net_booked`, ...); its `note` says so.
 
 ### GET /api/v2/risk-budget
 ```json
