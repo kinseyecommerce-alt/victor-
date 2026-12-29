@@ -81,6 +81,20 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
   show it. A measurement only: no pick, size or fill reads it. Why it matters: `stratlab/REGULAR_BATCH5.md` ("Does the
   profit need the opening price?") - GF3_8's whole profit sits in the 23 % of trades that opened at the day's best
   price. Every close also logs `[agent] closed SYMBOL SIDE xQTY: entry .. exit .. net ..` (`ValidatedAgent._close`).
+  Since 29 Dec 2026 `bld_promoted`'s all-day minute entries are measured the same way (one extra quote request for the
+  picked stocks): they are booked at the entry bar's open (`BAR_OPEN`) but decided one to two minutes later.
+- Ex-dividend mornings are no gap (29 Dec 2026): on its ex-date a share opens lower by the dividend (or the value of a
+  rights issue) without any news, and every rule that compares today's price with yesterday's close reads that as a gap:
+  GAIL, 22 Dec 2026, opened 2.95 % lower, 0.28 % without its Rs 5 dividend, and auc_fade bought Rs 50 lakh of it.
+  `VALIDATED_EX_DATE_GUARD` (default false = unchanged) refuses an entry that the agent's OWN rule would not make from
+  the close without the payout, skip reason `ex_date`: `validated_base.payout_only` in `auc_fade` (and its 15:40
+  audit), `gap_close`, `gap_half`; `builder_promoted.payout_picks` for the 09:15 gap rules and a second
+  `BL.minute_signal` for the all-day minute rules. A real gap on an ex-date still trades; the guard never adds a pick and
+  touches no price, size or exit. Amounts: `event_calendar.entitlement` = the exchange's corporate-action feed read by
+  `builder_data.lab_ca_parser` (a payout without a stated amount refuses the gap); the 08:55 refresh logs `[events]
+  ex-dividend / ex-rights today: ..`. The lab's gap studies kept such days in (`stratlab/regular_batch5.py`: it biases
+  long fades DOWN), so the tested numbers do not come from them. Not covered: a position HELD over an ex-date is not
+  credited with the dividend (`attn_on`, `pead_h60`, builder swing: their results are slightly understated).
 - No path may place a real-money order for these strategies: they refuse LIVE (`live_mode_refused`), the paper helpers
   raise in LIVE, `kite_client.paper_fill_at` raises in LIVE. Never weaken these guards.
 
@@ -126,7 +140,9 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
 - Calendars: `ist_clock.EXTRA_TRADING_DAYS` (+ `MARKET_EXTRA_SESSIONS`) lists full weekend sessions (Budget days) the
   lab's calendar traded; validated jobs run every day and gate on `is_trading_day`. `ist_clock.SPECIAL_SESSIONS`
   (+ `VALIDATED_SPECIAL_SESSIONS`) lists Muhurat / DR-drill sessions (the lab's special days and announced ones):
-  add each year's Muhurat date. The parity tests also run on the live calendar (2026): decisions identical; the lab's
+  add each year's Muhurat date. `NSE_HOLIDAYS` has 2026 and 2027 (the exchange's circulars NSE/CMTR/78111 and
+  NSE/FAOP/78112 of 22 Dec 2026): add the next year, and the year to `_HOLIDAY_YEARS`, when its circular appears in
+  December. The parity tests also run on the live calendar (2026): decisions identical; the lab's
   bars lack sessions on 2026-03-12, 05-12 and 09-11, which ist_clock trades (one strangle expiry and three attention
   exits differ by a day there).
 - Live-only guards (not in the tested rule, listed in each `LAB_EXPECTATION["live_only_guards"]`): the

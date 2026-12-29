@@ -23,7 +23,8 @@ alphabetical order), at most `builder_engine.MAX_PER_DAY` (10) trades per strate
 and the exit is `builder_engine.walk_session` itself on the day's Kite minute bars (stop / target / time, raw prices).
 
 Live-only guards (not in the tested rule): a price-adjusting corporate action on the day (event_calendar) excludes the
-symbol, as for the auction fade; the agent's total gross notional is capped (VALIDATED_BUILDER_PROMOTED_MAX_GROSS,
+symbol, as for the auction fade; with VALIDATED_EX_DATE_GUARD a pick that is only the day's dividend or rights value is
+refused (`payout_picks`); the agent's total gross notional is capped (VALIDATED_BUILDER_PROMOTED_MAX_GROSS,
 default Rs 50 lakh: nine overlapping rules of up to 10 trades each would otherwise put several crore on one morning;
 strategies are served in registry order, each in its own rank order, and an entry beyond the cap is skipped and counted).
 
@@ -41,7 +42,7 @@ import numpy as np
 from loguru import logger
 
 import validated_data as VD
-from agents.validated_base import (ValidatedAgent, PlannedTrade, ValidatedPosition, fingerprint, paper_fill_at,
+from agents.validated_base import (EX_DATE_GUARD, ValidatedAgent, PlannedTrade, ValidatedPosition, fingerprint, paper_fill_at,
                                    paper_marketable, serialized, touch_of)
 from config import settings
 from stratlab import builder_live as BL
@@ -225,6 +226,32 @@ def plan_rule(c: G.Candidate, gaps: dict, nifty_gap: Optional[float], names, exc
         trig.append((sym, -_sgn(x), abs(x)))
     trig.sort(key=lambda r: (-r[2], r[0]))                 # engine: rank desc, then the name's sorted order
     return trig[:max_per_day]
+
+
+def ex_date_closes(names, day: date, pcs: dict) -> dict:
+    """{symbol: previous close without today's payout, None when its amount is not stated} of the `names` whose ex-date
+    is `day` (VD.entitlement: cash dividends, rights issues). {} unless settings.validated_ex_date_guard: the builder's
+    half of validated_base.payout_only (a gap that is only the payout is no gap)."""
+    if not getattr(settings, "validated_ex_date_guard", False):
+        return {}
+    out = {}
+    for s in names:
+        pc = float(pcs.get(s) or 0)
+        paid = VD.entitlement(s, day, pc) if pc > 0 else 0.0
+        if paid is None:
+            out[s] = None
+        elif 0 < paid < pc:
+            out[s] = pc - paid
+    return out
+
+
+def payout_picks(c: G.Candidate, gaps: dict, ex_gaps: dict, nifty_gap: Optional[float], names) -> set:
+    """The shares of `names` rule c would trade today only because of a payout: plan_rule on the share alone answers
+    differently with ex_gaps' gap (from the close without the payout; None = not known: no trade)."""
+    def side(sym, g):
+        p = plan_rule(c, {sym: g}, nifty_gap, [sym])
+        return p[0][1] if p else 0
+    return {s for s in set(names) & set(ex_gaps) if side(s, gaps[s]) and side(s, ex_gaps[s]) != side(s, gaps[s])}
 
 
 def walk_of(c: G.Candidate) -> tuple:
@@ -665,7 +692,8 @@ class BuilderPromotedAgent(ValidatedAgent):
     LAB_EXPECTATION = {"source": "the builder registry's promoted records (VALIDATION + FINAL references per strategy)",
                        "live_only_guards": {"corporate_action": "a price-adjusting corporate action on the day "
                                                                 "excludes the symbol",
-                                            "gross_cap": "VALIDATED_BUILDER_PROMOTED_MAX_GROSS over all strategies"}}
+                                            "gross_cap": "VALIDATED_BUILDER_PROMOTED_MAX_GROSS over all strategies",
+                                            "ex_date": EX_DATE_GUARD}}
 
     def __init__(self) -> None:
         super().__init__()
@@ -871,13 +899,23 @@ class BuilderPromotedAgent(ValidatedAgent):
         n_pc = pcs.get(NIFTY_KEY) or 0
         nifty_gap = n_open / n_pc - 1.0 if n_open > 0 and n_pc > 0 else None
         excluded = {s for s in allnames if VD.price_adjusting_actions(s, today)}
+        ex_gaps = {s: opens[s] / x - 1.0 if x else None for s, x in ex_date_closes(sorted(gaps), today, pcs).items()}
+        told: set = set()
+
+        def plan_of(r, c):
+            drop = payout_picks(c, gaps, ex_gaps, nifty_gap, names_of[r["id"]]) - excluded
+            for s in sorted(drop):
+                out["skipped"][f"{r['id']}:{s}"] = "ex_date"
+                g = "of an amount not stated" if ex_gaps[s] is None else f"without it: {ex_gaps[s] * 100:+.2f}%"
+                self._skip(s, f"ex_date: gap {gaps[s] * 100:+.2f}% with a payout today, {g}", log=s not in told)
+                told.add(s)
+            return plan_rule(c, gaps, nifty_gap, names_of[r["id"]], excluded | drop)
         cap = float(getattr(settings, "validated_builder_promoted_max_gross", 5_000_000.0)) * self._scale()
         gross = sum(p.entry_px * p.qty for p in self._positions.values())
         held_syms = self._held_syms("MIS")
         blocked = []
         for r, c, sym, side, rank in tier_first(fair_order(
-                [(r, G.Candidate.from_json(r["cand"])) for r in live],
-                lambda r, c: plan_rule(c, gaps, nifty_gap, names_of[r["id"]], excluded))):
+                [(r, G.Candidate.from_json(r["cand"])) for r in live], plan_of)):
                 px = opens[sym]
                 if sym in held_syms:
                     out["skipped"][f"{r['id']}:{sym}"] = "symbol_held"
@@ -1022,6 +1060,8 @@ class BuilderPromotedAgent(ValidatedAgent):
         bars = await asyncio.to_thread(day_minutes_many, sorted(need), today)
         pcs = await asyncio.to_thread(prev_closes, sorted(need), today)
         excluded = {x for x in need if not x.startswith("_") and VD.price_adjusting_actions(x, today)}
+        ex_pcs = ex_date_closes(sorted(x for x in need if not x.startswith("_")), today, pcs)
+        told: set = set()
         cache: dict = {}
 
         def fields(psym: str, cut: int):
@@ -1044,6 +1084,16 @@ class BuilderPromotedAgent(ValidatedAgent):
                 today_cols = {s: f for s in h["syms"] if s in need for f in [fields(s, cut)] if f is not None}
                 try:
                     cands = BL.minute_signal(c, h, today_cols, d, names)
+                    if any(x[0] in ex_pcs for x in cands):
+                        # an ex-date share stays only when the rule picks it from the close without the payout too
+                        cols = {s: {**f, "pc": ex_pcs[s] or float("nan")} if s in ex_pcs else f
+                                for s, f in today_cols.items()}
+                        real = {(x[0], x[1]) for x in BL.minute_signal(c, h, cols, d, names)}
+                        for s in [x[0] for x in cands if x[0] in ex_pcs and (x[0], x[1]) not in real]:
+                            out["skipped"][f"{r['id']}:{s}"] = "ex_date"
+                            self._skip(s, "ex_date: no signal without today's payout", "minute", log=s not in told)
+                            told.add(s)
+                        cands = [x for x in cands if x[0] not in ex_pcs or (x[0], x[1]) in real]
                 except Exception as exc:          # a block needing data the live panel does not carry
                     out["skipped"][r["id"]] = f"block {c.block}: {type(exc).__name__}"
                     self._skip("*", f"minute_block_unavailable:{c.block}", stage="minute", log=False)
@@ -1067,7 +1117,11 @@ class BuilderPromotedAgent(ValidatedAgent):
         held_syms = self._held_syms("MIS")
         blocked = []
         from sebi_compliance import sebi_compliance
-        for r, c, esym, side, rank in tier_first(fair_order([(r, c) for r, c in todo if r["id"] in inputs], plan_of)):
+        picks = tier_first(fair_order([(r, c) for r, c in todo if r["id"] in inputs], plan_of))
+        stocks = sorted({x[2] for x in picks if x[2] not in OPTION_UNDERLYINGS})
+        # booked at the entry bar's open, decided a minute or two later: the quote only measures what an order pays now
+        q = await asyncio.to_thread(VD.quotes, [f"NSE:{x}" for x in stocks]) if stocks else {}
+        for r, c, esym, side, rank in picks:
             index = esym in OPTION_UNDERLYINGS
             sym = OPTION_UNDERLYINGS.get(esym, esym)
             key = f"{r['id']}:{esym}"
@@ -1107,7 +1161,7 @@ class BuilderPromotedAgent(ValidatedAgent):
                              "entry": c.entry, "rank": round(rank, 6), "cand": r["cand"], "esym": esym, "index": index,
                              "deadline_min": exit_deadline_min(c), "day": today.isoformat(), "cost_kind": ck,
                              **({"paper_only": "index futures at the index level, one lot (engine booking)"}
-                                if index else {})})
+                                if index else touch_of(q.get(sym), side_s, px))})
             gross += qty * px
             if not index and one_per_symbol():
                 held_syms.add(sym)

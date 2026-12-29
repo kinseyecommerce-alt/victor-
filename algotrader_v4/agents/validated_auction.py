@@ -39,8 +39,8 @@ from loguru import logger
 
 import stratlab.auction as A
 import validated_data
-from agents.validated_base import (PlannedTrade, ValidatedAgent, paper_fill_at, paper_marketable, paper_row, serialized,
-                                   touch_of, touch_text)
+from agents.validated_base import (EX_DATE_GUARD, PlannedTrade, ValidatedAgent, paper_fill_at, paper_marketable,
+                                   paper_row, payout_only, plan_side, serialized, touch_of, touch_text)
 from config import settings
 from ist_clock import is_trading_day, now_ist  # noqa: F401  (now_ist: module-level clock the tests patch)
 
@@ -68,6 +68,7 @@ LIVE_ONLY_GUARDS = {
                         "today (Kite quote vs an unadjusted stored close); not in stratlab.auction — counted under "
                         "skip key 'corporate_action'",
     "store_stale": "no entries when the session store misses the previous trading day (skip 'no_data:store_stale')",
+    "ex_date": EX_DATE_GUARD,
 }
 for _v in LAB_EXPECTATIONS.values():
     _v["live_only_guards"] = LIVE_ONLY_GUARDS
@@ -223,6 +224,10 @@ class AuctionFadeAgent(ValidatedAgent):
             if ca:
                 self._note("entry", s, "skip", f"corporate_action: {'; '.join(ca)[:80]}")
                 continue
+            why = self._payout_only(s, today, float(pc), ap)
+            if why:
+                self._note("entry", s, "skip", why)
+                continue
             inputs.append(AuctionInput(s, float(pc), ap))
         if not validated_data.ca_calendar_loaded():
             ds["ca_calendar_unavailable"] = True
@@ -270,6 +275,13 @@ class AuctionFadeAgent(ValidatedAgent):
         self._save_book()
         logger.info("[{}] {} entries: {} of {} planned", self.name, self.LAB_ID, n, len(plan))
         return {"entered": n, "planned": len(plan)}
+
+    def _plan_one(self, x: AuctionInput) -> tuple:
+        """This agent's own selection on one share (payout_only asks it twice)."""
+        return plan_auction([x], self.min_gap)
+
+    def _payout_only(self, s: str, day: date, pc: float, px: float) -> Optional[str]:
+        return payout_only(s, day, pc, px, lambda c: plan_side(self._plan_one(AuctionInput(s, c, px))))
 
     # ── exit (09:20:00) ──────────────────────────────────────────────────────
     def reconcile(self) -> list[str]:
@@ -374,7 +386,7 @@ class AuctionFadeAgent(ValidatedAgent):
             pc = validated_data.prev_close(s, day)
             if not ss or not pc or ss.first_t != A.AUCTION_T:
                 continue
-            if validated_data.price_adjusting_actions(s, day):
+            if validated_data.price_adjusting_actions(s, day) or self._payout_only(s, day, pc, ss.first_open):
                 continue
             inputs.append(AuctionInput(s, pc, ss.first_open))
         plan, _ = plan_auction(inputs, self.min_gap, A.NOTIONAL * self._scale() * self.alloc_scale())

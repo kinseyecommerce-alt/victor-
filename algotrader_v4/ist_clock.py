@@ -34,8 +34,19 @@ NSE_HOLIDAYS: dict[date, str] = {
     date(2026, 11, 10): "Diwali-Balipratipada",
     date(2026, 11, 24): "Prakash Gurpurb Sri Guru Nanak Dev",
     date(2026, 12, 25): "Christmas",
+    # 2027: the exchange's circulars of 22 Dec 2026, NSE/CMTR/78111 (shares) and NSE/FAOP/78112 (F&O): the same ten days
+    date(2027, 1, 26):  "Republic Day",
+    date(2027, 3, 10):  "Id-Ul-Fitr (Ramadan Eid)",
+    date(2027, 3, 22):  "Holi",
+    date(2027, 3, 26):  "Good Friday",
+    date(2027, 4, 14):  "Dr. Baba Saheb Ambedkar Jayanti",
+    date(2027, 4, 15):  "Shri Ram Navami",
+    date(2027, 4, 19):  "Shri Mahavir Jayanti",
+    date(2027, 5, 17):  "Bakri Id",
+    date(2027, 6, 16):  "Muharram",
+    date(2027, 10, 29): "Diwali Laxmi Pujan",
 }
-_HOLIDAY_YEARS = {2026}
+_HOLIDAY_YEARS = {2026, 2027}
 
 # Full-length weekend sessions (Budget days, the 2024-01-20 DR switchover session): trading days although they fall
 # on a Saturday / Sunday. The lab's calendar is its data's session list, which has them; validated agents' jobs run
@@ -55,6 +66,7 @@ SPECIAL_SESSIONS: dict[date, str] = {
     date(2024, 5, 18):  "DR drill (Saturday)",
     date(2025, 10, 21): "Muhurat trading",
     date(2026, 11, 8):  "Muhurat trading (Sunday)",
+    date(2027, 10, 29): "Muhurat trading",
 }
 
 

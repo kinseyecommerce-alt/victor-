@@ -175,11 +175,12 @@ def paper_fill_at(symbol: str, exchange: str, side: str, qty: int, product: str,
 
 
 def touch_of(quote: Optional[dict], side: str, open_px: float) -> dict:
-    """An entry booked AT the opening price (fill kind AUCTION) is decided seconds after that price printed, so a real
-    order would trade at the market's touch of that moment instead. This measures the difference from the quote the
-    agent already holds: `touch_px` = the ask for a BUY / the bid for a SELL, `touch_cost_bps` = how much WORSE than
-    the opening price that is for the trade (negative = better), `ltp_px` = the last traded price. {} when the quote
-    has no touch or no opening price. A measurement only: nothing reads it to decide, size or fill a trade."""
+    """An entry booked AT the opening price (fill kind AUCTION) is decided seconds after that price printed, and one
+    booked at its entry bar's open (BAR_OPEN, the builder's all-day rules) a minute or two after it, so a real order
+    would trade at the market's touch of that moment instead. This measures the difference from a quote of that moment:
+    `touch_px` = the ask for a BUY / the bid for a SELL, `touch_cost_bps` = how much WORSE than the booked opening price
+    that is for the trade (negative = better), `ltp_px` = the last traded price. {} when the quote has no touch or no
+    opening price. A measurement only: nothing reads it to decide, size or fill a trade."""
     try:
         q = quote or {}
         px = float((q.get("ask") if side == "BUY" else q.get("bid")) or 0)
@@ -201,6 +202,38 @@ def touch_text(t: dict) -> str:
     if not t:
         return ""
     return f" | touch {t['touch_px']} ({t['touch_cost_bps']:+.1f} bps vs the open)"
+
+
+EX_DATE_GUARD = ("only with VALIDATED_EX_DATE_GUARD (default off): no entry when the gap is only the dividend or rights "
+                 "value paid out that morning (skip 'ex_date')")
+
+
+def plan_side(planned: tuple) -> int:
+    """The side of a one-share plan as the agents' plan functions return it ((trades, skip reasons)); 0 = no trade."""
+    return planned[0][0].side if planned[0] else 0
+
+
+def payout_only(symbol: str, day: date, prev_close: float, price: float, side_at) -> Optional[str]:
+    """Why an opening gap is no trade on an ex-date, or None. On the morning a share goes ex-dividend (or ex-rights) its
+    price drops by the payout without any news, and a gap measured from last evening's close counts that drop: GAIL
+    opened 2.95 % lower on 22 Dec 2026, its Rs 5 ex-dividend morning - 0.28 % without the dividend - and auc_fade bought
+    Rs 50 lakh of it. `side_at(previous close)` = the agent's OWN rule for this opening price against that close (+1 buy,
+    -1 sell, 0 no trade); the entry is refused when the rule answers differently once the payout is taken out of the
+    close. Only with settings.validated_ex_date_guard. Like the corporate-action guard it takes the share out of the
+    day's list (never puts one in) and touches no price, size or exit."""
+    if not getattr(settings, "validated_ex_date_guard", False):
+        return None
+    side = side_at(prev_close)
+    if not side:
+        return None
+    import validated_data
+    paid = validated_data.entitlement(symbol, day, prev_close)
+    if paid is None:
+        return "ex_date: a payout today without a stated amount"
+    if not 0 < paid < prev_close or side_at(prev_close - paid) == side:
+        return None
+    return (f"ex_date: Rs {paid:.2f} a share paid out today, gap {(price / prev_close - 1) * 100:+.2f}% is "
+            f"{(price / (prev_close - paid) - 1) * 100:+.2f}% without it")
 
 
 # ── the agent base ────────────────────────────────────────────────────────────

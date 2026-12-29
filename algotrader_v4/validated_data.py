@@ -280,6 +280,17 @@ def price_adjusting_actions(symbol: str, d: date) -> list[str]:
         return []
 
 
+def entitlement(symbol: str, d: date, prev_close: float) -> Optional[float]:
+    """Rs a share that leave the price of `symbol` on the ex-date `d` (event_calendar.entitlement: cash dividends and the
+    value of a rights issue). 0.0 = none known, or the calendar failed; None = listed without an amount."""
+    try:
+        import event_calendar
+        return event_calendar.entitlement(symbol, d, prev_close)
+    except Exception as exc:
+        logger.warning("[validated_data] dividends unavailable: {}", exc)
+        return 0.0
+
+
 def ca_calendar_loaded() -> bool:
     try:
         import event_calendar

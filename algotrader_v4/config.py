@@ -154,6 +154,9 @@ class Settings(BaseSettings):
     validated_strangle_k2_dd_kill: float = 85_000.0     # ~1.5 x the study's worst drawdown (Rs 50 k)
     validated_strangle_k3_enabled: bool = False         # NK_K3 (the same, 3 sessions before expiry)
     validated_strangle_k3_dd_kill: float = 85_000.0     # ~1.5 x the study's worst drawdown (Rs 56 k)
+    # opening gaps on an ex-dividend / ex-rights morning (validated_base.payout_only): no entry when the gap is only the
+    # payout. Off = unchanged. auc_fade, gap_close, gap_half, bld_promoted's gap and minute rules
+    validated_ex_date_guard: bool = False
     # SENSEX expiry-day straddles (stratlab/REGULAR_SENSEX.md), BSE options; PAPER only
     validated_sensex_1030_enabled: bool = False         # A_1030 (10:30, 30 % leg stops, out 15:15)
     validated_sensex_1030_dd_kill: float = 50_000.0     # ~2 x the study's worst drawdown (Rs 24 k)
