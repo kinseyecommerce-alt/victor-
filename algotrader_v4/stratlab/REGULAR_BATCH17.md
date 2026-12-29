@@ -19,6 +19,12 @@ at most 10 positions a rule, N = 350,946. Net = excess over the equal-weight lis
 
 Six split trades were compared with NSE's raw daily prices: the prices and the adjustment are right. Shares fall after a split.
 
+> **ERRATUM (29 Dec 2026).** The held rules use the exit of `REGULAR_BATCH15.md`'s erratum: a share moved to the trade-for-trade
+> series in the meantime was booked at half price (52 of their 77 exits without a price). With the real price there, on batch 25's
+> files: SPLIT_5 -22.34 -> -20.30 L, SPLIT_20 -27.70 -> -25.37 L, T2T_20 -20.27 -> -4.74 L (PF 0.87), BIGTKT_5 -2.61 -> -1.63 L, REV_W
+> -37.92 -> -36.89 L, JOIN_M -2.79 -> +0.69 L (PF 1.04, first half negative). All of them still fail the screen. The day rules and the
+> split short below do not use it. No verdict changes.
+
 ## Follow-up: shorting intraday after a split (`stratlab/regular_split_short.py`, frozen in 8595936, N = 350,950)
 
 The idea came from the table above, so FINAL is not an independent look at it.

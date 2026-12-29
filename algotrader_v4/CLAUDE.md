@@ -15,7 +15,7 @@ cd algotrader_v4 && python test_builder.py                                    # 
 cd algotrader_v4 && python forward_lab_build.py baseline|parity|bench|warmup --scratch <lab scratch>   # offline tools
 cd algotrader_v4 && python lab_risk_build.py --scratch <lab scratch dir> --auc AUC-FADE-2PCT   # rebuild lab_risk.json
 cd algotrader_v4 && python lab_drift_build.py --b20 <f> --b9 <f> --sensex <f> --b5 <f> --split <f> --b21 <f> --b24 <f> --b24-days <rows.json>   # rebuild lab_drift.json (the regular studies' --out files; one left out keeps its entries)
-cd algotrader_v4 && python -m pytest test_auction_trail.py test_hardening.py test_lab_drift.py test_stock_quote_recorder.py test_index_quote_recorder.py test_preopen_recorder.py test_regular_batch5_open.py   # pytest-style files
+cd algotrader_v4 && python -m pytest test_auction_trail.py test_hardening.py test_lab_drift.py test_ledger_errata.py test_price_check.py test_stock_quote_recorder.py test_index_quote_recorder.py test_preopen_recorder.py test_regular_batch5_open.py   # pytest-style files
 ```
 
 Copy `.env.example` to `.env` (only the variables `config.py` declares are read; others are ignored).
@@ -50,7 +50,9 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
 | `kite_client.py` | Kite wrapper; PAPER broker (`_paper_orders` / `_paper_positions`, `paper_fill_at`, stress slippage `PAPER_SLIPPAGE_BPS`); LIVE: MARKET requests become price-protected LIMITs (off the quote, else the price feed) and are REFUSED with no price at all (never an unprotected MARKET order); every LIVE order gets a unique tag (`unique_tag`: strategy prefix + 8 hex) and `_place_once` searches the order book for it before any retry, so an order whose outcome was unknown is never sent twice; `track_order` follows an order to COMPLETE / CANCELLED / REJECTED (part-fills visible); `reconcile_positions` lists app-vs-broker differences (broker = truth, logged as errors) |
 | `alerts.py` | owner alerts (`ALERTS_ENABLED`, default false; Telegram): every ERROR log line (rate limited: same text once per 30 min, 30 a day), a morning all-clear 08:58 and an evening report 15:50 on trading days; health checks (scheduler; Kite session from 08:58 on a trading day; price tick <= 300 s old in market hours) shown by `/health` (`status` ok / degraded) and `/health/strict` (HTTP 503 when failing, for an outside uptime monitor) |
 | `paper_book.py` | PAPER book snapshot / restore (old snapshots load; removed engines' blocks ignored) |
-| `performance.py` | ledger after costs, per-strategy stats, daily scoreboard vs NIFTY 50; `day_breakdown` = one day's closed trades per agent, written to the log by the 15:35 job as `[scoreboard]` lines (`platform_scheduler.scoreboard_lines`: trades, money traded, net, net at the measured entry touch, open positions; 28 Dec 2026, it was Telegram only) |
+| `performance.py` | ledger after costs, per-strategy stats, daily scoreboard vs NIFTY 50; the stored day totals follow the ledger (29 Dec 2026, `_resum_days`: a trade booked after the 15:35 snapshot, a corrected row); `correct` = put a wrongly booked row right in the open (`<field>_booked` keeps the old values, `erratum` the reason, the old file stays as `performance.before-<erratum>.json`); `day_breakdown` = one day's closed trades per agent, written to the log by the 15:35 job as `[scoreboard]` lines (`platform_scheduler.scoreboard_lines`: trades, money traded, net, net at the measured entry touch, open positions; 28 Dec 2026, it was Telegram only) |
+| `ledger_errata.py` | corrections of paper trades booked at a wrong price, found by RULE (never a list of trades), made once by the start-up job `_validated_catch_up` after the agents' catch-up. `closing-auction-2026` (29 Dec 2026): `attn_on` purchases of 3 Aug - 4 Dec 2026, booked at the lowest offer of the closing auction's book, get the official close of the purchase day + 5 bps (the exchange's daily file in `builder_data`); a missing close = the row stays, is named in the log and tried again at the next start. A new erratum = a new rule + tests here, never an edit of the ledger file; tests `test_ledger_errata.py` |
+| `price_check.py` | every share price booked on the last trading day against the exchange's own daily file (29 Dec 2026; job `price_check` 06:50 IST, only with `BUILDER_DATA_ENABLED`; reads the data layer's copy, no request, no order): exits and entries of the ledger + entries of the open positions; named = a price outside the day's low and high (paper slippage and rounding allowed: it can't be) or an entry from 15:10 on more than 2 % from the official close (an auction book's price; rare in a fast market); an exit is judged by the day its note names (the builder books "time on 20261216" the next morning at that day's price). One `[price-check]` log line a trading day, an ERROR when there is a price to name. On the ledger since 11 Nov 2026 it names the 11 wrong `attn_on` purchases and nothing else; tests `test_price_check.py` |
 | `sebi_compliance.py` | pre-order checks, kill switch / pause, audit log; a triggered kill switch is persisted (`kill_switch.json` next to the ledger, `KILL_SWITCH_FILE`) and restored KILLED after a restart until `reset_kill_switch` |
 | `forward_test.py`, `shadow_registry.py`, `option_bar_archiver.py` | observers (no orders) |
 | `forward_lab.py` (+ `forward_lab_store.py`, `forward_lab_engine.py`, `forward_lab_build.py`) | forward lab: every lab strategy (608 catalogue + 668 tfgrid + the 4 live rules) on each new session after the close, engine in its own process, hash-chained ledgers, frozen rule `forward_lab_rule.json` (sha256 pinned in `forward_lab.RULE_SHA256`), lab references `forward_lab_baseline.json`; `FORWARD_LAB_ENABLED` default false; `GET /api/v2/forward-lab` |
@@ -73,6 +75,12 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
   one-sided t >= 2.33; gross >= 2 x cost).
 - New overlays must default to "no change": trading states ACTIVE, approvals off, allocator scale exactly 1.0, drift
   Telegram off. An overlay may block entries; it must never block an exit the rule schedules.
+- No share trade is ever booked at an auction book's price (29 Dec 2026): in a call auction orders only collect, the book is crossed and its
+  lowest offer sits at the price limit about 3 % under the market. From 3 Aug to 4 Dec 2026 (normal trading in F&O shares until 15:15, closing
+  auction until 15:35) `attn_on`'s 15:21 purchases were booked at that offer, 2.4 to 4.2 % under the official close, and the next morning's sale
+  booked the difference as profit. `validated_base.order_touch` (used by `paper_marketable` and by `attn_on`'s sizing): a share's touch from a
+  crossed book, or more than 1 % better than the last price, is replaced by the last price; a worse touch stays; options are untouched. The old
+  rows: `ledger_errata.py`; the daily guard against the next such fault: `price_check.py`. Every ledger row says when its trade was `opened`.
 - Opening-price entries are optimistic and measured (28 Dec 2026): `auc_fade`, `gap_close`, `gap_half` and
   `bld_promoted`'s 09:15 gap / swing entries are booked AT the opening price (fill kind AUCTION) although the decision
   is made seconds after that price printed. Each such entry records what a real order of that moment would pay, from
@@ -184,7 +192,8 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   kill and kill switch block entries only; open positions always exit by the rule.
 - Carrier: a CNC delivery long (the app has no stock futures), booked since 22 Nov 2026 at CNC delivery costs
   (`COST_KIND = "equity_cnc"`, what is held); each row also carries the lab's futures cost `cost_lab_future`.
-- Quote ↔ bar mapping: 15:21 quote volume = Σ minute volumes 09:15..15:20, LTP = 15:20 close, ask = 15:21 open, next
+- Quote ↔ bar mapping: 15:21 quote volume = Σ minute volumes 09:15..15:20, LTP = 15:20 close, ask = 15:21 open (`order_touch`: the LTP
+  when the book is an auction's), next
   session's official open = 09:15 bar open. Session history comes from `validated_data` (built by
   `summarize_sessions` with the lab's cleaning and 200-bar rule). `test_pipeline.py`'s lab-parity test replays every
   day of the 3-year data set through this code (774/774 lab trades matched).

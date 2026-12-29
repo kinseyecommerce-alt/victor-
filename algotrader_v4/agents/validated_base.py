@@ -142,17 +142,46 @@ def paper_row(symbol: str, product: str) -> Optional[dict]:
                  and (p.get("product") or "MIS") == product), None)
 
 
+CASH_EXCHANGES = ("NSE", "BSE")
+TOUCH_MAX_BETTER = 0.01        # a share's touch this much better than its last price is no price (as kite_client._paper_touch)
+
+
+def order_touch(quote: Optional[dict], side: str, exchange: str = "NSE") -> float:
+    """The price a marketable order meets in a quote: the ask for a BUY, the bid for a SELL, the last price without one
+    (0.0 = no price at all).
+
+    A share in a call auction is the exception (the opening and the closing session): orders only collect there, so the
+    book is crossed (buyers bid above the sellers' offers), its lowest offer sits at the auction's own price limit, about
+    3 % under the market, and nobody trades at it - every order gets the auction's one price. From 3 Aug to 4 Dec 2026 the
+    closing auction covered attn_on's 15:21 purchases, and they were booked at that offer (ledger_errata.py). So the touch
+    of a crossed book, or one more than TOUCH_MAX_BETTER better than the last price, is replaced by the last price: never a
+    better price than the market's. A touch WORSE than the last price stays (it is what the order pays), and options keep
+    theirs: an option's last trade is often old."""
+    q = quote or {}
+    bid, ask, ltp = (float(q.get(k) or 0) for k in ("bid", "ask", "ltp"))
+    px = ask if side == "BUY" else bid
+    if px <= 0 or ltp <= 0 or exchange not in CASH_EXCHANGES:
+        return px if px > 0 else ltp
+    better = (ltp - px) / ltp if side == "BUY" else (px - ltp) / ltp
+    return ltp if better > TOUCH_MAX_BETTER or (better > 0 and bid > ask > 0) else px
+
+
 def paper_marketable(symbol: str, exchange: str, side: str, qty: int, product: str, quote: dict,
                      tag: str) -> tuple[str, float]:
-    """A marketable LIMIT at the quote touch (BUY → ask, SELL → bid; the LTP when the touch is 0). The paper broker
-    fills it at its own tick touch when it has one, else at this price. Returns (order id, fill price)."""
+    """A marketable LIMIT at the quote touch (order_touch: BUY → ask, SELL → bid; the LTP when the touch is 0 or, for a
+    share, an auction book's). The paper broker fills it at its own tick touch when it has one, else at this price.
+    Returns (order id, fill price)."""
     from kite_client import kite_client
     if settings.trading_mode != "PAPER":
         raise RuntimeError("validated agents are PAPER only")
     q = quote or {}
-    px = float((q.get("ask") if side == "BUY" else q.get("bid")) or 0) or float(q.get("ltp") or 0)
+    px = order_touch(q, side, exchange)
     if px <= 0:
         raise ValueError(f"{symbol}: no price in the quote")
+    book = float((q.get("ask") if side == "BUY" else q.get("bid")) or 0)
+    if 0 < book != px:
+        logger.warning("[validated] {} {}: the book's best {} {:.2f} is no price to trade at (auction book), booked at the "
+                       "last price {:.2f}", side, symbol, "offer" if side == "BUY" else "bid", book, px)
     _state_check(symbol, product, side, tag)
     oid = kite_client.place_order(tradingsymbol=symbol, exchange=exchange, transaction_type=side, quantity=qty,
                                   order_type="LIMIT", product=product, price=round(px, 2), tag=tag)
@@ -180,16 +209,18 @@ def touch_of(quote: Optional[dict], side: str, open_px: float) -> dict:
     would trade at the market's touch of that moment instead. This measures the difference from a quote of that moment:
     `touch_px` = the ask for a BUY / the bid for a SELL, `touch_cost_bps` = how much WORSE than the booked opening price
     that is for the trade (negative = better), `ltp_px` = the last traded price. {} when the quote has no touch or no
-    opening price. A measurement only: nothing reads it to decide, size or fill a trade."""
+    opening price, or when its book is crossed (still the opening auction's: order_touch). A measurement only: nothing
+    reads it to decide, size or fill a trade."""
     try:
         q = quote or {}
-        px = float((q.get("ask") if side == "BUY" else q.get("bid")) or 0)
+        bid, ask = float(q.get("bid") or 0), float(q.get("ask") or 0)
+        px = ask if side == "BUY" else bid
         op = float(open_px or 0)
         ltp = float(q.get("ltp") or 0)
     except Exception:                                 # a measurement must never break the entry it rides on
         return {}
     inf = float("inf")
-    if not (0 < px < inf and 0 < op < inf):           # also false for NaN
+    if not (0 < px < inf and 0 < op < inf) or bid > ask > 0:           # the first test is also false for NaN
         return {}
     out = {"touch_px": round(px, 2), "touch_cost_bps": round((px / op - 1) * 1e4 * (1 if side == "BUY" else -1), 1)}
     if 0 < ltp < inf:
@@ -507,7 +538,8 @@ class ValidatedAgent(BaseAgent):
             return 0.0
         sign = 1 if pos.side == "BUY" else -1
         pnl = round((float(exit_px) - pos.entry_px) * pos.qty * sign, 2)
-        extra = {"lab_id": self.LAB_ID, "exit_kind": kind, **self._touch_extra(pos), **self._ledger_extra(pos, exit_px)}
+        extra = {"lab_id": self.LAB_ID, "exit_kind": kind, "opened": pos.opened, **self._touch_extra(pos),
+                 **self._ledger_extra(pos, exit_px)}
         if kind != "normal":
             extra["deviation"] = kind
         row = performance.record_trade(self.name, pos.symbol, pos.side, pos.qty, pos.entry_px, pnl, pos.exchange,

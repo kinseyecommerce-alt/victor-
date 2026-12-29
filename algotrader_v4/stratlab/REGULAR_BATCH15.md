@@ -43,6 +43,21 @@ Lists rebuilt monthly from 3,689 official NSE daily files (3,211 companies, vani
 About 95 % of the gain came from knowing today's list. Only 17 of the 100 mid-size names of January 2014 are on it. Any
 trend or momentum result on a list of today's members should be re-run this way before it is believed.
 
+> **ERRATUM (29 Dec 2026).** The two PIT rows are too low, the verdict stands. `regular_momrot_pit.exit_price` looks for an opening
+> price in the ordinary series (EQ) only. A share moved to the trade-for-trade series (BE) in the meantime was therefore booked at
+> HALF its last close although it still traded: 12 of the 14 exits without a price of PIT_MID and 18 of the 19 of PIT_ALL.
+> Recomputed on the files of batch 25 (3,706 sessions to 14 Dec 2026; the older set lacked most weekend sessions, which alone moves
+> these two rules by up to 3 L):
+>
+> | List | as published, these files | sold at the BE price | DISC h1 / h2 / PF | FINAL net / PF |
+> |---|---|---|---|---|
+> | PIT_MID | +4.11 L, PF 1.05 | +8.67 L, PF 1.12 | +2.90 L / +7.14 L / 1.19 | -1.37 L / 0.94: fails |
+> | PIT_ALL | +2.71 L, PF 1.03 | +10.22 L, PF 1.14 | 0.00 L / +6.96 L / 1.13: fails the screen | - |
+>
+> Excess of PIT_MID in 2023 / 2024 / 2025 / 2026: +0.61 / -1.13 / -1.39 / +0.39 L. So about half of the gain, not 95 %, came from
+> knowing today's list, and MOMROT still fails on the companies of the time. A diagnostic, no new trial. The study file is frozen and
+> unchanged. Sections 1 and 3 and every live agent do not use this function.
+
 ## 3. The gap fades on the fair lists
 
 | Rule | Trades | Net | PF | FINAL net / PF | FINAL, slippage x2 | 2024 / 2025 / 2026 | Verdict |

@@ -4943,6 +4943,17 @@ def t_va_live_path_end_to_end():
         assert st["live"]["n"] == 10 and st["live_cnc_costs"]["n"] == 10 and st["live_readiness"]["ready"] is False
 
 
+def t_va_closing_auction_book_is_no_price():
+    """29 Dec 2026: from 3 Aug to 4 Dec the closing auction covered 15:21; its book is crossed (buyers above sellers at the
+    3 % price limits). A purchase is sized and booked at the last price, never at the book's lowest offer."""
+    q = {"NHPC": _va_quote(200.0, 400_000, ask=194.0, bid=206.0), "IOC": _va_quote(150.0, 390_000, ask=145.5, bid=140.0),
+         "NTPC": _va_quote(120.0, 380_000, ask=120.3, bid=119.9)}
+    with _va_env(_va_at(_DA, 15, 21, 0), q) as (a, clk, p):
+        assert asyncio.run(a.decide_and_enter())["opened"] == ["NHPC", "IOC", "NTPC"]
+        got = {x.symbol: (x.entry_px, x.qty) for x in a.positions()}
+        assert got == {"NHPC": (200.0, 500), "IOC": (150.0, 666), "NTPC": (120.3, 831)}, got     # normal book: its ask
+
+
 def t_va_entry_window_and_blocks():
     q = _va_signal_quotes(3)
     with _va_env(_va_at(_DA, 15, 24, 30), q) as (a, clk, p):
@@ -5302,6 +5313,7 @@ run("attention: special-session (t, t+1, in between) and corporate-action exclus
 run("attention: a capital cap scales every quantity, never drops a name", t_va_scale_to_cap)
 run("attention: summarize_sessions keeps 09:15-15:29, drops < 200-bar sessions, previous FULL session", t_va_summarize_sessions)
 run("attention LIVE PATH: CNC entry at size → square-off → restarts → 09:15 auction exit → ledger once", t_va_live_path_end_to_end)
+run("attention: the lowest offer of a closing-auction book is no price to buy at", t_va_closing_auction_book_is_no_price)
 run("attention: entry_window_missed after 15:24; kill switch / VALIDATED_ONLY / data / disabled / stopped", t_va_entry_window_and_blocks)
 run("attention: LIVE mode refused (no orders; paper_fill_at raises)", t_va_live_mode_refused)
 run("attention: kill switch blocks entries, the overnight exit still runs", t_va_kill_switch_still_exits)
