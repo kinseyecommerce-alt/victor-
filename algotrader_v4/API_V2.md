@@ -138,6 +138,9 @@ Newest first. `since` = ISO time prefix (e.g. `2026-11-01`). `n` ≤ 2000.
                         "max_drawdown": 2900.0, "strategy": "auc_fade", "label": "Auction fade (validated)",
                         "version": "AUC-FADE-2PCT/auction1/v1", "kept": true, "enabled": true}}}
 ```
+`trades`, `net_pnl` and the other figures of a `stats` entry cover the agent's CURRENT `version` only (a rebuilt agent starts its
+statistics afresh). Each entry also has `trades_all` / `net_pnl_all` (every row under that name) and `trades_earlier` / `net_pnl_earlier`
+(the rows of earlier versions): a total over the strategies is the sum of `net_pnl_all`, which equals the sum of every ledger row.
 Ledger rows of removed strategies may appear in `stats` with `"kept": false`. A row that was booked at a wrong price and put right
 later (`ledger_errata.py`) carries `erratum` (which correction), the right values in the usual fields and what was booked before in
 `<field>_booked` (`entry_booked`, `net_booked`, ...); its `note` says so.

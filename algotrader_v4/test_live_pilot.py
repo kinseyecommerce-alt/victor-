@@ -3693,3 +3693,249 @@ def test_an_expiry_day_that_had_no_session_is_settled_at_the_last_session_before
     assert row["S"] == 26_000.0 and s["level_day"] == "2026-12-07" and row["gross"] == 1_153.75
     assert row["note"] == "the expiry day had no session: settled at the level of 2026-12-07, the last session before it"
     assert "SETTLED at 26000.00" in env.told[-1] and "the expiry day had no session" in env.told[-1]
+
+
+# ── the owner trades the pilot's contracts by hand (second review, 30 Dec 2026) ──────────────────────────────────────
+def cash(f):
+    """Rs received minus paid over every trade the made-up broker really made, the owner's included; no charges."""
+    return round(sum((1 if t["side"] == "SELL" else -1) * t["qty"] * t["price"] for t in f.trades_), 2)
+
+
+def run_minutes(env, start, end, hand=None):
+    """The scheduler's job: `live_pilot.minute` at second 30 of every minute; `hand(t)` is the owner, before each run."""
+    t = start
+    while t <= end:
+        if hand:
+            hand(t)
+        if t > env.clock.t:
+            env.clock.to(t)
+        LP.minute(env.clock.t)
+        t += timedelta(minutes=1)
+
+
+def to_expiry(env, hand=None, level=26_000.0):
+    """Every minute job from the entry to the end of the expiry day."""
+    run_minutes(env, at(FRI, 15, 1, 30), at(FRI, 15, 59, 30), hand)
+    run_minutes(env, at(MON, 9, 0, 30), at(MON, 15, 59, 30), hand)
+    env.closes[EXP] = [level] * 30
+    run_minutes(env, at(EXP, 9, 0, 30), at(EXP, 15, 59, 30), hand)
+
+
+def once_after(env, when, what):
+    """A hand for `run_minutes`: `what()` once, at `when`, before the first minute job after it."""
+    done = []
+
+    def hand(t):
+        if not done and t > when:
+            done.append(1)
+            env.clock.to(when)
+            what()
+    return hand
+
+
+def bought_options_only(env, wc_rests=3, wp_rests=3):
+    """An entry that stops after the two purchases, and whose first way out cannot sell them."""
+    f = env.fake
+    f.plan[(SC, "SELL")] = ["reject"]
+    f.plan[(WC, "SELL")] = ["rest"] * wc_rests
+    f.plan[(WP, "SELL")] = ["rest"] * wp_rests
+    assert env.entry()["status"] == "needs_attention" and f.held() == {WC: 65, WP: 65} and f.violations == []
+    env.clock.sleep(61)
+    return f
+
+
+def orders_since(f, n):
+    return [(c[1], c[2]) for c in f.log[n:] if c[0] == "place"]
+
+
+@pytest.mark.parametrize("when", ["while the pilot's first order is on its way", "while its first order rests"])
+def test_a_hand_sale_between_two_orders_of_a_way_out_is_seen_before_the_second(env, when):
+    """The pilot wants to sell both bought options. The owner sells the put by hand after the pilot's look at the
+    broker and before its second order: that order would sell a put the account no longer holds."""
+    f = bought_options_only(env, wc_rests=3 if "way" in when else 4)
+    n = len(f.log)
+    sale = lambda: f.by_hand(WP, "SELL", 65, f.book[WP][0])          # noqa: E731
+    if "way" in when:
+        f.when["place"] = [sale]
+    else:
+        f.when["order"] = [None] * 12 + [sale]                      # twelve seconds into the 20 the order rests
+    assert LP.tick() == {"worked": [(RID, "needs_attention")]}
+    assert orders_since(f, n) == [(WC, "SELL")], "one look for each order: the second is never sent"
+    assert f.violations == [] and f.held().get(WP, 0) == 0
+    assert "the broker's positions differ from the app's records" in env.s()["attention"] and WP in env.s()["attention"]
+    assert "nothing is sent" in env.s()["attention"]
+
+
+def test_the_cover_sold_by_hand_during_an_entry_stops_it_before_the_sale_it_covers(env):
+    f = env.fake
+    f.when["place"] = [None, None, lambda: f.by_hand(WP, "SELL", 65, f.book[WP][0])]    # while the call is being sold
+    out = env.entry()
+    assert out["status"] == "needs_attention" and "before a sale the broker's positions differed" in out["reason"]
+    assert orders_since(f, 0) == [(WC, "BUY"), (WP, "BUY"), (SC, "SELL")], "the put is never sold"
+    assert f.violations == [] and f.held() == {WC: 65, SC: -65}
+    to_expiry(env)
+    row = env.state()["trades"][0]
+    assert env.s()["hands_off"] is True and len(f.places()) == 3, "handed over at 15:29, never traded again"
+    assert "unknown" not in row and row["outside_trades"] == 1 and row["gross"] == cash(f) == 568.75
+
+
+def test_an_option_the_owner_bought_back_is_not_bought_back_again(env):
+    f = env.fake
+    f.plan[(SP, "SELL")] = ["part:20"]
+    f.plan[(SC, "BUY")] = ["rest"] * 3
+    f.plan[(SP, "BUY")] = ["rest"] * 3
+    assert env.entry()["status"] == "needs_attention" and f.held() == {WC: 65, WP: 65, SC: -65, SP: -20}
+    env.clock.sleep(61)
+    n = len(f.log)
+    f.when["place"] = [lambda: f.by_hand(SP, "BUY", 20, f.book[SP][1])]    # while the pilot buys the call back
+    LP.tick()
+    assert orders_since(f, n) == [(SC, "BUY")] and f.held().get(SP, 0) == 0, "no bought option nobody asked for"
+    assert SP in env.s()["attention"] and f.violations == []
+
+
+@pytest.mark.parametrize("ends", ["rest", "late"])
+def test_an_order_already_at_the_exchange_cannot_be_taken_back(env, ends):
+    """THE LIMIT of every look: the pilot's sale of a bought option rests at the exchange and the owner sells the same
+    option by hand. If the pilot's order still fills ("late": the cancel came too late) the account is short an option
+    nobody covers. No look can prevent that - hence the owner's rule for the entry day (15:00 to the pilot's last
+    message: hands off these four contracts) - but it is said at once and the pilot sends nothing more."""
+    f = bought_options_only(env)
+    f.plan[(WC, "SELL")] = [ends]
+    n = len(f.log)
+    f.when["order"] = [None] * 5 + [lambda: f.by_hand(WC, "SELL", 65, f.book[WC][0])]
+    LP.tick()
+    assert orders_since(f, n) == [(WC, "SELL")] and "the broker's positions differ" in env.s()["attention"]
+    if ends == "rest":
+        assert f.violations == [] and f.held() == {WP: 65}
+    else:
+        assert f.held() == {WC: -65, WP: 65} and any("a bare sold CE" in v for v in f.violations)
+        assert "AN OPTION SOLD IS WITHOUT ITS BOUGHT ONE (CE)" in env.told[-1] and "NOW" in env.told[-1]
+        for _ in range(3):
+            env.clock.sleep(300)
+            LP.tick()
+        assert orders_since(f, n) == [(WC, "SELL")], "it does not try to repair what it cannot see whole"
+
+
+def test_a_sold_option_the_owner_buys_back_dearly_is_in_the_booked_result(env):
+    """Before the second review this was booked as a profit of about Rs 1,050 while the account had lost Rs 8,600, and
+    the loss stops counted the profit."""
+    f = env.fake
+    assert env.entry()["status"] == "open"
+
+    def dear():
+        f.book[SC] = [149.0, 150.0]
+        f.by_hand(SC, "BUY", 65, 150.0)
+    to_expiry(env, once_after(env, at(MON, 11, 0), dear))
+    st = env.state()
+    row = st["trades"][0]
+    assert row["kind"] == "settled" and "unknown" not in row and row["outside_trades"] == 1
+    assert row["gross"] == cash(f) == round(1_153.75 - 150 * 65, 2) == -8_596.25 and row["net"] == -8_722.13
+    assert row["note"] == "trades made outside the app are counted in it: check the contract note"
+    assert LP.loss_room(st) == round(50_000 + row["net"], 2), "and the loss stops count the loss"
+    assert len(f.places()) == 4
+
+
+def test_an_unfinished_structure_the_owner_finished_by_hand_is_booked_with_the_hand_trade(env):
+    f = stuck_with_a_sold_call(env)
+    f.book[SC] = [59.0, 60.0]
+    f.by_hand(SC, "BUY", 65, 60.0)
+    n = len(f.places())
+    to_expiry(env)
+    row = env.state()["trades"][0]
+    assert "unknown" not in row and row["outside_trades"] == 1 and row["gross"] == cash(f) == -3_656.25
+    assert "was not a finished structure at its expiry" in row["note"] and len(f.places()) == n and f.violations == []
+
+
+def test_a_purchase_the_app_never_saw_and_its_sale_by_hand_are_booked_when_nothing_is_left(env):
+    f = env.fake
+    f.hide_s = 10 ** 9
+    f.plan[(WC, "BUY")] = ["ghost:ReadTimeout"]                    # no answer, never under its tag - but it traded
+    assert env.entry()["status"] == "needs_attention" and f.held() == {WC: 65}
+    run_minutes(env, at(FRI, 15, 1, 30), at(FRI, 15, 59, 30))
+    run_minutes(env, at(MON, 9, 0, 30), at(MON, 9, 17, 30))
+    assert env.s()["hands_off"] is True and env.state()["trades"] == []
+    f.book[WC] = [0.5, 0.6]
+    f.by_hand(WC, "SELL", 65, 0.5)                                  # the owner sells it for less than it cost
+    run_minutes(env, at(MON, 9, 18, 30), at(MON, 9, 40, 30))
+    st = env.state()
+    row = st["trades"][0]
+    assert env.s()["status"] == "aborted" and row["kind"] == "aborted" and "unknown" not in row
+    assert row["outside_trades"] == 2 and row["gross"] == cash(f) == round((0.5 - 3.1) * 65, 2) == -169.0
+    assert LP.loss_room(st) == round(50_000 + row["net"], 2) and len(f.places()) == 1
+
+
+@pytest.mark.parametrize("day,hms", [(FRI, (15, 20)), (FRI, (15, 23)), (MON, (11, 0)), (MON, (15, 17, 45)),
+                                     (MON, (15, 22, 15)), (MON, (15, 22, 45)), (MON, (15, 25)), (MON, (15, 29)),
+                                     (MON, (15, 52)), (EXP, (15, 20)), (EXP, (15, 22, 15)), (EXP, (15, 22, 45)),
+                                     (EXP, (15, 24)), (EXP, (15, 29, 50))])
+def test_whenever_the_owner_closes_the_condor_the_booked_result_is_the_accounts(env, day, hms):
+    """Before the second review a hand close after 15:22 was booked as unknown (Friday, Monday) or as if the condor had
+    been held to the end (expiry day: a known profit of about Rs 1,050 for a loss)."""
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    to_expiry(env, once_after(env, at(day, *hms), f.close_by_hand))
+    rows = env.state()["trades"]
+    assert env.s()["status"] == "closed_outside" and len(rows) == 1 and "unknown" not in rows[0]
+    assert rows[0]["outside_trades"] == 4 and rows[0]["gross"] == cash(f) == -45.5 and len(f.places()) == 4
+
+
+def test_a_hand_close_minutes_before_the_expiry_at_a_loss_is_booked_as_that_loss(env):
+    f = env.fake
+    assert env.entry()["status"] == "open"
+
+    def close():
+        f.book[SC] = [39.0, 40.0]
+        f.book[SP], f.book[WC], f.book[WP] = [0.05, 0.1], [0.05, 0.1], [0.05, 0.1]
+        f.close_by_hand()
+    to_expiry(env, once_after(env, at(EXP, 15, 24), close), level=26_380.0)
+    row = env.state()["trades"][0]
+    assert row["kind"] == "closed_outside" and "unknown" not in row and row["gross"] == cash(f) == -1_446.25
+
+
+def test_a_sold_option_is_not_bought_back_for_more_than_it_can_lose_behind_its_cover(env):
+    f = stuck_with_a_sold_call(env)
+    s = env.s()
+    call = next(leg for leg in s["legs"] if leg["symbol"] == SC)
+    assert LP._buy_back_cap(s, call) == 400.0, "26400 sold, 26800 bought: held to the expiry the pair loses 400 at most"
+    assert LP._buy_back_cap(s, next(leg for leg in s["legs"] if leg["symbol"] == WC)) == 0.0, "not an option sold"
+    f.book[SC] = [450.0, 455.0]                                     # a fast market
+    env.clock.sleep(61)
+    n = len(f.log)
+    assert LP.tick() == {"worked": [(RID, "needs_attention")]}
+    assert orders_since(f, n) == [] and f.held() == {SC: -65, WC: 65, WP: 65} and f.violations == []
+    assert "costs Rs 455.00 a unit to buy back; held to its expiry it can lose no more than Rs 400.00" in env.s()["attention"]
+    assert "the bought options stay as its cover" in env.s()["attention"]
+    f.book[SC] = [398.0, 399.0]
+    env.clock.sleep(200)
+    n = len(f.log)
+    assert LP.tick() == {"worked": [(RID, "aborted")]} and f.held() == {}
+    bought = [c for c in f.log[n:] if c[0] == "place" and c[1] == SC]
+    assert len(bought) == 1 and bought[0][4] <= 400.0, "and never at a limit above it"
+
+
+def test_trades_without_a_trade_number_are_counted_once_however_often_they_are_read(env):
+    f = env.fake
+    f.tids = False                                                  # the broker's rows carry no trade number
+    assert env.entry()["status"] == "open"
+    f.by_hand(WC, "SELL", 65, 3.0)
+    for mm in (7, 12):
+        env.clock.to(at(FRI, 15, mm))
+        assert LP.reconcile()["ok"] is True and len(env.s()["outside"]) == 1
+    for side, px in (("BUY", 3.1), ("SELL", 3.0), ("BUY", 3.1)):   # the same two trades once more: other orders
+        f.by_hand(WC, side, 65, px)
+    for mm in (17, 22):
+        env.clock.to(at(FRI, 15, mm))
+        assert LP.reconcile()["ok"] is True and len(env.s()["outside"]) == 4
+    assert all("tid" not in t for t in env.s()["outside"])
+    row = settled_now(env)
+    assert "unknown" not in row and row["outside_trades"] == 4 and row["gross"] == round(1_153.75 - 2 * 0.1 * 65, 2)
+
+
+@pytest.mark.parametrize("seed", range(0, 400, 7))
+def test_in_the_made_up_stories_the_pilot_looks_at_the_broker_before_every_order(env, seed):
+    play(env, seed)
+    f, last = env.fake, 0
+    for i, c in enumerate(f.log):
+        if c[0] == "place":
+            assert "positions" in [x[0] for x in f.log[last + 1:i]], (seed, [x[0] for x in f.log[max(0, i - 10):i + 1]])
+            last = i

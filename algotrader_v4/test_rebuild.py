@@ -220,6 +220,11 @@ def test_performance_ledger_of_the_old_build_loads_unchanged():
         assert p.trades == old_rows and p.days == body["days"]
         st = p.strategy_stats()
         assert st["intraday"]["kept"] is False and st["auc_fade"]["kept"] is True
+        # a row of an earlier VERSION of the agent is not in its statistics, but it stays in the name's total
+        a = st["auc_fade"]
+        assert (a["trades"], a["net_pnl"]) == (0, 0) and (a["trades_all"], a["net_pnl_all"]) == (1, 784.9)
+        assert (a["trades_earlier"], a["net_pnl_earlier"]) == (1, 784.9)
+        assert round(sum(v["net_pnl_all"] for v in st.values()), 2) == round(sum(t["net"] for t in p.trades), 2)
         assert p.scoreboard()["periods"]["since_start"]["net_pnl"] == 60.0
         p.record_trade("attn_on", "NHPC", "BUY", 10, 80.0, 10.0, "NSE", "CNC", cost_kind="future",
                        charge_risk=False)
@@ -227,6 +232,21 @@ def test_performance_ledger_of_the_old_build_loads_unchanged():
         assert back["trades"][:2] == old_rows and back["pruned"] == body["pruned"]
         assert back["enabled_since"] == body["enabled_since"] and back["future_key"] == {"keep": True}
         assert back["days"] == body["days"]
+
+
+def test_an_agents_status_keeps_the_total_of_its_earlier_versions():
+    from agents.strategy_agents import ALL_AGENTS
+    from performance import performance
+    a = ALL_AGENTS["auc_fade"]
+    rows = [{"t": "2026-12-01T09:20:00+05:30", "strategy": "auc_fade", "version": "AUC-FADE-OLD/x/v0", "net": 500.0,
+             "entry": 100.0, "qty": 10},
+            {"t": "2026-12-02T09:20:00+05:30", "strategy": "auc_fade", "version": a.VERSION, "net": -120.0,
+             "entry": 100.0, "qty": 10},
+            {"t": "2026-12-02T09:21:00+05:30", "strategy": "attn_on", "version": "x", "net": 77.0}]
+    with patch.object(performance, "trades", rows):
+        assert a.ledger_total() == {"trades": 2, "net": 380.0}
+        live = a.live_stats()
+        assert (live["trades"], live["net"]) == (1, -120.0), "the agent's own statistics stay the current version's"
 
 
 def test_vault_with_removed_feature_keys_starts_and_keeps_them():

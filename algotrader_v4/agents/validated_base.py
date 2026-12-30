@@ -591,6 +591,14 @@ class ValidatedAgent(BaseAgent):
         return [t for t in list(performance.trades) if t.get("strategy") == self.name
                 and t.get("version") == self.VERSION and str(t.get("t", "")) >= self._dd_since]
 
+    def ledger_total(self) -> dict:
+        """Every ledger row under this agent's name, earlier VERSIONs included. `live_stats` and the limits count the
+        current version only (a changed rule starts afresh); the money the earlier versions made or lost is still in the
+        ledger, and a dashboard total must not lose it."""
+        from performance import performance
+        rows = [t for t in list(performance.trades) if t.get("strategy") == self.name]
+        return {"trades": len(rows), "net": round(sum(float(t.get("net", 0)) for t in rows), 2)}
+
     def realised_today(self) -> float:
         d = self._now().date().isoformat()
         return round(sum(float(t.get("net", 0)) for t in self.ledger_rows() if str(t.get("t", ""))[:10] == d), 2)
@@ -775,7 +783,7 @@ class ValidatedAgent(BaseAgent):
             "enabled": self.enabled_by_setting(), "day": dict(self._day), "drawdown_kill": self._dd_killed,
             "positions": [{**asdict(p), "unrealised": self._mark(p)} for p in self._positions.values()],
             "day_log": self.day_log[-100:], "deviations": dict(self.deviations), "flags": dict(self.flags),
-            "live": self.live_stats(), "lab_expectation": self.LAB_EXPECTATION,
+            "live": self.live_stats(), "ledger": self.ledger_total(), "lab_expectation": self.LAB_EXPECTATION,
             "realised_today": self.realised_today(), "drawdown": self.drawdown(),
             "limits": {"daily_loss_stop": self.daily_loss_limit(), "dd_kill": self.dd_limit()},
             "size_scale": self._scale(),
