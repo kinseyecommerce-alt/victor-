@@ -1301,8 +1301,9 @@ def test_the_comparison_with_the_broker_reports_and_never_trades(env):
     assert "not among the orders the app knows" in errors[0] and f"SELL 65 {WC} at 3.00" in errors[0]
     assert "the pilot sends nothing more for this structure: it is yours now" in errors[0]
     assert "AN OPTION SOLD IS WITHOUT ITS BOUGHT ONE (CE)" in errors[1], "the sold call has lost its cover: said at once"
-    env.clock.to(at(FRI, 15, 17))
-    LP.reconcile()
+    for mm in (17, 57):                                             # ... to the last comparison of the day
+        env.clock.to(at(FRI, 15, mm))
+        LP.reconcile()
     assert len([e for e in env.state()["events"] if e["error"]]) == 2, "each once a day"
     env.clock.to(at(MON, 9, 17))
     assert LP.reconcile()["ok"] is True
@@ -3939,3 +3940,30 @@ def test_in_the_made_up_stories_the_pilot_looks_at_the_broker_before_every_order
         if c[0] == "place":
             assert "positions" in [x[0] for x in f.log[last + 1:i]], (seed, [x[0] for x in f.log[max(0, i - 10):i + 1]])
             last = i
+
+
+def test_a_session_whose_end_the_app_did_not_watch_is_named_in_the_booked_result(env):
+    """The app was down from Friday 15:07 to Monday. A sale and its buy-back by hand on Friday afternoon left the
+    positions as they were and Friday's trade list is gone: the app cannot count them, and says which stretch."""
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    env.clock.to(at(FRI, 15, 7))
+    assert LP.reconcile()["ok"] is True and "unwatched" not in env.s()
+    f.by_hand(SP, "BUY", 65, 20.0)
+    f.by_hand(SP, "SELL", 65, 16.0)                                # a loss of Rs 260 the app never sees
+    for mm in (17, 22):
+        env.clock.to(at(MON, 9, mm))
+        assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 1}
+    s = env.s()
+    assert s["unwatched"] == ["2026-12-04 15:07"] and not s.get("outside") and "mismatch_day" not in s
+    assert any("not compared with the broker from 2026-12-04 15:07" in e["msg"] for e in env.state()["events"])
+    row = settled_now(env)
+    assert row["unwatched"] == ["2026-12-04 15:07"] and "unknown" not in row and row["gross"] == 1_153.75
+    assert cash(f) == round(1_153.75 - 260, 2), "the known limit: the contract note is the truth"
+
+
+def test_a_structure_watched_to_the_end_of_every_session_has_no_unwatched_stretch(env):
+    assert env.entry()["status"] == "open"
+    to_expiry(env)
+    row = env.state()["trades"][0]
+    assert "unwatched" not in env.s() and "unwatched" not in row and row["gross"] == 1_153.75

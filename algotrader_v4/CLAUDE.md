@@ -177,8 +177,9 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
   seen that trades of an already ended session may be behind (`mismatch_day`); otherwise `unknown: true`, net 0, counted as the
   worst loss for the stops (`stop_as`). Always an ESTIMATE at the paper book's settlement level: the broker's contract note is
   the truth. In every scenario of the suite where the owner trades by hand the booked gross equals the account's cash.
-  Known limit: a day the app is down for the whole session - a hand sale and its buy-back in one contract that day cannot be
-  seen; a hand trade that changes the positions that day makes the result unknown.
+  Known limit: when the app does not run to the end of a session (the comparison goes on until 16:00), a hand sale and its
+  buy-back in one contract between its last look and that close cannot be seen; the stretch is put on file (`unwatched`, also
+  in the booked row). A hand trade that changes the positions in such a stretch makes the result unknown.
 - Stopping it: `LIVE_PILOT_ENABLED=false` = no new entry and no connection test (a way out under way is still finished); the
   kill switch (state KILLED) = no real order of any kind; after 15:29 of the entry day the pilot sends nothing for that
   structure anyway; the owner can always close a position in the broker's own app (see the owner's rule).

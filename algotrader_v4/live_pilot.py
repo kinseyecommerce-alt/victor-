@@ -80,9 +80,11 @@ structure's four contracts by hand: an order of the pilot's that is already at t
 a hand trade in the same contract while it rests there can leave an option sold without its cover (the pilot says so
 at once and sends nothing more; test `test_an_order_already_at_the_exchange_cannot_be_taken_back`). After that the
 pilot never trades that position again and the owner can close it, or any leg of it, whenever they like: the trades
-are found in the broker's trade list and counted. Known limit: on a day the app is down for the whole session a sale
-and its buy-back by hand in one contract cannot be seen (positions equal before and after, the trade list of that day
-is gone); a hand trade that changes the positions on such a day makes the result unknown.
+are found in the broker's trade list and counted. Known limit: when the app does not run to the end of a session
+(the comparison goes on until COMPARE_UNTIL), a sale and its buy-back by hand in one contract between its last look
+and that session's close cannot be seen (positions equal before and after, the trade list of that day is gone): the
+stretch is put on file (`unwatched`, also in the booked row). A hand trade that changes the positions in such a
+stretch makes the result unknown.
 
 Exactly one program: the pilot takes a lock file beside its records at its first use and keeps it for the life of the
 process. A second copy of the app (a second deployment, a script) gets nothing: it reads nothing, sends nothing and
@@ -1218,6 +1220,8 @@ def _book(st: dict, s: dict, kind: str, settle: float = 0.0, extra_cost: float =
         row["S"] = round(float(S), 2)
     if _outside_rows(s):
         row["outside_trades"] = len(_outside_rows(s))
+    if s.get("unwatched"):                     # stretches up to a session's end in which the app did not compare
+        row["unwatched"] = list(s["unwatched"])
     if note:
         row["note"] = note
     st["trades"].append(row)
@@ -1834,6 +1838,14 @@ def reconcile(now: Optional[datetime] = None) -> dict:
                                "counted."))
                     _event(st, text)
                     _tell(text)
+            if s.get("agree_last") and _gap(s, now) and not s.get("mismatch_day"):
+                # the app did not compare between its last look and the close of a session that has ended since: a
+                # sale and its buy-back by hand in that time left the positions as they are and can no longer be read
+                since = str(s["agree_last"])[:16].replace("T", " ")
+                s["unwatched"] = (s.get("unwatched") or []) + [since]
+                _event(st, f"{s['rid']}: not compared with the broker from {since} to the end of that session. Hand "
+                           "trades in its contracts in that time that left the positions unchanged are not in the "
+                           "app's result: the broker's contract notes are the truth.", error=True)
             s.setdefault("agree_seen", _iso(now))      # since when every comparison has found them equal
             s["agree_last"] = _iso(now)
             if any(want.values()) or _pending(s):

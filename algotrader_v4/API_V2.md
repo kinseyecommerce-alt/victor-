@@ -496,7 +496,8 @@ not the app's own orders, taken from the broker's trade list and counted in the 
 when, and when last, the broker's positions equalled the records), `diff_seen` (a difference seen at one look), `unequal` (one
 that a second look confirmed), `mismatch_day` (a difference that trades of an already ended session may be behind: the result
 will be booked as unknown), `broker_bare` / `bare_told` (a sold option the broker shows without its bought one, and the day it
-was last said), `gone_seen` (since when the broker shows none of its contracts). A row of `trades` has `kind` (`settled`,
+was last said), `gone_seen` (since when the broker shows none of its contracts), `unwatched` (stretches up to a session's end in which the
+app did not compare: hand trades then that left the positions unchanged are not in the result; also in the booked row). A row of `trades` has `kind` (`settled`,
 `closed_outside`, `aborted`), `gross`, `cost`, `net`, `estimate: true`, `outside_trades` (how many outside trades are in it)
 and, when the result could not be established, `unknown: true` with `net` 0 and `stop_as` = what the loss stops count for it.
 
