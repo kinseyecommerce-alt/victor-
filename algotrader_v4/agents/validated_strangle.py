@@ -289,9 +289,22 @@ class WingedStrangleAgent(ValidatedAgent):
 
     @property
     def VERSION(self) -> str:                      # noqa: N802 (interface name)
-        """With the loss limit on the agent is another rule: its statistics and its drawdown counter start afresh."""
+        """With the loss limit on the agent is another rule: its statistics and its drawdown counter start afresh.
+        While a structure's leg is booked it is the version that structure was OPENED under (`_close`)."""
+        if getattr(self, "_row_version", None):
+            return self._row_version
         x = self.stop_x()
         return f"{self.BASE_VERSION}+stop{x:g}" if x else self.BASE_VERSION
+
+    def _close(self, pos: ValidatedPosition, exit_px: float, note: str, kind: str = "normal") -> float:
+        """A leg is booked under the version its structure was opened under (the ledger asks the agent for its VERSION):
+        a structure opened before the limit was switched on, or off, never counts for the other rule's statistics."""
+        st = self.structures.get(pos.group) or {}
+        self._row_version = str(st.get("version") or self.BASE_VERSION)
+        try:
+            return super()._close(pos, exit_px, note, kind)
+        finally:
+            self._row_version = None
 
     # ── limits: the strangle's scale is lots / 2 (the tested size) ──
     def _lots(self) -> int:
@@ -473,6 +486,7 @@ class WingedStrangleAgent(ValidatedAgent):
                             for p in filled), key=lambda x: x[4])
         real_credit = round(sum(-s * px for _, _, s, px, _ in legs_real), 4)
         self.structures[gid].update({"status": "open", "real_credit": real_credit, "stop_x": self.stop_x(),
+                                     "version": self.VERSION,
                                      "max_risk_real": max_structure_loss([x[:4] for x in legs_real], plan.qty),
                                      "legs": [p.oid for p in filled]})
         self.mark_done("entry")

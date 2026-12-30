@@ -348,7 +348,8 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   sold options are bought back at the touch and only then the bought ones sold (a sold option that cannot be bought back
   keeps its cover and is retried every minute); status `stopped`; the settlement finds nothing left.
 - With it on the agent is another rule: `VERSION` = `BASE_VERSION` + "+stop<x>" (statistics and the drawdown counter start
-  afresh; the money of the earlier version stays in the ledger total). The structures are the agents' own (delta strikes
+  afresh; the money of the earlier version stays in the ledger total). A structure's legs are booked under the version it
+  was OPENED under (`structures[gid]["version"]`, `_close`), whatever the setting says when they close. The structures are the agents' own (delta strikes
   from the model), the study's were its own 1 sd / fixed-width ones at real prices: the limit is the same rule on another
   structure, not a parity copy of the study's trades.
 - The real-money pilot holds to expiry and has no loss limit: it refuses an entry while `opt_wcfri`'s limit is on

@@ -7510,6 +7510,13 @@ def t_vsl_off_by_default_and_versions():
         clk[0] = _vs_at(_VS_ENTRY, 11, 0, 45)
         closes[syms["CE", -1]] = [(_NKS.abs_minute(_VS_ENTRY, 650), 9_999.0)]
         assert asyncio.run(a.check_stops()) == [] and len(a.positions()) == 4
+        # ... and its legs are booked under the rule it was opened under, not the one in force when they close
+        assert a.VERSION.endswith("+stop1") and a.structures[gid]["version"] == "VRP-STRANGLE-016-WINGED/o1/v1"
+        a._close(a.positions()[0], 1.0, "test")
+        assert p.trades[-1]["version"] == "VRP-STRANGLE-016-WINGED/o1/v1" and a.VERSION.endswith("+stop1")
+        a.structures[gid].pop("version")                               # a structure from before this field existed
+        a._close(a.positions()[0], 1.0, "test")
+        assert p.trades[-1]["version"] == "VRP-STRANGLE-016-WINGED/o1/v1"
 
 
 def t_vsl_live_path():
@@ -7581,8 +7588,9 @@ def t_vsl_live_path():
                 assert sides[:2] == ["BUY", "BUY"], sides
             rows = [t for t in p.trades if t["strategy"] == "vrp_winged"]
             assert len(rows) == 4 and all("loss limit" in t["note"] and t["group"] == gid for t in rows)
-            assert all(t["version"] == ("VRP-STRANGLE-016-WINGED/o1/v1" if scenario == "setting_off_later"
-                                        else "VRP-STRANGLE-016-WINGED/o1/v1+stop2") for t in rows)
+            assert all(t["version"] == "VRP-STRANGLE-016-WINGED/o1/v1+stop2" for t in rows), "the version it was opened under"
+            assert a.VERSION == ("VRP-STRANGLE-016-WINGED/o1/v1" if scenario == "setting_off_later"
+                                 else "VRP-STRANGLE-016-WINGED/o1/v1+stop2")
             gross = sum(t["gross"] for t in rows)
             assert gross <= -2 * credit * 130 + 1e-6, (gross, credit)   # at least the limit: the fill is past the trigger
             assert asyncio.run(a.check_stops()) == []
