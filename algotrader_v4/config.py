@@ -285,6 +285,18 @@ class Settings(BaseSettings):
     order_protection_band_pct: float = 0.5
     # LIVE prerequisite (Kite, from 1 Apr 2026): the static outbound IP registered in the Kite developer console
     kite_static_ip: str = ""
+    # REAL-MONEY PILOT (live_pilot.py; owner's request of 30 Dec 2026). The app stays in PAPER mode; the pilot repeats
+    # one paper structure with real orders. Everything is off / empty by default, and it needs KITE_STATIC_IP too.
+    live_pilot_enabled: bool = False
+    live_pilot_strategies: str = ""             # comma-separated agent keys; only live_pilot.SUPPORTED ones count
+    live_pilot_lots: int = 1                    # lots a structure (live_pilot.MAX_LOTS is the ceiling)
+    live_pilot_until: str = ""                  # YYYY-MM-DD: the last day a real entry may start; empty = never
+    live_pilot_max_loss: float = 30_000.0       # Rs: a structure whose worst loss is larger is not opened
+    live_pilot_day_loss_stop: float = 25_000.0  # Rs: no new real entry on a day whose booked real loss reached this
+    live_pilot_total_loss_stop: float = 50_000.0  # Rs: the most the pilot may lose in all - no entry whose worst loss
+    #                                             could take the real result so far below minus this
+    live_pilot_proxy: str = ""                  # optional relay for orders (the machine that owns the fixed address)
+    live_pilot_test: str = ""                   # "YYYY-MM-DD:cancel" / ":fill" (comma-separated): one-share tests
 
     # ── Server ──
     host: str = "0.0.0.0"

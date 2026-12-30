@@ -470,6 +470,23 @@ LIVE prerequisites (read-only; `ready_for_live` is always false for the kept str
  "note": "read-only; nothing here switches to LIVE. LIVE stays impossible for the kept strategies."}
 ```
 
+### GET /api/v2/live-pilot
+The real-money pilot (`live_pilot.py`, off by default; the app itself stays in PAPER mode). Read-only: nothing here
+places or changes an order. `checks` lists every condition of a real entry in order; `structures`, `trades` (estimates:
+the broker's contract note is the truth), `tests`, `last_reconcile` and `events` come from the pilot's own state file
+(empty while it does not exist; `error` instead when it cannot be read).
+```json
+{"enabled": false, "listed": [], "supported": ["opt_wcfri"], "lots": 1, "max_lots": 2, "until": "",
+ "fixed_address_set": false, "kill_switch": "ACTIVE", "orders_leave": "from this machine",
+ "limits": {"max_loss": 30000.0, "day_loss_stop": 25000.0, "total_loss_stop": 50000.0, "max_orders_day": 20},
+ "test": "",
+ "checks": {"opt_wcfri": [{"check": "on", "ok": false, "detail": "LIVE_PILOT_ENABLED"},
+                          {"check": "app_in_paper_mode", "ok": true, "detail": "the pilot runs beside the paper app only"}]},
+ "structures": [], "trades": [], "real_net_total": 0.0, "loss_room": 50000.0, "orders_today": 0, "tests": {},
+ "last_reconcile": {}, "events": [],
+ "note": "real money; the app itself stays in PAPER mode. Results are estimates: the broker's contract note is the truth."}
+```
+
 ### GET /api/v2/system
 Health and jobs.
 ```json
