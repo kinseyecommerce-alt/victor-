@@ -37,28 +37,52 @@ How an entry goes (`mirror_entry`), and what can never happen (tests: test_live_
      <= 90 % of the free balance; no figure = no order.
   3. The try is written to the state file before the first order, so one day never gets a second try (restart included).
   4. The bought options first, then the sold ones: each a LIMIT order a little past the best price (never a market
-     order), followed to its end; what has not filled within TRACK_S seconds is cancelled. The sold ones go out only
-     after the broker's own positions show both bought options.
+     order), followed to its end; what has not filled within TRACK_S seconds is cancelled. Before EVERY order of an
+     entry and of a way out the pilot looks at the broker's positions in all four contracts: they must equal its own
+     records (never one look for several orders). An entry goes on only when the positions show each fill within
+     about AGREE_TRIES seconds; a broker that is slower than that = the entry is given up and undone.
   5. A leg that did not fill completely ends the entry: every option sold is bought back FIRST, the bought ones are
      sold only when the broker's positions show no sold option left. A condor never turns into a bare sold option on
-     the way in or out.
+     the way in or out. An option sold is never bought back for more than it can lose behind its bought one
+     (`_buy_back_cap`): above that it stays, covered, to its expiry.
   6. An order whose fate is unknown (the answer to the request never came) is never sent again. It is looked for by
      its own tag in the broker's order list, and nothing more is sent for that structure until the broker shows the
      order. The pilot never concludes by itself that an order "was probably not placed": it could appear later and
-     fill. If the day ends and the app has not seen how one of its orders ended, its records of that structure may
-     be incomplete, and the pilot sends NOTHING more for it, ever (`hands_off`): what the account holds of it then is
-     bought options, or sold options with their bought ones behind them (rule 5), so it can stay to its expiry. The
-     owner is told and decides; the result is booked as unknown unless the broker's positions were seen to equal
-     the app's records afterwards.
-  7. Before every step of a way out the broker's positions must equal the app's own records. If they differ, the pilot
-     sends nothing and reports: the broker is the truth, and a person decides. (With complete records a wrong or late
-     answer of the broker can only stop the pilot. That is why rule 6 ends the pilot's part when they may not be.)
-  8. At most MAX_ORDERS_DAY real orders a day and MAX_LOTS lots a structure - both fixed in this file.
+     fill. What such an order traded is found in the broker's positions and trade list (rule 9).
+  7. ORDERS ONLY ON THE ENTRY DAY, UNTIL ORDER_UNTIL (15:29). A structure that is not finished then - an entry given
+     up whose way out did not end, an order still open, an order of unknown fate - is handed over to the owner for
+     good (`hands_off`, message "NEEDS YOU"): the pilot never sends an order for it again, on no later day. What the
+     account holds of it then is bought options, or sold options with their bought ones behind them (rule 5), so it
+     can stay to its expiry. A complete condor is never traded by the pilot at all. So after the entry day no order
+     of the pilot's can cross a trade the owner makes by hand.
+  8. At most MAX_ORDERS_DAY real orders a day and MAX_LOTS lots a structure - both fixed in this file. A limit that
+     is not a finite positive number (a typing mistake in a setting) allows nothing.
+  9. The comparison with the broker (`reconcile`; it reports, it never trades): every 5 minutes until COMPARE_UNTIL
+     (16:00), and every minute while something is unclear. EVERY comparison also reads the broker's trade list of
+     the day: a trade in the structure's contracts that is not one of the app's own orders is put on file, said to
+     the owner and COUNTED IN THE RESULT - also a sale and its buy-back between two looks, which leave the positions
+     as they were. A difference counts only when a second look at least CONFIRM_S later finds it again (one wrong
+     answer of the broker proves nothing); it is said once a day and nothing is sent while it lasts. A sold option
+     that the broker's positions show without its bought one is said at once and again every day.
+ 10. Booking (`settle_due`, `closed_outside`; always an ESTIMATE, the broker's contract note is the truth): the
+     app's own fills plus the outside trades on file. A result is booked as KNOWN only when the broker's positions
+     were seen to equal the records after the last order, and no difference was ever seen that trades of a session
+     that had already ended may be behind (`mismatch_day`: yesterday's trade list can no longer be read). Otherwise
+     it is booked as unknown, with net 0, and counts as the structure's worst loss for the loss stops.
 The 15:00 structure is not managed afterwards (the tested rule holds it to expiry). `minute` (every market minute)
-reads the orders that have not ended and finishes an unfinished way out (`tick`), compares with the broker's
-positions every 5 minutes (`reconcile`), looks once a day at the broker's contract list and - on the session before
-the expiry and on the expiry morning - at the free balance (`watch`), and books an ESTIMATE of the result at expiry
-(`settle_due`; the broker's contract note is the truth).
+reads the orders that have not ended, finishes an unfinished way out on the entry day and hands over what is left at
+15:29 (`tick`), compares with the broker (`reconcile`), looks once a day at the broker's contract list and - on the
+session before the expiry and on the expiry morning - at the free balance (`watch`), and books the result at expiry
+(`settle_due`).
+
+THE OWNER'S RULE. On the entry day, from 15:00 until the pilot's last message about that entry, do not trade the
+structure's four contracts by hand: an order of the pilot's that is already at the exchange cannot be taken back, and
+a hand trade in the same contract while it rests there can leave an option sold without its cover (the pilot says so
+at once and sends nothing more; test `test_an_order_already_at_the_exchange_cannot_be_taken_back`). After that the
+pilot never trades that position again and the owner can close it, or any leg of it, whenever they like: the trades
+are found in the broker's trade list and counted. Known limit: on a day the app is down for the whole session a sale
+and its buy-back by hand in one contract cannot be seen (positions equal before and after, the trade list of that day
+is gone); a hand trade that changes the positions on such a day makes the result unknown.
 
 Exactly one program: the pilot takes a lock file beside its records at its first use and keeps it for the life of the
 process. A second copy of the app (a second deployment, a script) gets nothing: it reads nothing, sends nothing and
@@ -77,12 +101,13 @@ day; an expiry that moved; every booked result; every connection test.
 
 Stopping it:
   * LIVE_PILOT_ENABLED=false: no new real entry and no connection test. A way out that is under way is still finished.
-  * The kill switch (sebi_compliance, state KILLED): no real order of any kind, a way out included. What is left then
-    is never a bare sold option (rule 5), so it can stay until its expiry.
-  * The owner can always close a real position in the broker's own app. The pilot sees that the broker's positions
-    differ from its records and sends nothing more for that structure; once every leg is gone it books the result from
-    the broker's own trades of that day (`closed_outside`). When those cannot be found the result is unknown, and it
-    counts as the structure's worst loss for the loss stops.
+  * The kill switch (sebi_compliance, state KILLED; one that cannot be read counts as set): no real order of any
+    kind, a way out included. What is left then is never a bare sold option (rule 5), so it can stay until its expiry.
+  * After 15:29 of the entry day the pilot sends nothing for that structure anyway (rule 7).
+  * The owner can always close a real position in the broker's own app (see THE OWNER'S RULE for the entry day). Once
+    every leg is gone - seen at two looks GONE_S apart - the result is booked from the app's fills and the broker's
+    own trades (`closed_outside`). When those do not add up to the position the result is unknown, and it counts as
+    the structure's worst loss for the loss stops.
 
 LIVE_PILOT_PROXY (optional): orders and cancels leave through this relay - a small machine of the owner's whose
 address is the one registered with the broker - when the app's own host has no address of its own. Reading (quotes,
@@ -1691,18 +1716,19 @@ def reconcile(now: Optional[datetime] = None) -> dict:
     """Compare what the account should hold of every real structure - the fills of the app's own orders and the trades
     made outside the app that are on file - with the broker's positions: from the open until COMPARE_UNTIL, so also
     after the close. The broker is the truth; nothing is ever traded on it.
-      * Whenever something differs, differed at the last look, or an order's fills cannot be read from the order
-        itself, the day's trades are read, and those in the structure's contracts that are not an order the app knows
-        are put on file (`_take_outside`: the owner trading in the broker's own app, or an order of the app's whose
-        answer was lost). When they explain the difference the structure goes on with them, and its result is booked
-        from both.
+      * At EVERY comparison the day's trades are read, and those in the structure's contracts that are not an order
+        the app knows are put on file (`_take_outside`: the owner trading in the broker's own app, or an order of the
+        app's whose answer was lost) - also when the positions are equal: a sale and its buy-back by hand between two
+        looks leave them as they were. When the trades explain a difference the structure goes on with them, and its
+        result is booked from both.
       * They still differ: one comparison is no proof (the broker can give a wrong answer). A comparison at least
         CONFIRM_S later that finds it again makes it count: s["unequal"], said once a day, and from then on the result
         would be booked as unknown (s["agree_seen"], since when every comparison has found them equal, is gone).
-      * They are equal again. On the same day, with a trade list that could be read, every trade made meanwhile is on
-        file now (see above), so nothing is in doubt any more: the difference was the broker's answer, or trades that
-        are counted. But when trades of an EARLIER day may be behind it (`_gap`) they cannot be read any more: the
-        result stays unknown for good (s["mismatch_day"]).
+      * They are equal again - after a counted difference or after one seen at a single look (s["diff_seen"]). On
+        the same day, with a trade list that could be read, every trade made meanwhile is on file now (see above), so
+        nothing is in doubt any more: the difference was the broker's answer, or trades that are counted. But when
+        trades of an EARLIER day may be behind it (`_gap`) they cannot be read any more: the result stays unknown for
+        good (s["mismatch_day"]).
       * An option sold without its bought one in the broker's positions is said at once, once a day.
       * Nothing is left of a structure and the trades outside the app account for that: after two looks GONE_S apart
         it is `closed_outside`, booked from the app's own orders and those trades.

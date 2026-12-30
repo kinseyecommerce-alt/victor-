@@ -127,34 +127,66 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
   four contracts, `LIVE_PILOT_LOTS` lots (ceiling `MAX_LOTS` 2, fixed in the file), real LIMIT orders at the real book. A
   structure whose loss has no limit is refused whatever the settings say. Only `api_v2.py` and `platform_scheduler.py` import it.
 - Conditions of an entry (`checks`; `GET /api/v2/live-pilot` shows each): master switch, app in PAPER mode, agent supported and
-  listed, `LIVE_PILOT_UNTIL` not passed (empty = never), lots >= 1, `KITE_STATIC_IP` set, a trading day, within 150 s of the
-  agent's entry time, state file readable, first try today, no real structure open, nothing unfinished, room for 16 of the day's
-  20 real orders, kill switch clear, day and total loss stops.
+  listed, `LIVE_PILOT_UNTIL` not passed (empty = never), lots >= 1, `KITE_STATIC_IP` set, a relay address that is a whole
+  address or none (`relay_address`), a trading day, within 150 s of the agent's entry time, the only program running the pilot
+  on these records (`only_program`: a lock file beside the state file; a second copy of the app reads and sends nothing and
+  tells the owner), state file readable and writable (`state_writable`), first try today, no real structure open, nothing
+  unfinished, room for 16 of the day's 20 real orders, kill switch clear (one that cannot be read counts as set), day and total
+  loss stops. A limit that is not a finite positive number allows nothing.
 - The order of an entry, and what can never happen (each with tests; a made-up broker plays every way an order can end and checks
   after EVERY fill that no sold option is without its bought one; 400 random stories in the suite): (1) every leg a fresh
-  two-sided quote with a normal spread (ask - bid <= max(Rs 0.50, 5 % of the mid)) and nothing held in the four contracts, else
-  no order; (2) the worst loss at the limit prices of ANY part the pilot can be left holding (`worst_partial`: an entry can stop
-  anywhere) <= `LIVE_PILOT_MAX_LOSS` and <= `loss_room` (`LIVE_PILOT_TOTAL_LOSS_STOP` + the real result so far as the stops
-  count it - the worst loss of everything not ended), and the broker's own basket margin <= 90 % of the free balance; (3) the
-  try is on file before the first order (one try a day, a restart included); (4) the bought options first, the sold ones only
-  after the broker's positions show both and on a fresh quote; LIMIT orders a little past the touch, never a market order,
-  followed for 20 s, then cancelled; (5) a leg that did not fill completely ends the entry: every sold option is bought back
-  FIRST, the bought ones are sold only when the app's records AND the broker's positions show none sold; (6) an order whose
-  fate is unknown (the request's answer never came) is never sent again: it is looked for by its tag, and nothing more is sent
-  for that structure until the broker shows it. A day that ends without the app having seen how an order ended = `hands_off`:
-  the pilot sends nothing more for that structure, ever (what the account holds of it is covered), the owner is told, and the
-  result is booked as unknown (= its worst loss for the stops) unless the broker's positions were seen to equal the records
-  afterwards; (7) before every step of a way out the broker's positions in all four contracts must equal the app's records,
-  else nothing is sent and it is reported; (8) at most `MAX_ORDERS_DAY` 20 real orders a day.
+  two-sided quote with a normal spread (ask - bid <= max(Rs 0.50, 5 % of the mid); the pilot's quote requests are 1.1 s apart
+  and a failed one is asked again) and nothing held in the four contracts, else no order; (2) the credit must exceed the
+  estimated charges; the worst loss at the limit prices of ANY part the pilot can be left holding (`worst_partial`: an entry
+  can stop anywhere; about Rs 26,000 a lot in the tests' example against Rs 24,900 for the whole condor) <=
+  `LIVE_PILOT_MAX_LOSS` and <= `loss_room` (`LIVE_PILOT_TOTAL_LOSS_STOP` + the real result so far as the stops count it - the
+  worst loss of everything not ended); the broker's own basket margin PLUS the exchange's extra 2 % on the expiry day for the
+  options sold (`expiry_margin`) <= 90 % of the free balance (`margin_short`; no figure = no order); (3) the try is on file
+  before the first order (one try a day, a restart included); (4) the bought options first, then the sold ones; LIMIT orders a
+  little past the touch, never a market order, followed for 20 s, then cancelled; BEFORE EVERY ORDER of an entry and of a way
+  out a look at the broker's positions in all four contracts, which must equal the app's records (never one look for several
+  orders); the positions must show each fill within about 4 s, a slower broker = the entry is given up and undone; (5) a leg
+  that did not fill completely ends the entry: every sold option is bought back FIRST - never for more than it can lose behind
+  its bought one (`_buy_back_cap`; above that it stays, covered, to its expiry) - and the bought ones are sold only when the
+  app's records AND the broker's positions show none sold; (6) an order whose fate is unknown (the request's answer never came;
+  HTTP 429, 504 and timeouts count as unknown, only a refused connection or the relay's own refusal as "not placed") is never
+  sent again: it is looked for by its tag, and what it traded is found in the positions and the day's trade list; (7) ORDERS
+  ONLY ON THE ENTRY DAY UNTIL 15:29 (`ORDER_UNTIL`): whatever is unfinished then is handed over to the owner for good
+  (`hands_off`, message "NEEDS YOU"); the pilot never sends an order for that structure again and never trades a complete
+  condor at all, so after the entry day none of its orders can cross a hand trade; (8) at most `MAX_ORDERS_DAY` 20 real orders
+  a day.
+- THE OWNER'S RULE (the pilot's one known limit; `test_an_order_already_at_the_exchange_cannot_be_taken_back`): on the entry day
+  from 15:00 until the pilot's last message about that entry the owner must not trade the four contracts by hand - an order
+  already at the exchange cannot be taken back, and a hand trade in the same contract while it rests can leave an option sold
+  without its cover (said at once, nothing more is sent). After that the owner can close the position, or a leg, whenever they
+  like; the trades are found and counted. Do not weaken this to "the pilot is safe against hand trades".
 - Afterwards: job `live_pilot_minute` (every minute 09:00-15:59 at second 30 on a trading day; nothing without a state file or a
-  test due) = `tick` (reads the orders that have not ended, also after the close; finishes an unfinished way out in market
-  hours), `reconcile` (every 5 minutes: reports differences, never trades; a structure the owner closed in the broker's own app
-  becomes `closed_outside`, booked from the broker's trades of that day or, when they cannot be found, as unknown) and
-  `settle_due` (from 15:45 on the expiry day: an ESTIMATE of the result at the paper book's settlement level; the broker's
-  contract note is the truth). The 15:00 structure is never managed in between: the tested rule holds it to expiry without a
-  stop, and so does the pilot.
+  test due) = `tick` (reads the orders that have not ended, also after the close; finishes an unfinished way out on the entry
+  day; hands over at 15:29), `reconcile` (every 5 minutes until 16:00, every minute while something is unclear; reports, never
+  trades), `watch` (once a day the broker's contract list - a moved expiry is taken over, contracts that left the list are said
+  - and before the expiry the free balance) and `settle_due` (from 15:45 on the expiry day; a day that is not a session expires
+  on the last session before it). The 15:00 structure is never managed in between: the tested rule holds it to expiry without
+  a stop, and so does the pilot.
+- The comparison and the booking (second review, 30 Dec 2026; before it a hand trade could be booked as a made-up profit):
+  EVERY comparison reads the broker's trade list of the day; a trade in the structure's contracts that is not one of the app's
+  own orders is put on file (`outside`, merged by trade number, else by order / price / quantity), said to the owner and counted
+  in the result - also a sale and its buy-back between two looks. A difference counts only when a second look >= 45 s later
+  finds it again; it is said once a day; a sold option the broker shows without its bought one is said at once and every day.
+  A structure of which nothing is left at two looks 300 s apart, with trades that account for it, is `closed_outside`. A result
+  is booked as KNOWN only when the positions were seen to equal the records after the last order and no difference was ever
+  seen that trades of an already ended session may be behind (`mismatch_day`); otherwise `unknown: true`, net 0, counted as the
+  worst loss for the stops (`stop_as`). Always an ESTIMATE at the paper book's settlement level: the broker's contract note is
+  the truth. In every scenario of the suite where the owner trades by hand the booked gross equals the account's cash.
+  Known limit: a day the app is down for the whole session - a hand sale and its buy-back in one contract that day cannot be
+  seen; a hand trade that changes the positions that day makes the result unknown.
 - Stopping it: `LIVE_PILOT_ENABLED=false` = no new entry and no connection test (a way out under way is still finished); the
-  kill switch (state KILLED) = no real order of any kind; the owner can always close a position in the broker's own app.
+  kill switch (state KILLED) = no real order of any kind; after 15:29 of the entry day the pilot sends nothing for that
+  structure anyway; the owner can always close a position in the broker's own app (see the owner's rule).
+- The owner is told (`alerts.send_now`: Telegram when set up; always the log and the state file's events): an entry that opened,
+  was given up or stopped; a structure that needs attention (once a day per kind of reason) and the hand-over; a day an entry
+  was due and did not happen, with the reason (`no_paper_entry` when the paper agent opened nothing); a difference with the
+  broker; trades made outside the app; a free balance that does not cover the expiry day; an expiry that moved; every booked
+  result; every connection test; another copy of the app; records that cannot be read.
 - The fixed address: the broker takes orders from a program only from the address registered with it (`KITE_STATIC_IP`).
   `LIVE_PILOT_PROXY` (optional; a secret, set on the server only): orders and cancels leave through this relay, everything
   that only reads goes direct. The fixed address and the relay's address and password never appear in the log, the state
@@ -163,13 +195,16 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
   `LIVE_PILOT_STRATEGIES` can stay empty): ONE share of the first of ITC / NTPC / POWERGRID / SBIN / TATASTEEL under Rs 1,000
   with a normal book. `cancel`: a buy 5 % under the market is placed, found again by its tag and cancelled, and the margin
   figures are read. `fill`: one share is bought and sold again at once (MIS); the broker's positions must show it and then
-  nothing. They prove the fixed address, the order path and the readers before a strategy uses them; they do not prove NFO.
+  nothing, and how long they took is on file (`positions_after_s`: an entry needs them within about 4 s). They prove the fixed address, the order path and the readers before a strategy uses them; they do not prove NFO.
 - State: `<dir of PERFORMANCE_FILE>/live_pilot.json` (`LIVE_PILOT_FILE`), written before and after every order. Real results
   live there and in `GET /api/v2/live-pilot`, never in the paper ledger or the scoreboard - and never in a pushed file (the
   repository is public).
 - What it does not promise: the worst loss is the loss at expiry at the limit prices; charges (about Rs 100 for a structure
-  held to expiry) and the cost of a way out in a fast market come on top. The spread guard rests on two days of the option
-  recorder's log (28 / 29 Dec 2026). Not built: any strategy but `opt_wcfri`, any stop, more than 2 lots.
+  held to expiry, up to about Rs 215 in a week that ends in the full loss) and the cost of a way out in a fast market come on
+  top. With the default total limit of Rs 50,000 one full loss of one lot leaves no room for a further entry until the owner
+  raises it. A day loss stop cannot cut the loss of a structure held to expiry: it only stops new entries. The spread guard
+  rests on two days of the option recorder's log (28 / 29 Dec 2026). Not built: any strategy but `opt_wcfri`, any stop, more
+  than 2 lots.
 
 #### Validated agents (lab-protocol) — `agents/validated_*.py`
 

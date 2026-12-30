@@ -489,6 +489,16 @@ the broker's contract note is the truth), `tests`, `last_reconcile` and `events`
  "last_reconcile": {}, "events": [],
  "note": "real money; the app itself stays in PAPER mode. Results are estimates: the broker's contract note is the truth."}
 ```
+A structure (`structures[]`) carries its legs and orders and, when they apply: `status` (`opening`, `open`, `unwinding`,
+`needs_attention`, `settled`, `closed_outside`, `aborted`), `attention` (why it needs the owner), `hands_off` (true: the pilot
+never sends an order for it again), `unseen` (orders whose end the app never saw), `outside` (trades in its contracts that were
+not the app's own orders, taken from the broker's trade list and counted in the result), `agree_seen` / `agree_last` (since
+when, and when last, the broker's positions equalled the records), `diff_seen` (a difference seen at one look), `unequal` (one
+that a second look confirmed), `mismatch_day` (a difference that trades of an already ended session may be behind: the result
+will be booked as unknown), `broker_bare` / `bare_told` (a sold option the broker shows without its bought one, and the day it
+was last said), `gone_seen` (since when the broker shows none of its contracts). A row of `trades` has `kind` (`settled`,
+`closed_outside`, `aborted`), `gross`, `cost`, `net`, `estimate: true`, `outside_trades` (how many outside trades are in it)
+and, when the result could not be established, `unknown: true` with `net` 0 and `stop_as` = what the loss stops count for it.
 
 ### GET /api/v2/system
 Health and jobs.
