@@ -17,19 +17,24 @@ the app to LIVE:
 OFF by default. LIVE_PILOT_ENABLED is the master switch: without it no real order starts, a connection test
 included. A real entry needs ALL of (`checks`): LIVE_PILOT_ENABLED, the agent in LIVE_PILOT_STRATEGIES, a last
 day LIVE_PILOT_UNTIL that has not passed, the fixed address KITE_STATIC_IP (the broker takes orders from a program
-only from the address registered with it), the app in PAPER mode, a trading day inside the entry window, no earlier
-try today, no real structure open, nothing unfinished, the kill switch not set, the loss stops not reached, and a
-readable state file.
+only from the address registered with it), a relay address that is a whole address (or none), the app in PAPER mode,
+a trading day inside the entry window, no other program running the pilot on the same records, a state file that can
+be read and written, no earlier try today, no real structure open, nothing unfinished, the kill switch not set and
+the loss stops not reached.
 
 How an entry goes (`mirror_entry`), and what can never happen (tests: test_live_pilot.py):
   1. Every leg needs a fresh two-sided quote with a normal spread, and the account must hold nothing in the four
-     contracts, else no order at all.
+     contracts, else no order at all. (The broker answers one quote request a second and the paper agents ask at
+     the same moment: the pilot's own requests are QUOTE_GAP_S apart and one that fails is asked again, QUOTE_TRIES
+     in all.)
   2. Before the first order: the worst loss at the limit prices <= LIVE_PILOT_MAX_LOSS and <= what is left of
      LIVE_PILOT_TOTAL_LOSS_STOP (that limit, plus the real result so far as the stops count it, minus the worst loss
      of everything not ended: no entry is planned that could take the pilot's total real result below minus that
      limit). "Worst loss" here is `worst_partial`: the largest loss at expiry of ANY part of the structure the pilot
      can be left holding, because an entry can stop anywhere and what is held then may have to stay to expiry. And
-     the broker's own margin figure for the four orders <= 90 % of the free balance; no figure = no order.
+     the broker's own margin figure for the four orders, PLUS what the exchange asks more on the expiry day for the
+     options sold (`expiry_margin`: EXPIRY_MARGIN_PCT of their contract value, bought options behind them or not),
+     <= 90 % of the free balance; no figure = no order.
   3. The try is written to the state file before the first order, so one day never gets a second try (restart included).
   4. The bought options first, then the sold ones: each a LIMIT order a little past the best price (never a market
      order), followed to its end; what has not filled within TRACK_S seconds is cancelled. The sold ones go out only
@@ -51,8 +56,24 @@ How an entry goes (`mirror_entry`), and what can never happen (tests: test_live_
   8. At most MAX_ORDERS_DAY real orders a day and MAX_LOTS lots a structure - both fixed in this file.
 The 15:00 structure is not managed afterwards (the tested rule holds it to expiry). `minute` (every market minute)
 reads the orders that have not ended and finishes an unfinished way out (`tick`), compares with the broker's
-positions every 5 minutes (`reconcile`) and books an ESTIMATE of the result at expiry (`settle_due`; the broker's
-contract note is the truth).
+positions every 5 minutes (`reconcile`), looks once a day at the broker's contract list and - on the session before
+the expiry and on the expiry morning - at the free balance (`watch`), and books an ESTIMATE of the result at expiry
+(`settle_due`; the broker's contract note is the truth).
+
+Exactly one program: the pilot takes a lock file beside its records at its first use and keeps it for the life of the
+process. A second copy of the app (a second deployment, a script) gets nothing: it reads nothing, sends nothing and
+tells the owner. Two programs working from one state file could each send the same way out.
+
+An expiry the exchange moves: the day on file is not trusted blindly. A day that is not a session by the app's
+calendar expires on the last session before it (`_expiry_day`); the broker's contract list is read once a day and a
+different expiry day there is taken over; contracts that left the list are reported and such a structure is never
+booked as "closed by the owner"; an expiry day that had no session at all settles on the last session before it.
+
+The owner is told (alerts.send_now: Telegram when it is set up; always the log and the state file's events): an entry
+that opened, was given up or stopped on an error; a structure that needs attention (once a day for each kind of
+reason) and the end of that; a day an entry was due and did not happen, with the reason; records that cannot be read;
+another copy of the app; a difference with the broker's positions; a free balance that does not cover the expiry
+day; an expiry that moved; every booked result; every connection test.
 
 Stopping it:
   * LIVE_PILOT_ENABLED=false: no new real entry and no connection test. A way out that is under way is still finished.
@@ -110,7 +131,7 @@ EXPIRY_MARGIN_PCT = 0.02        # on its expiry day the exchange asks this much 
 MARKET_OPEN, MARKET_CLOSE = dtime(9, 15), dtime(15, 29, 30)
 SETTLE_T = dtime(15, 45)
 WATCH_T = dtime(9, 20)          # the day's look at the contract list and the free balance, not before this
-WATCH_TRIES = 5                 # looks a day when the broker does not answer
+WATCH_AGAIN_MIN = 30            # a look the broker did not answer is repeated after 1, 2, 4, 8, 16, then every 30 min
 AGREE_TRIES = 5                 # looks at the broker's positions (a second apart) before they count as different
 GONE_S = 300.0                  # every leg gone at the broker on two looks this far apart = closed by the owner
 RECONCILE_EVERY_MIN = 5
@@ -659,8 +680,8 @@ def _quotes(instruments: list[str]) -> dict:
     reading twice does no harm). Raises the last error."""
     err: Optional[Exception] = None
     for _ in range(QUOTE_TRIES):
-        wait = _quote_at[0] + QUOTE_GAP_S - _mono()
-        if 0 < wait <= QUOTE_GAP_S:
+        wait = min(QUOTE_GAP_S, _quote_at[0] + QUOTE_GAP_S - _mono())     # never longer than the gap, whatever the clock
+        if wait > 0:
             _sleep(wait)
         _quote_at[0] = _mono()
         try:
@@ -872,8 +893,8 @@ def _attention(st: dict, s: dict, why: str) -> bool:
             f"{' (entry given up: ' + str(s['why']) + ')' if s.get('why') else ''}. Next try {s['retry_at'][11:16]}; "
             "it can also be closed in the broker's own app.")
     _event(st, text, error=True)
-    said = [now_ist().date().isoformat(), why]
-    tell = s.get("told") != said               # the same reason is said once a day, however often it is tried
+    said = [now_ist().date().isoformat(), why.split("(")[0].split(":")[0].strip()]
+    tell = s.get("told") != said               # the same kind of reason is said once a day, however often it is tried
     s["told"] = said
     _save(st)
     if tell:
@@ -1465,7 +1486,7 @@ def settle_due(now: Optional[datetime] = None) -> list[str]:
                 logger.warning("[REAL] {}: expiry level unavailable: {}", s["rid"], _err(exc))
                 S = None
             if S is None:
-                if today > exp:
+                if today > exp and now.time() >= WATCH_T:
                     _tell_once((s["rid"], "unbooked"), f"{s['rid']}: its expiry ({exp}) has passed and the app has no "
                                "settlement level yet, so its result is not booked. The broker's contract note has it.")
                 continue
@@ -1546,15 +1567,22 @@ def watch(now: Optional[datetime] = None) -> dict:
         day = now.date().isoformat()
         todo = [s for s in st["structures"].values()
                 if s["status"] not in DONE and s.get("watched") != day and day <= _expiry_day(s).isoformat()]
-        if not todo:
-            return out
+        looked = False
         for s in todo:
-            s["watch_tries"] = int(s.get("watch_tries") or 0) + 1 if s.get("watch_day") == day else 1
-            s["watch_day"] = day
-            got = [_watch_listing(st, s, day, out), _watch_margin(st, s, now.date(), out)]
-            if all(got) or s["watch_tries"] >= WATCH_TRIES:
+            again = _when(s.get("watch_at")) if s.get("watch_day") == day else None
+            if again is not None and _naive(now) < again:
+                continue
+            tries = int(s.get("watch_tries") or 0) + 1 if s.get("watch_day") == day else 1
+            s["watch_day"], s["watch_tries"] = day, tries
+            looked = True
+            if all([_watch_listing(st, s, day, out), _watch_margin(st, s, now.date(), out)]):
                 s["watched"] = day
-        _save(st)
+                for k in ("watch_at", "watch_tries"):
+                    s.pop(k, None)
+            else:                              # the broker did not answer: looked at again, further and further apart
+                s["watch_at"] = _iso(now + timedelta(minutes=min(WATCH_AGAIN_MIN, 2 ** (tries - 1))))
+        if looked:
+            _save(st)
         return out
 
 
@@ -1596,7 +1624,7 @@ def _watch_margin(st: dict, s: dict, today: date, out: dict) -> bool:
     """False = the free balance could not be read: looked at again."""
     exp = _expiry_day(s)
     sold = [(leg["strike"], -_net(leg)) for leg in s["legs"] if _net(leg) < 0]
-    if not sold or exp not in (today, next_trading_day(today)):
+    if not sold or exp not in (today, next_trading_day(today)) or s.get("margin_looked") == today.isoformat():
         return True
     extra = expiry_margin(sold)
     try:
@@ -1604,6 +1632,7 @@ def _watch_margin(st: dict, s: dict, today: date, out: dict) -> bool:
     except Exception as exc:
         logger.warning("[REAL] {}: the free balance is unavailable: {}", s["rid"], _err(exc))
         return False
+    s["margin_looked"] = today.isoformat()     # once a day, whatever the contract list did
     tail = "Add money - otherwise the broker may charge a penalty or close the position itself."
     if exp == today and free < 0:
         _say(st, out, f"{s['rid']}: today is its expiry day, when the exchange asks about Rs {extra:,.0f} more margin "
@@ -1632,7 +1661,7 @@ def status(now: Optional[datetime] = None) -> dict:
     out = {"enabled": bool(getattr(settings, "live_pilot_enabled", False)), "listed": list(listed()),
            "supported": list(SUPPORTED), "lots": lots(), "max_lots": MAX_LOTS,
            "until": str(getattr(settings, "live_pilot_until", "") or ""),
-           "fixed_address_set": _fixed_address_ok(), "kill_switch": _sebi_state(),
+           "fixed_address_set": _fixed_address_ok(), "relay_address_ok": _relay_ok(), "kill_switch": _sebi_state(),
            "orders_leave": "through the relay" if getattr(settings, "live_pilot_proxy", "") else "from this machine",
            "paper": {a: _paper_state(a) for a in SUPPORTED},
            "limits": {"max_loss": _limit("live_pilot_max_loss"), "day_loss_stop": _limit("live_pilot_day_loss_stop"),
@@ -1737,9 +1766,10 @@ def _left_behind(res: dict) -> None:
     what = ([f"{left} share(s) of {res.get('symbol', '?')} still held by the app's records ({res.get('product', '?')})"]
             if left else []) + (["an order may still be open"] if open_ else [])
     res["steps"]["nothing left behind"] = False
+    tail = ("the broker closes an intraday position itself before the close, for a fee" if res.get("product") == "MIS"
+            else "a share bought this way stays in the account until it is sold, an open order ends with the day")
     res["detail"] = "; ".join(x for x in (res.get("detail", ""), " and ".join(what) + ": look at it in the broker's "
-                                          "own app today (the broker closes an intraday position itself before the "
-                                          "close, for a fee)") if x)
+                                          f"own app today ({tail})") if x)
 
 
 def _tag_seen(o: dict) -> bool:

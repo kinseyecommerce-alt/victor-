@@ -569,7 +569,7 @@ def test_a_real_entry_buys_the_cover_first_and_ends_as_the_paper_condor(env):
     assert st["attempts"] == {"opt_wcfri": {"2026-12-04": RID}} and st["orders_by_day"] == {"2026-12-04": 4}
     assert st["trades"] == [] and [o["status"] for leg in s["legs"] for o in leg["orders"]] == ["COMPLETE"] * 4
     assert len(env.told) == 1 and "OPEN" in env.told[0] and "24,846" in env.told[0]
-    assert env.clock.t == at(FRI, 15, 0, 5), "nothing waited for"
+    assert env.clock.t == at(FRI, 15, 0, 5) + timedelta(seconds=LP.QUOTE_GAP_S), "only the pause between two quote requests"
     # the same day again: nothing
     n = len(f.log)
     again = env.entry()
