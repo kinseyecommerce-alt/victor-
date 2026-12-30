@@ -715,7 +715,11 @@ class PlatformScheduler:
         orders. The agent's own (paper) entry is over when this runs; nothing here can change it."""
         try:
             import live_pilot
-            if not live_pilot.wanted(name) or not isinstance(out, dict) or not out.get("gid") or not out.get("opened"):
+            if not live_pilot.wanted(name):
+                return
+            if not isinstance(out, dict) or not out.get("gid") or not out.get("opened"):
+                # nothing to repeat: on a day an entry was due the owner hears why (once), never an order
+                await asyncio.to_thread(live_pilot.no_paper_entry, name, out)
                 return
             r = await asyncio.to_thread(live_pilot.mirror_entry, name, out["gid"])
             logger.info("[REAL] {}: {}", name, r)

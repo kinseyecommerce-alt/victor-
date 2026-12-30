@@ -99,7 +99,7 @@ class Crash(BaseException):
 
 EXC = {c.__name__: c for c in (InputException, TokenException, PermissionException, OrderException, NetworkException,
                                ProxyError, ConnectTimeout, ReadTimeout, ConnectionError, LP.NotSent)}
-FLAKY = ("order", "orders", "positions", "quotes", "cancel", "available", "basket_margin", "trades")
+FLAKY = ("order", "orders", "positions", "quotes", "cancel", "available", "basket_margin", "trades", "listed")
 
 
 class Clock:
@@ -154,6 +154,7 @@ class Fake:
         self.free, self.margin = 500_000.0, 55_000.0
         self.kill = "ACTIVE"
         self.cap = None                               # the largest position a contract may ever have
+        self.listing = None                           # the contract list; None: every NIFTY contract of the book
         self.n = 0
 
     # what the tests read
@@ -165,7 +166,7 @@ class Fake:
         return [c[0] for c in self.log]
 
     def held(self):
-        return {k[0]: v for k, v in self.pos.items() if v}
+        return {k[1]: v for k, v in self.pos.items() if v}
 
     def open_orders(self):
         return [o for o in self.orders_.values() if o["status"] == "OPEN"]
@@ -206,17 +207,17 @@ class Fake:
     def _fill(self, o, n, price):
         if n <= 0:
             return
-        key = (o["symbol"], o["product"])
+        key = (o["exchange"], o["symbol"], o["product"])
         self.pos[key] = self.pos.get(key, 0) + (n if o["side"] == "BUY" else -n)
         self.seen.append((self.clock.m, dict(self.pos)))
         o["avg"] = round((o["avg"] * o["filled"] + price * n) / (o["filled"] + n), 4)
         o["filled"] += n
         if o["filled"] >= o["qty"]:
             o["status"] = "COMPLETE"
-        self.trades_.append({"oid": o["oid"], "symbol": o["symbol"], "product": o["product"], "side": o["side"],
-                             "qty": n, "price": price, "day": self.today})
+        self.trades_.append({"oid": o["oid"], "exchange": o["exchange"], "symbol": o["symbol"], "product": o["product"],
+                             "side": o["side"], "qty": n, "price": price, "day": self.today})
         for opt in ("CE", "PE"):                      # THE check: a sold option always has a bought one behind it
-            if sum(q for (s, _), q in self.pos.items() if s.startswith("NIFTY") and s.endswith(opt)) < 0:
+            if sum(q for (_, s, _p), q in self.pos.items() if s.startswith("NIFTY") and s.endswith(opt)) < 0:
                 self.violations.append(f"a bare sold {opt}: {self.held()}")
         if self.cap is not None and abs(self.pos[key]) > self.cap:
             self.violations.append(f"{o['symbol']}: position {self.pos[key]} beyond {self.cap}")
@@ -256,8 +257,8 @@ class Fake:
             raise Crash()
         self.n += 1
         oid = f"26{self.n:07d}"
-        o = {"oid": oid, "tag": tag, "symbol": symbol, "product": product, "side": side, "qty": int(qty),
-             "limit": float(price), "status": "OPEN", "filled": 0, "avg": 0.0, "msg": "", "mode": kind,
+        o = {"oid": oid, "tag": tag, "exchange": exchange, "symbol": symbol, "product": product, "side": side,
+             "qty": int(qty), "limit": float(price), "status": "OPEN", "filled": 0, "avg": 0.0, "msg": "", "mode": kind,
              "day": self.today, "seen_at": self.clock.m + self.hide_s}
         self.orders_[oid] = o
         if kind in ("fill", "ghost", "crash", "part"):
@@ -326,21 +327,28 @@ class Fake:
         self._call("basket_margin", [dict(o) for o in orders])
         return self.margin
 
+    def listed(self, exchange):
+        self._call("listed", exchange)
+        if self.listing is not None:
+            return dict(self.listing)
+        return {s: EXP.isoformat() for s in self.book if s.startswith("NIFTY")}
+
     def by_hand(self, symbol, side, qty, price, product="NRML"):
         """The owner trades in the broker's own app."""
         self._roll()
         self.n += 1
-        o = {"oid": f"H{self.n}", "tag": "", "symbol": symbol, "product": product, "side": side, "qty": qty,
+        o = {"oid": f"H{self.n}", "tag": "", "exchange": "NFO" if symbol.startswith("NIFTY") else "NSE",
+             "symbol": symbol, "product": product, "side": side, "qty": qty,
              "limit": price, "status": "OPEN", "filled": 0, "avg": 0.0, "msg": "", "mode": "hand", "day": self.today,
              "seen_at": self.clock.m}
         self.orders_[o["oid"]] = o
         self._fill(o, qty, price)
 
     def close_by_hand(self):
-        for (s, product), q in list(self.pos.items()):
+        for (_, s, product), q in list(self.pos.items()):
             if q < 0:
                 self.by_hand(s, "BUY", -q, self.book[s][1], product)
-        for (s, product), q in list(self.pos.items()):
+        for (_, s, product), q in list(self.pos.items()):
             if q > 0:
                 self.by_hand(s, "SELL", q, self.book[s][0], product)
 
@@ -374,6 +382,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(LP, "_mono", clock.mono)
     monkeypatch.setattr(LP, "_sebi_state", lambda: fake.kill)
     monkeypatch.setattr(LP, "_tell", lambda text: told.append(LP._scrub(text)))
+    monkeypatch.setattr(LP, "_TOLD", {})
+    monkeypatch.setattr(LP, "_quote_at", [float("-inf")])
     monkeypatch.setattr(LP, "_agent", lambda name: e.paper if name == "opt_wcfri" else None)
     from agents import validated_strangle as VS
     monkeypatch.setattr(VS, "expiry_closes", lambda d: list(closes.get(d, [])))
@@ -438,8 +448,9 @@ def test_switched_off_it_touches_nothing(env, monkeypatch):
 def test_the_conditions_of_a_real_entry_in_their_order(env):
     assert [c["check"] for c in LP.checks("opt_wcfri")] == [
         "on", "app_in_paper_mode", "agent_supported", "agent_listed", "last_day", "lots", "fixed_address",
-        "trading_day", "entry_window", "state_readable", "first_try_today", "no_structure_open", "nothing_unfinished",
-        "order_room", "kill_switch_clear", "day_loss_stop", "total_loss_stop"]
+        "relay_address", "trading_day", "entry_window", "only_program", "state_readable", "state_writable",
+        "first_try_today", "no_structure_open", "nothing_unfinished", "order_room", "kill_switch_clear",
+        "day_loss_stop", "total_loss_stop"]
     assert all(c["ok"] for c in LP.checks("opt_wcfri")) and LP.gate("opt_wcfri") is None
 
 
@@ -601,10 +612,10 @@ def test_no_quote_no_margin_figure_or_a_held_contract_mean_no_order(env):
     def hold(symbol, qty):                                # the account already has a position, made by hand
         f.pos.clear(), f.seen.clear()
         if qty:
-            f.pos[(symbol, "NRML")] = qty
+            f.pos[("NFO", symbol, "NRML")] = qty
         f.seen.append((float("-inf"), dict(f.pos)))
     for setup, why in [(lambda: f.no_quote.add(WC), "quote_one_sided"),
-                       (lambda: f.fail.update(quotes=1), "no_quotes"),
+                       (lambda: f.fail.update(quotes=3), "no_quotes"),            # every one of the three tries
                        (lambda: f.fail.update(positions=1), "positions_unknown"),
                        (lambda: hold(SP, 65), "account_holds_these_contracts"),
                        (lambda: hold(WC, -65), "account_holds_these_contracts"),
@@ -612,16 +623,22 @@ def test_no_quote_no_margin_figure_or_a_held_contract_mean_no_order(env):
                        (lambda: f.fail.update(available=1), "margin_unknown"),
                        (lambda: setattr(f, "margin", 0.0), "margin_unknown"),
                        (lambda: setattr(f, "free", 0.0), "margin_unknown"),
-                       (lambda: (setattr(f, "margin", 70_000.0), setattr(f, "free", 75_000.0)), "margin_short")]:
+                       (lambda: (setattr(f, "margin", 70_000.0), setattr(f, "free", 75_000.0)), "margin_short"),
+                       # enough for Friday, not for the expiry day: 2 % of 26,400 x 65 more for each option sold
+                       (lambda: (setattr(f, "margin", 55_000.0), setattr(f, "free", 137_000.0)), "margin_short")]:
         f.no_quote.clear(), f.fail.clear(), hold(SC, 0)
         f.margin, f.free = 55_000.0, 500_000.0
         setup()
         out = env.entry()
         assert out["status"] == "skipped" and out["reason"].startswith(why), (why, out)
+    assert "needs Rs 55,000 now and about Rs 68,640 more on the expiry day, free Rs 137,000" in out["reason"]
     assert f.places() == [] and env.state()["attempts"] == {} and env.state()["structures"] == {}
+    assert len(env.told) == 1 and "no real entry today (quote_one_sided" in env.told[0], "said once a day"
     hold(SC, 0)
-    f.margin, f.free = 67_500.0, 75_000.0                 # exactly 90 % of the free balance is still enough
-    assert env.entry()["status"] == "open"
+    f.margin, f.free = 66_360.0, 150_000.0                # 66,360 + 68,640 = exactly 90 % of the free balance: enough
+    f.fail["quotes"] = 2                                  # a quote request that fails twice is asked a third time
+    assert env.entry()["status"] == "open" and f.names()[:3] == ["quotes"] * 3
+    assert env.s()["margin_expiry_extra"] == 68_640.0 and "68,640 more on the expiry day" in env.state()["events"][-6]["msg"]
 
 
 def test_no_credit_or_a_loss_above_the_limit_mean_no_order(env, monkeypatch):
@@ -763,7 +780,8 @@ def test_an_option_sold_that_cannot_be_bought_back_keeps_its_cover(env):
     assert f.held() == {SC: -65, WC: 65, WP: 65} and f.violations == [], "the bought options stay"
     s = env.s()
     assert s["status"] == "needs_attention" and "stay as its cover" in s["attention"] and s["tries"] == 1
-    assert "A real position may still be open" in env.told[-1]
+    assert len(env.told) == 1 and "NEEDS ATTENTION" in env.told[0] and "stay as its cover" in env.told[0]
+    assert "entry given up: " + SP in env.told[0] and f"'{SC}': -65" in env.told[0], "why, and what is held"
     assert LP.gate("opt_wcfri", at(date(2026, 12, 11), 15, 0, 5)) == "no_structure_open"
     # before it is due again: nothing
     n = len(f.log)
@@ -773,6 +791,7 @@ def test_an_option_sold_that_cannot_be_bought_back_keeps_its_cover(env):
     assert [shape(p) for p in f.places()][7:] == [("26400CE", "BUY", 65, 12.85), ("26800CE", "SELL", 65, 2.85),
                                                   ("25200PE", "SELL", 65, 4.75)]
     assert f.held() == {} and f.violations == [] and env.s()["status"] == "aborted"
+    assert len(env.told) == 2 and "was undone" in env.told[1] and "No real position is left" in env.told[1]
     assert "retry_at" not in env.s() and len(env.state()["trades"]) == 1
 
 
@@ -1354,7 +1373,7 @@ def test_the_sales_are_decided_again_on_fresh_prices_after_the_purchases(env, mo
     (lambda f: f.book.update({SP: [0, 14.25]}), "quote_one_sided"),
     (lambda f: f.book.update({SC: [12.0, 13.0]}), "quote_wide_spread"),
     (lambda f: f.quote_patch.update({SC: {"ts": "2026-12-04 14:50:00"}}), "quote_stale"),
-    (lambda f: f.fail.update(quotes=1), "no quotes for the options to sell"),
+    (lambda f: f.fail.update(quotes=3), "no quotes for the options to sell"),
 ])
 def test_a_book_that_went_bad_while_the_cover_was_bought_ends_the_entry(env, change, why):
     f = env.fake
@@ -1708,7 +1727,7 @@ def test_the_fill_test_buys_one_share_sees_it_at_the_broker_and_sells_it_again(t
     assert out["result_rs"] == -0.05 and out["positions_after_s"] == 0.0 and f.held() == {}
     assert "bought at 430.05, sold at 430.00" in env.told[-1] and "PASSED" in env.told[-1]
     env.clock.to(at(THU, 9, 43, 30))
-    assert LP.test_due() is None and LP.minute() == {"tick": {"worked": []}, "settled": []}
+    assert LP.test_due() is None and LP.minute() == {"tick": {"worked": []}, "watch": {"said": []}, "settled": []}
     assert len(f.places()) == 3, "each test runs once"
 
 
@@ -1756,7 +1775,7 @@ def test_the_test_share_is_the_first_with_a_normal_book_under_a_thousand_rupees(
     monkeypatch.setattr(settings, "live_pilot_test", "2026-12-03:fill")
     f.book["ITC"] = [1_200.0, 1_200.5]
     f.quote_patch["NTPC"] = {"bid": 0}
-    f.pos[("POWERGRID", "MIS")] = 10                               # the owner trades this one today
+    f.pos[("NSE", "POWERGRID", "MIS")] = 10                        # the owner trades this one today
     f.seen.append((float("-inf"), dict(f.pos)))
     out = LP.minute()["test"]
     assert out["ok"] and out["symbol"] == "SBIN" and f.held() == {"POWERGRID": 10}
@@ -1818,11 +1837,13 @@ class Kite:
                                                               {"status": "Complete", "filled_quantity": 65,
                                                                "average_price": 3.1, "status_message": None}],
                     "orders": [{"order_id": 9001, "tag": "RPE0aa"}, {"order_id": 9002, "tag": None}],
-                    "positions": {"net": [{"tradingsymbol": "X", "product": "NRML", "quantity": -65}], "day": []},
+                    "positions": {"net": [{"exchange": "NFO", "tradingsymbol": "X", "product": "NRML", "quantity": -65},
+                                          {"exchange": "BFO", "tradingsymbol": "X", "product": "NRML", "quantity": 20}],
+                                  "day": []},
                     "margins": {"net": 123_456.7, "available": {}},
                     "basket_order_margins": {"initial": {"total": 9.0}, "final": {"total": 54_321.0}},
-                    "trades": [{"order_id": 77, "tradingsymbol": "X", "product": "NRML", "transaction_type": "buy",
-                                "quantity": 65, "average_price": 2.5}],
+                    "trades": [{"order_id": 77, "exchange": "NFO", "tradingsymbol": "X", "product": "NRML",
+                                "transaction_type": "buy", "quantity": 65, "average_price": 2.5}],
                     "quote": {"NFO:X": {"last_price": 3.0, "timestamp": datetime(2026, 12, 4, 15, 0, 3),
                                         "depth": {"buy": [{"price": 2.95}], "sell": [{"price": 3.05}]}}},
                     }.get(method)
@@ -1855,8 +1876,10 @@ def test_orders_leave_through_the_relay_and_everything_else_is_read_direct(monke
     assert made[0].calls == [("place_order", (), order), ("cancel_order", ("regular", "9001"), {})] and direct.calls == []
     assert b.order("9001") == {"status": "COMPLETE", "filled": 65, "avg": 3.1, "msg": ""}
     assert b.orders() == [{"oid": "9001", "tag": "RPE0aa"}, {"oid": "9002", "tag": ""}]
-    assert b.positions() == {("X", "NRML"): -65} and b.available() == 123_456.7 and b.basket_margin([{"a": 1}]) == 54_321.0
-    assert b.trades() == [{"oid": "77", "symbol": "X", "product": "NRML", "side": "BUY", "qty": 65, "price": 2.5}]
+    assert b.positions() == {("NFO", "X", "NRML"): -65, ("BFO", "X", "NRML"): 20}, "one row for each exchange"
+    assert b.available() == 123_456.7 and b.basket_margin([{"a": 1}]) == 54_321.0
+    assert b.trades() == [{"oid": "77", "exchange": "NFO", "symbol": "X", "product": "NRML", "side": "BUY", "qty": 65,
+                           "price": 2.5}]
     q = b.quotes(["NFO:X"])["X"]
     assert (q["bid"], q["ask"], q["ltp"], q["ts"]) == (2.95, 3.05, 3.0, "2026-12-04 15:00:03")
     assert LP.quote_ok(q, at(FRI, 15, 0, 5)) is None
@@ -1906,11 +1929,12 @@ def test_the_scheduler_has_the_minute_job_and_hands_the_paper_entry_on(env, monk
     seen = []
     monkeypatch.setattr(LP, "mirror_entry", lambda name, gid: seen.append((name, gid)) or {"status": "open"})
     s = P.PlatformScheduler()
-    for out in (None, {}, "x", {"gid": "", "opened": []}, {"gid": GID, "opened": []}, {"opened": ["a"]},
-                {"day": "2026-12-04", "opened": [], "reason": "position_open"}):
+    for out in ({"day": "2026-12-04", "opened": [], "reason": "not_cycle_day"}, None, {}, "x", {"gid": "", "opened": []},
+                {"gid": GID, "opened": []}, {"opened": ["a"]}, {"day": "2026-12-04", "opened": [], "reason": "position_open"}):
         asyncio.run(s._live_pilot_entry("opt_wcfri", out))
     asyncio.run(s._live_pilot_entry("vrp_winged", {"gid": GID, "opened": ["a"]}))
-    assert seen == []
+    assert seen == [] and env.fake.log == []
+    assert len(env.told) == 1 and "no real entry today - the paper strategy opened nothing" in env.told[0], env.told
     asyncio.run(s._live_pilot_entry("opt_wcfri", {"gid": GID, "opened": [SC, SP, WC, WP]}))
     assert seen == [("opt_wcfri", GID)]
     with monkeypatch.context() as m:

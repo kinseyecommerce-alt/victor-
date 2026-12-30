@@ -86,7 +86,7 @@ from typing import Optional
 from loguru import logger
 
 from config import settings
-from ist_clock import is_trading_day, now_ist
+from ist_clock import is_trading_day, next_trading_day, now_ist
 
 # ── fixed in code: a setting can make these smaller, never larger ─────────────────────────────────────────────────────
 SUPPORTED = {"opt_wcfri": {"entry": dtime(15, 0)}}      # agents whose paper structure can be repeated (defined risk only)
@@ -102,9 +102,15 @@ UNWIND_BANDS = (0.05, 0.15, 0.30)   # a way out is tried three times, each limit
 TICK = 0.05
 MAX_SPREAD_ABS, MAX_SPREAD_PCT = 0.5, 0.05      # a leg's ask - bid above both = no normal book = no order
 QUOTE_MAX_AGE_S = 120
+QUOTE_TRIES = 3                 # a quote request that fails is tried again: reading twice does no harm
+QUOTE_GAP_S = 1.1               # the broker answers one quote request a second; the pilot's own are this far apart
 MARGIN_SHARE = 0.90
+EXPIRY_MARGIN_PCT = 0.02        # on its expiry day the exchange asks this much more of the contract value as margin
+#                                 for every index option SOLD (since 20 Nov 2024), bought options behind it or not
 MARKET_OPEN, MARKET_CLOSE = dtime(9, 15), dtime(15, 29, 30)
 SETTLE_T = dtime(15, 45)
+WATCH_T = dtime(9, 20)          # the day's look at the contract list and the free balance, not before this
+WATCH_TRIES = 5                 # looks a day when the broker does not answer
 AGREE_TRIES = 5                 # looks at the broker's positions (a second apart) before they count as different
 GONE_S = 300.0                  # every leg gone at the broker on two looks this far apart = closed by the owner
 RECONCILE_EVERY_MIN = 5
@@ -160,7 +166,7 @@ class Broker:
                 self._px, self._px_key = c, (tok, proxy)
             return self._px
         except Exception as exc:
-            raise NotSent(f"no broker session: {str(exc)[:160]}") from exc
+            raise NotSent(f"no broker session: {_short(exc, 160)}") from exc
 
     def quotes(self, instruments: list[str]) -> dict:
         """{bare symbol: {bid, ask, ltp, ts, ...}} (forward_test._compact, the quote reader every agent uses)."""
@@ -188,12 +194,15 @@ class Broker:
                 for o in self._session().orders() or []]
 
     def positions(self) -> dict:
+        """{(exchange, symbol, product): net quantity}: the broker keeps one row for each of these."""
         net = (self._session().positions() or {}).get("net") or []
-        return {(str(p.get("tradingsymbol")), str(p.get("product"))): int(p.get("quantity") or 0) for p in net}
+        return {(str(p.get("exchange")), str(p.get("tradingsymbol")), str(p.get("product"))): int(p.get("quantity") or 0)
+                for p in net}
 
     def trades(self) -> list[dict]:
         """Every trade of today in the account, the owner's own included."""
-        return [{"oid": str(t.get("order_id") or ""), "symbol": str(t.get("tradingsymbol")),
+        return [{"oid": str(t.get("order_id") or ""), "exchange": str(t.get("exchange")),
+                 "symbol": str(t.get("tradingsymbol")),
                  "product": str(t.get("product")), "side": str(t.get("transaction_type") or "").upper(),
                  "qty": int(t.get("quantity") or 0), "price": float(t.get("average_price") or 0.0)}
                 for t in self._session().trades() or []]
@@ -205,16 +214,51 @@ class Broker:
         r = self._session().basket_order_margins(orders, consider_positions=True, mode="compact") or {}
         return float((r.get("final") or {}).get("total") or 0.0)
 
+    def listed(self, exchange: str) -> dict:
+        """{symbol: expiry day} of every contract the broker lists on `exchange` today; {} when the list is not there."""
+        from kite_client import kite_client
+        out = {}
+        for r in kite_client.get_instruments(exchange) or []:
+            exp = r.get("expiry")
+            out[str(r.get("tradingsymbol"))] = exp.isoformat() if hasattr(exp, "isoformat") else str(exp or "")
+        return out
+
 
 _broker = Broker()
 
 
+NEVER_CONNECTED = ("NewConnectionError", "ConnectTimeoutError", "ConnectTimeout",        # no connection was made
+                   "InvalidProxyURL", "InvalidURL", "InvalidSchema", "MissingSchema",       # the address is not one:
+                   "LocationParseError", "ProxySchemeUnknown")                              # nothing was even tried
+
+
+def _wrapped(exc: BaseException) -> list:
+    """`exc` and every error inside it: the network libraries wrap the error that tells what happened two or three
+    deep (cause, context, reason, original_error, arguments)."""
+    out, todo = [], [exc]
+    while todo and len(out) < 40:
+        e = todo.pop(0)
+        if not isinstance(e, BaseException) or any(e is x for x in out):
+            continue
+        out.append(e)
+        todo += [getattr(e, "__cause__", None), getattr(e, "__context__", None), getattr(e, "reason", None),
+                 getattr(e, "original_error", None)] + [a for a in getattr(e, "args", ()) if isinstance(a, BaseException)]
+    return out
+
+
 def _definite(exc: Exception) -> bool:
-    """The order certainly does NOT exist: nothing left this machine, no connection was made, or the broker itself
-    answered that the request was bad or not allowed. Anything else - a timeout while waiting for the answer, a 5xx,
-    a broken connection, an error of the relay, an order error - leaves the order's fate unknown."""
-    return isinstance(exc, NotSent) or type(exc).__name__ in (
-        "InputException", "TokenException", "PermissionException", "ConnectTimeout")
+    """The order certainly does NOT exist: nothing left this machine (no session; the relay's or the broker's machine
+    could not be connected to at all, or the relay refused to pass the request on), or the broker itself answered that
+    the request was bad or not allowed. Anything else - a timeout while waiting for the answer, a 5xx, "too many
+    requests", a connection that broke after it was made, an order error - leaves the order's fate unknown."""
+    if isinstance(exc, NotSent) or type(exc).__name__ in ("InputException", "TokenException", "PermissionException"):
+        return True
+    for e in _wrapped(exc):
+        if any(c.__name__ in NEVER_CONNECTED for c in type(e).__mro__):
+            return True
+        if isinstance(e, OSError) and str(e).startswith("Tunnel connection failed"):
+            return True                        # the relay answered "no" to the request to open the way to the broker
+    return False
 
 
 def _scrub(text) -> str:
@@ -244,8 +288,13 @@ def _clean(x):
     return _scrub(x) if isinstance(x, str) else x
 
 
+def _short(x, n: int = 120) -> str:
+    """Hidden first, cut afterwards: a secret cut in two at the end of a text would not be recognised."""
+    return _scrub(x)[:n]
+
+
 def _err(exc: Exception, n: int = 240) -> str:
-    return _scrub(f"{type(exc).__name__}: {str(exc)[:n]}")
+    return f"{type(exc).__name__}: {_short(exc, n)}"
 
 
 def _trace(what: str) -> None:
@@ -278,21 +327,94 @@ def _load() -> dict:
         if not isinstance(st, dict) or not isinstance(st.get("structures"), dict):
             raise ValueError("not a pilot state")
     except Exception as exc:
-        raise PilotError(f"state file unreadable: {str(exc)[:120]}") from exc
+        raise PilotError(f"state file unreadable: {_short(exc)}") from exc
     for k, v in _empty().items():
         st.setdefault(k, v)
     return st
 
 
 def _save(st: dict) -> None:
+    """The whole state, written beside the file and put in its place in one step: a write that fails or a process that
+    dies half-way leaves the old file as it was."""
     p = _file()
     p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".live_pilot.")
-    with os.fdopen(fd, "w") as fh:
-        json.dump(st, fh, indent=1)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, p)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(st, fh, indent=1)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    try:                                       # the new name itself must survive a power cut
+        dfd = os.open(p.parent, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
+def _save_soft(st: dict) -> None:
+    """After an order has left: a state file that cannot be written must not stop the order from being followed and
+    cancelled. The error is logged; the next write that matters (before the next order) fails loudly."""
+    try:
+        _save(st)
+    except OSError as exc:
+        logger.error("[REAL] the state file could not be written ({}): the order in flight is still followed", _err(exc))
+
+
+def _writable() -> bool:
+    """Can a file be made beside the state file? (A full or read-only disk: no real order is started.)"""
+    try:
+        d = _file().parent
+        d.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=".live_pilot.")
+        try:
+            os.write(fd, b"ok")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+            os.unlink(tmp)
+        return True
+    except OSError:
+        return False
+
+
+_PROGRAM = {"path": None, "fd": None}
+_PROGRAM_LOCK = threading.Lock()
+
+
+def _only_program() -> bool:
+    """True while THIS process holds the pilot's lock file (beside the state file). Exactly one program may run the
+    pilot on a state file: two would each read the file, and each send the same way out. The lock is taken at the first
+    use and kept until the process ends; a second program gets False and sends nothing."""
+    path = str(_file().with_suffix(".lock"))
+    with _PROGRAM_LOCK:
+        if _PROGRAM["fd"] is not None and _PROGRAM["path"] == path:
+            return True
+        try:
+            import fcntl
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                return False
+            old = _PROGRAM["fd"]
+            _PROGRAM.update(path=path, fd=fd)
+            if old is not None:                # the state file moved: let the old lock go
+                os.close(old)
+            return True
+        except Exception:
+            return False
 
 
 def has_state() -> bool:
@@ -330,6 +452,28 @@ def _tell(text: str) -> None:
         pass
 
 
+_TOLD: dict = {}
+
+
+def _tell_once(key, text: str) -> None:
+    """The same thing is said to the owner once a day (and once more after a restart)."""
+    day = now_ist().date().isoformat()
+    if _TOLD.get(key) == day:
+        return
+    _TOLD[key] = day
+    _tell(text)
+
+
+def _mine() -> bool:
+    """May this process work on the pilot's records? False, said once a day, while another program holds the lock."""
+    if _only_program():
+        return True
+    logger.error("[REAL] another program holds the pilot's lock file: this one reads and sends nothing")
+    _tell_once("program", "another copy of the app is running the pilot on the same records, so this one sends nothing "
+                          "and looks after nothing. Only one copy of the app may run.")
+    return False
+
+
 # ── settings ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 def listed() -> tuple:
     return tuple(x.strip() for x in str(getattr(settings, "live_pilot_strategies", "") or "").split(",") if x.strip())
@@ -357,6 +501,22 @@ def _until() -> Optional[date]:
 def _fixed_address_ok() -> bool:
     from live_readiness import _ip_ok
     return _ip_ok(getattr(settings, "kite_static_ip", ""))
+
+
+def _relay_ok() -> bool:
+    """LIVE_PILOT_PROXY is empty (orders leave from this machine) or a whole address, http://name:password@host:port.
+    Anything else - a comment left behind the '=' in a settings file, a host without its port - would make every order
+    fail on its way out."""
+    proxy = str(getattr(settings, "live_pilot_proxy", "") or "").strip()
+    if not proxy:
+        return True
+    try:
+        from urllib.parse import urlsplit
+        u = urlsplit(proxy)
+        return (u.scheme in ("http", "https") and bool(u.hostname) and u.port is not None and not u.path.strip("/")
+                and not u.query and not u.fragment and not any(c.isspace() for c in proxy))
+    except ValueError:
+        return False
 
 
 def _sebi_state() -> str:
@@ -414,17 +574,21 @@ def checks(agent: str, now: Optional[datetime] = None) -> list[dict]:
         f"LIVE_PILOT_UNTIL={getattr(settings, 'live_pilot_until', '') or '(unset)'}")
     add("lots", lots() >= 1, f"LIVE_PILOT_LOTS={getattr(settings, 'live_pilot_lots', 0)} (at most {MAX_LOTS})")
     add("fixed_address", _fixed_address_ok(), "KITE_STATIC_IP: the address registered with the broker")
+    add("relay_address", _relay_ok(), "LIVE_PILOT_PROXY: empty, or a whole address http://name:password@host:port")
     add("trading_day", is_trading_day(now.date()))
     t0 = SUPPORTED.get(agent, {}).get("entry")
     start = datetime.combine(now.date(), t0) if t0 else None
     add("entry_window", start is not None and start <= _naive(now) < start + timedelta(seconds=ENTRY_LATE_S),
         f"{t0.strftime('%H:%M:%S') if t0 else '-'} + {ENTRY_LATE_S} s")
+    on = bool(getattr(settings, "live_pilot_enabled", False))       # the two that touch the disk: only while it is on
+    add("only_program", on and _only_program(), "no other program runs the pilot on these records")
     try:
         st = _load()
     except PilotError as exc:
         add("state_readable", False, str(exc))
         return out
     add("state_readable", True)
+    add("state_writable", on and _writable(), "a file can be written beside the records")
     add("first_try_today", not st["attempts"].get(agent, {}).get(day), "one try a day")
     add("no_structure_open", not any(s["agent"] == agent and s["status"] not in DONE for s in st["structures"].values()))
     add("nothing_unfinished", not any(s["status"] in UNSAFE for s in st["structures"].values()),
@@ -484,6 +648,47 @@ def quote_ok(q: Optional[dict], now: datetime) -> Optional[str]:
     if abs((_naive(now) - ts).total_seconds()) > QUOTE_MAX_AGE_S:
         return "stale"
     return None
+
+
+_quote_at = [float("-inf")]
+
+
+def _quotes(instruments: list[str]) -> dict:
+    """The pilot's one quote reader. The broker answers one quote request a second, and at 15:00:00 the paper agents
+    ask too: the pilot's own requests are QUOTE_GAP_S apart, and one that fails is tried again (QUOTE_TRIES in all;
+    reading twice does no harm). Raises the last error."""
+    err: Optional[Exception] = None
+    for _ in range(QUOTE_TRIES):
+        wait = _quote_at[0] + QUOTE_GAP_S - _mono()
+        if 0 < wait <= QUOTE_GAP_S:
+            _sleep(wait)
+        _quote_at[0] = _mono()
+        try:
+            return _broker.quotes(instruments)
+        except Exception as exc:
+            err = exc
+            logger.warning("[REAL] a quote request failed ({}): it is tried again", _err(exc, 120))
+    raise err
+
+
+def expiry_margin(sold: list) -> float:
+    """Rs: what the exchange asks MORE on the expiry day for options sold, [(strike, units)]: EXPIRY_MARGIN_PCT of the
+    contract value of each. The highest strike sold stands in for the index level: a little too much, never too
+    little, for a call sold above the market."""
+    if not sold:
+        return 0.0
+    return round(EXPIRY_MARGIN_PCT * max(float(k) for k, _ in sold) * sum(int(u) for _, u in sold), 2)
+
+
+def _expiry_day(s: dict) -> date:
+    """The day the structure's contracts expire: the day on file or, when that day has no session (a holiday declared
+    after the entry), the last session before it - the exchange's own rule."""
+    d = date.fromisoformat(s["expiry"])
+    for _ in range(10):
+        if is_trading_day(d):
+            break
+        d -= timedelta(days=1)
+    return d
 
 
 def _sign(leg: dict) -> int:
@@ -566,7 +771,7 @@ def _read(o: dict) -> None:
         if int(r.get("filled") or 0) >= int(o.get("filled") or 0):      # a filled quantity never shrinks
             o["filled"], o["avg"] = int(r.get("filled") or 0), float(r.get("avg") or 0.0)
         if r.get("msg"):
-            o["msg"] = _scrub(str(r["msg"])[:300])
+            o["msg"] = _short(r["msg"], 300)
     except Exception as exc:
         o["msg"] = "read failed: " + _err(exc, 200)
 
@@ -590,7 +795,7 @@ def _follow(st: dict, o: dict, wait: float = TRACK_S) -> None:
             if o["status"] in FINAL or _mono() >= end:
                 break
             _sleep(POLL_S)
-    _save(st)
+    _save_soft(st)
 
 
 def _send(st: dict, leg: dict, side: str, qty: int, limit: float, purpose: str) -> dict:
@@ -607,20 +812,25 @@ def _send(st: dict, leg: dict, side: str, qty: int, limit: float, purpose: str) 
          "purpose": purpose, "status": "SENDING", "filled": 0, "avg": 0.0, "msg": "", "t": _iso(now_ist())}
     leg["orders"].append(o)
     st["orders_by_day"][day] = n + 1
-    _save(st)
+    try:
+        _save(st)
+    except OSError as exc:                     # not on file = not sent: no order the records do not know of
+        leg["orders"].remove(o)
+        st["orders_by_day"][day] = n
+        raise PilotError(f"the state file cannot be written ({_short(exc)}): no real order is sent") from exc
     try:
         o["oid"] = _broker.place(leg["symbol"], leg["exchange"], side, int(qty), leg["product"], float(limit), o["tag"])
         o["status"] = "SENT"
     except Exception as exc:
         o["status"] = "REJECTED" if _definite(exc) else "UNKNOWN"
         o["msg"] = _err(exc)
-    _save(st)
+    _save_soft(st)                             # from here on the order is followed, written or not
     if o["status"] != "REJECTED":
         _follow(st, o)
     _event(st, f"{purpose} {side} {qty} {leg['symbol']} limit {limit:.2f}: {o['status']} filled {o['filled']} at "
                f"{o['avg']:.2f}{' - ' + o['msg'] if o['msg'] and o['status'] != 'COMPLETE' else ''}",
            error=o["status"] not in ("COMPLETE", "CANCELLED"))
-    _save(st)
+    _save_soft(st)
     return o
 
 
@@ -632,7 +842,7 @@ def _agrees(s: dict, tries: int = AGREE_TRIES) -> Optional[bool]:
     """Do the broker's positions in the structure's contracts equal the app's own records? True / False, or None when
     the broker's positions cannot be read. A difference counts only after `tries` looks a second apart (a fill can
     reach the positions a moment after the order's status); it is kept in s["broker_diff"]."""
-    want = {(leg["symbol"], leg["product"]): _net(leg) for leg in s["legs"]}
+    want = {(leg["exchange"], leg["symbol"], leg["product"]): _net(leg) for leg in s["legs"]}
     have = None
     for i in range(max(1, tries)):
         try:
@@ -648,7 +858,7 @@ def _agrees(s: dict, tries: int = AGREE_TRIES) -> Optional[bool]:
             _sleep(POLL_S)
     if have is None:
         return None
-    s["broker_diff"] = [{"symbol": k[0], "app": want[k], "broker": have[k]} for k in want if want[k] != have[k]]
+    s["broker_diff"] = [{"symbol": k[1], "app": want[k], "broker": have[k]} for k in want if want[k] != have[k]]
     return False
 
 
@@ -658,9 +868,16 @@ def _attention(st: dict, s: dict, why: str) -> bool:
     s["retry_at"] = _iso(now_ist() + timedelta(minutes=min(15, s["tries"])))
     s["attention"] = why
     held = {leg["symbol"]: _net(leg) for leg in s["legs"] if _net(leg)}
-    _event(st, f"{s['rid']} NEEDS ATTENTION: {why}. Real position by the app's records: {held or 'none'}. Next try "
-               f"{s['retry_at'][11:16]}; it can also be closed in the broker's own app.", error=True)
+    text = (f"{s['rid']} NEEDS ATTENTION: {why}. Real position by the app's records: {held or 'none'}"
+            f"{' (entry given up: ' + str(s['why']) + ')' if s.get('why') else ''}. Next try {s['retry_at'][11:16]}; "
+            "it can also be closed in the broker's own app.")
+    _event(st, text, error=True)
+    said = [now_ist().date().isoformat(), why]
+    tell = s.get("told") != said               # the same reason is said once a day, however often it is tried
+    s["told"] = said
     _save(st)
+    if tell:
+        _tell(text)
     return False
 
 
@@ -715,10 +932,9 @@ def _flatten(st: dict, s: dict) -> bool:
             if ok is not True:
                 return _differs(st, s, ok)
             try:
-                q = _broker.quotes([f"{leg['exchange']}:{leg['symbol']}" for leg in todo])
+                q = _quotes([f"{leg['exchange']}:{leg['symbol']}" for leg in todo])
             except Exception as exc:
-                q = {}
-                _event(st, f"{s['rid']}: no quotes for the way out ({str(exc)[:120]})", error=True)
+                return _attention(st, s, f"no quotes for the way out ({_short(exc)}): nothing is sent")
             for leg in todo:
                 side = "BUY" if short else "SELL"
                 px = limit_price(side, q.get(leg["symbol"]) or {}, band)
@@ -841,6 +1057,8 @@ def mirror_entry(agent: str, gid: str, now: Optional[datetime] = None) -> dict:
         except Exception as exc:               # anything unforeseen: stop, report, leave the rest to tick()
             _trace(f"{agent}: the real entry stopped")
             out.update(status="error", reason=_err(exc, 200))
+            _tell(f"{agent}: the real entry stopped on an error ({out['reason']}). If an order had left, a real position "
+                  "may be open: the next minute's check undoes it. Look at the broker's own app.")
             return _clean(out)
 
 
@@ -851,8 +1069,34 @@ def _skip(out: dict, why: str, st: Optional[dict] = None) -> dict:
             _event(st, f"{out['agent']}: no real entry ({why})")
             _save(st)
         else:
-            logger.info("[REAL] {}: no real entry ({})", out["agent"], why)
+            logger.info("[REAL] {}: no real entry ({})", out["agent"], _scrub(why))
+        _tell_once((out["agent"], "no_entry"), f"{out['agent']}: no real entry today ({why})")
     return out
+
+
+QUIET = ("not_cycle_day", "not_trading_day", "weekend")     # the paper agent's words for "no entry is due today"
+
+
+def no_paper_entry(agent: str, out) -> Optional[str]:
+    """The agent's paper entry opened nothing, so there is nothing to repeat. On a day an entry was due the owner is
+    told why, once, and it is put on file when there is one. Returns what was said. Never raises, never an order."""
+    try:
+        why = str(out.get("reason") or "") if isinstance(out, dict) else "the paper entry failed, see the log"
+        if not wanted(agent) or why in QUIET:
+            return None
+        text = f"{agent}: no real entry today - the paper strategy opened nothing ({why or 'no reason given'})"
+        with _LOCK:
+            if has_state() and _only_program():
+                st = _load()
+                _event(st, text)
+                _save(st)
+            else:
+                logger.info("[REAL] {}", _scrub(text))
+        _tell_once((agent, "no_entry"), text)
+        return _scrub(text)
+    except Exception:
+        _trace(f"{agent}: no_paper_entry")
+        return None
 
 
 def _mirror_entry(agent: str, gid: str, now: datetime, out: dict) -> dict:
@@ -869,9 +1113,9 @@ def _mirror_entry(agent: str, gid: str, now: datetime, out: dict) -> dict:
     qty = n_lots * lot
     # 1. quotes: every leg a normal two-sided book of this minute; the account holds nothing in these contracts
     try:
-        q = _broker.quotes([f"{leg['exchange']}:{leg['symbol']}" for leg in legs])
+        q = _quotes([f"{leg['exchange']}:{leg['symbol']}" for leg in legs])
     except Exception as exc:
-        return _skip(out, f"no_quotes: {str(exc)[:120]}", st)
+        return _skip(out, f"no_quotes: {_short(exc)}", st)
     for leg in legs:
         bad = quote_ok(q.get(leg["symbol"]), now)
         if bad:
@@ -879,8 +1123,8 @@ def _mirror_entry(agent: str, gid: str, now: datetime, out: dict) -> dict:
     try:
         pos = _broker.positions()
     except Exception as exc:
-        return _skip(out, f"positions_unknown: {str(exc)[:120]}", st)
-    held = {leg["symbol"]: int(pos.get((leg["symbol"], leg["product"]), 0)) for leg in legs}
+        return _skip(out, f"positions_unknown: {_short(exc)}", st)
+    held = {leg["symbol"]: int(pos.get((leg["exchange"], leg["symbol"], leg["product"]), 0)) for leg in legs}
     if any(held.values()):
         return _skip(out, f"account_holds_these_contracts: { {k: v for k, v in held.items() if v} }", st)
     limits = [limit_price(leg["side"], q[leg["symbol"]], ENTRY_BAND) for leg in legs]
@@ -889,7 +1133,7 @@ def _mirror_entry(agent: str, gid: str, now: datetime, out: dict) -> dict:
     if credit_touch <= 0:
         return _skip(out, "no_credit", st)
     # 2. the worst loss if every order fills at its limit - of the whole structure and of any part of it the pilot can
-    #    be left holding - and the broker's own margin figure
+    #    be left holding - and the broker's own margin figure, plus what the exchange asks more on the expiry day
     whole = worst_loss(legs, limits, qty)
     worst = worst_partial(legs, limits, qty)
     cap = _limit("live_pilot_max_loss")
@@ -906,21 +1150,25 @@ def _mirror_entry(agent: str, gid: str, now: datetime, out: dict) -> dict:
                                       for leg, px in zip(legs, limits)])
         free = _broker.available()
     except Exception as exc:
-        return _skip(out, f"margin_unknown: {str(exc)[:120]}", st)
+        return _skip(out, f"margin_unknown: {_short(exc)}", st)
     if not need > 0 or not free > 0:
         return _skip(out, "margin_unknown", st)
-    if need > MARGIN_SHARE * free:
-        return _skip(out, f"margin_short: needs Rs {need:,.0f}, free Rs {free:,.0f}", st)
+    extra = expiry_margin([(leg["strike"], qty) for leg in legs if leg["side"] == "SELL"])
+    if need + extra > MARGIN_SHARE * free:
+        return _skip(out, f"margin_short: needs Rs {need:,.0f} now and about Rs {extra:,.0f} more on the expiry day, "
+                          f"free Rs {free:,.0f}", st)
     # 3. the try is on file before the first order
     rid = f"REAL-{agent}-{day.replace('-', '')}"
     s = {"rid": rid, "agent": agent, "paper_gid": gid, "day": day, "expiry": expiry, "lots": n_lots, "lot": lot,
          "qty": qty, "status": "opening", "legs": legs, "credit_touch": credit_touch, "worst_at_limits": whole,
          "worst_partial": worst,
-         "margin_needed": round(need, 2), "margin_free": round(free, 2), "started": _iso(now)}
+         "margin_needed": round(need, 2), "margin_expiry_extra": extra, "margin_free": round(free, 2),
+         "started": _iso(now)}
     st["structures"][rid] = s
     st["attempts"].setdefault(agent, {})[day] = rid
     _event(st, f"{rid}: real entry starts - {n_lots} lot(s) x {lot}, credit at the book {credit_touch:.2f}, worst loss "
-               f"Rs {whole:,.0f} (Rs {worst:,.0f} if it stops half-way), margin Rs {need:,.0f} of Rs {free:,.0f} free")
+               f"Rs {whole:,.0f} (Rs {worst:,.0f} if it stops half-way), margin Rs {need:,.0f} of Rs {free:,.0f} free "
+               f"(about Rs {extra:,.0f} more on the expiry day)")
     _save(st)
     out.update(rid=rid)
     # 4. the bought options first ...
@@ -934,9 +1182,9 @@ def _mirror_entry(agent: str, gid: str, now: datetime, out: dict) -> dict:
                         + ("" if ok is None else f" ({s.get('broker_diff')})"))
     sold = [x for x in legs if x["side"] == "SELL"]
     try:                                       # on a fresh quote: the purchases took time
-        q2 = _broker.quotes([f"{leg['exchange']}:{leg['symbol']}" for leg in sold])
+        q2 = _quotes([f"{leg['exchange']}:{leg['symbol']}" for leg in sold])
     except Exception as exc:
-        return _give_up(st, s, out, f"no quotes for the options to sell ({str(exc)[:120]})")
+        return _give_up(st, s, out, f"no quotes for the options to sell ({_short(exc)})")
     for leg in sold:
         bad = quote_ok(q2.get(leg["symbol"]), now_ist())
         if bad:
@@ -992,8 +1240,8 @@ def _give_up(st: dict, s: dict, out: dict, why: str) -> dict:
     _save(st)
     flat = _flatten(st, s)
     out.update(status=s["status"], reason=why)
-    _tell(f"{s['rid']}: the entry was given up ({why}). " + ("No real position is left." if flat else
-                                                              "A real position may still be open: it needs attention."))
+    if flat:                                   # else the owner has just been told what needs attention, and why
+        _tell(f"{s['rid']}: the entry was given up ({why}). No real position is left.")
     return out
 
 
@@ -1005,12 +1253,14 @@ def tick(now: Optional[datetime] = None) -> dict:
     with _LOCK:
         now = now or now_ist()
         out = {"worked": []}
-        if not has_state():
+        if not has_state() or not _mine():
             return out
         try:
             st = _load()
         except PilotError as exc:
             logger.error("[REAL] {}", exc)
+            _tell_once("state", f"the pilot cannot read its records ({exc}): it sends nothing, and real positions are "
+                                "not looked after until this is put right.")
             return out
         today = now.date().isoformat()
         changed = False
@@ -1032,7 +1282,7 @@ def tick(now: Optional[datetime] = None) -> dict:
         if not _market_open(now):
             return out
         for s in list(st["structures"].values()):
-            if s["status"] not in UNSAFE or s["expiry"] < today or s.get("hands_off"):
+            if s["status"] not in UNSAFE or _expiry_day(s).isoformat() < today or s.get("hands_off"):
                 continue
             due = _when(s.get("retry_at"))
             if due is not None and _naive(now) < due:
@@ -1040,7 +1290,8 @@ def tick(now: Optional[datetime] = None) -> dict:
             if s["status"] == "opening":
                 s["why"] = s.get("why") or "the entry was interrupted"
             try:
-                _flatten(st, s)
+                if _flatten(st, s):
+                    _tell(f"{s['rid']}: the unfinished entry was undone ({s.get('why', '')}). No real position is left.")
             except Exception as exc:
                 _trace(f"{s['rid']}: the way out failed")
                 _attention(st, s, _err(exc, 160))
@@ -1053,14 +1304,15 @@ def reconcile(now: Optional[datetime] = None) -> dict:
     truth: a difference is reported (ERROR), nothing is traded. A structure whose every leg is gone at the broker on
     two looks GONE_S apart was closed by the owner: it is marked `closed_outside` and left alone."""
     with _LOCK:
+        given = now is not None
         now = now or now_ist()
         out = {"ok": True, "diffs": [], "checked": 0}
-        if not has_state() or not _market_open(now):
+        if not has_state() or not _market_open(now) or not _mine():
             return out
         st = _load()
         today = now.date().isoformat()
-        live = [s for s in st["structures"].values()
-                if s["status"] in ("open", "needs_attention") and s["expiry"] >= today and not _pending(s)]
+        live = [s for s in st["structures"].values() if s["status"] in ("open", "needs_attention")
+                and _expiry_day(s).isoformat() >= today and not _pending(s)]
         if not live:
             return out
         try:
@@ -1068,15 +1320,18 @@ def reconcile(now: Optional[datetime] = None) -> dict:
         except Exception as exc:
             logger.warning("[REAL] reconcile: the broker's positions are unavailable: {}", _err(exc))
             return {"ok": None, "diffs": [], "checked": 0}
+        if not given:
+            now = now_ist()                    # a look is as old as the broker's answer, not as the start of the job
         for s in live:
-            want = {(leg["symbol"], leg["product"]): _net(leg) for leg in s["legs"]}
+            want = {(leg["exchange"], leg["symbol"], leg["product"]): _net(leg) for leg in s["legs"]}
             have = {k: int(pos.get(k, 0)) for k in want}
             out["checked"] += 1
             if have == want:
                 s.setdefault("agree_seen", _iso(now))  # since when the broker shows what the app's records say
             else:
                 s.pop("agree_seen", None)
-            if any(want.values()) and not any(have.values()):
+            # contracts that left the broker's list (an expiry the exchange moved, new names): "gone" is no hand close
+            if any(want.values()) and not any(have.values()) and not s.get("unlisted"):
                 first = _when(s.get("gone_seen"))
                 if first is None:
                     s["gone_seen"] = _iso(now)
@@ -1113,13 +1368,16 @@ def reconcile(now: Optional[datetime] = None) -> dict:
                     _event(st, text)
                     _tell(text)
                 continue
-            diffs = [{"symbol": k[0], "app": want[k], "broker": have[k]} for k in want if want[k] != have[k]]
+            diffs = [{"symbol": k[1], "app": want[k], "broker": have[k]} for k in want if want[k] != have[k]]
             if diffs:
                 out["ok"] = False
                 out["diffs"] += diffs
                 if (s["status"] == "open" or s.get("hands_off")) and s.get("mismatch_day") != today:
                     s["mismatch_day"] = today
-                    _event(st, f"{s['rid']}: the broker's positions differ from the app's records: {diffs}", error=True)
+                    text = (f"{s['rid']}: the broker's positions differ from the app's records: {diffs}. The pilot "
+                            "trades nothing on that; look at the position in the broker's own app.")
+                    _event(st, text, error=True)
+                    _tell(text)
         st["last_reconcile"] = {"t": _iso(now), "ok": out["ok"], "checked": out["checked"], "diffs": out["diffs"]}
         _save(st)
         return out
@@ -1137,6 +1395,7 @@ def _outside(s: dict) -> Optional[tuple[float, float]]:
     cash = cost = 0.0
     for leg in s["legs"]:
         rows = [t for t in trades if t["symbol"] == leg["symbol"] and t["product"] == leg["product"]
+                and t.get("exchange") == leg["exchange"]
                 and t["oid"] not in own and t["side"] in ("BUY", "SELL") and t["qty"] > 0 and t["price"] > 0]
         if sum((1 if t["side"] == "BUY" else -1) * t["qty"] for t in rows) != -_net(leg):
             return None
@@ -1151,7 +1410,9 @@ def _outside(s: dict) -> Optional[tuple[float, float]]:
 
 def _expiry_level(s: dict) -> Optional[float]:
     """The index level the expiry is settled at, as the paper book has it: the paper twin's own settlement level, else
-    the mean of the expiry day's 15:00-15:29 closes (only the full window on the expiry day itself)."""
+    the mean of the expiry day's 15:00-15:29 closes (only the full window on the expiry day itself). An expiry day
+    that has passed without ANY price although a later session has them had no session (a holiday the app's calendar
+    does not know): the exchange then settled on the last session before it, and so does this (s["level_day"])."""
     try:
         sp = (getattr(_agent(s["agent"]), "structures", None) or {}).get(s["paper_gid"]) or {}
         if sp.get("status") == "settled" and float(sp.get("settle_S") or 0) > 0:
@@ -1159,10 +1420,24 @@ def _expiry_level(s: dict) -> Optional[float]:
     except Exception:
         pass
     from agents import validated_strangle as VS
-    exp = date.fromisoformat(s["expiry"])
+    exp, now = _expiry_day(s), now_ist()
     closes = VS.expiry_closes(exp) or []
-    if len(closes) >= VS.SETTLE_N_CLOSES or (closes and exp < now_ist().date()):
+    if len(closes) >= VS.SETTLE_N_CLOSES or (closes and exp < now.date()):
         return sum(closes) / len(closes)
+    if closes or exp >= now.date() or now.time() < SETTLE_T:
+        return None
+    later = exp + timedelta(days=1)            # does the price service answer for a session after it?
+    while later <= now.date() and not (is_trading_day(later) and (VS.expiry_closes(later) or [])):
+        later += timedelta(days=1)
+    if later > now.date():
+        return None
+    d = exp
+    for _ in range(7):
+        d -= timedelta(days=1)
+        closes = (VS.expiry_closes(d) or []) if is_trading_day(d) else []
+        if closes:
+            s["level_day"] = d.isoformat()
+            return sum(closes) / len(closes)
     return None
 
 
@@ -1173,7 +1448,7 @@ def settle_due(now: Optional[datetime] = None) -> list[str]:
     with _LOCK:
         now = now or now_ist()
         done = []
-        if not has_state():
+        if not has_state() or not _mine():
             return done
         st = _load()
         import costs
@@ -1181,7 +1456,7 @@ def settle_due(now: Optional[datetime] = None) -> list[str]:
         for s in st["structures"].values():
             if s["status"] in DONE or _pending(s):
                 continue
-            exp = s["expiry"]
+            exp = _expiry_day(s).isoformat()
             if today < exp or (today == exp and now.time() < SETTLE_T):
                 continue
             try:
@@ -1190,6 +1465,9 @@ def settle_due(now: Optional[datetime] = None) -> list[str]:
                 logger.warning("[REAL] {}: expiry level unavailable: {}", s["rid"], _err(exc))
                 S = None
             if S is None:
+                if today > exp:
+                    _tell_once((s["rid"], "unbooked"), f"{s['rid']}: its expiry ({exp}) has passed and the app has no "
+                               "settlement level yet, so its result is not booked. The broker's contract note has it.")
                 continue
             settle = stt = 0.0
             for leg in s["legs"]:
@@ -1206,8 +1484,11 @@ def settle_due(now: Optional[datetime] = None) -> list[str]:
                         "the worst loss for the stops")
             elif s["status"] != "open":
                 note = "was not a finished structure at its expiry: booked from the app's own records"
-            elif s.get("mismatch_day"):
+            elif s.get("mismatch_day") or s.get("unlisted"):
                 note = "the broker's positions differed from the app's records: check the contract note"
+            if s.get("level_day"):
+                note = "; ".join(x for x in (note, f"the expiry day had no session: settled at the level of "
+                                                   f"{s['level_day']}, the last session before it") if x)
             row = _book(st, s, "settled", settle=round(settle, 2), extra_cost=round(stt, 2), S=S, note=note,
                         unknown=unknown)
             s["status"] = "settled"
@@ -1227,21 +1508,122 @@ def settle_due(now: Optional[datetime] = None) -> list[str]:
 def minute(now: Optional[datetime] = None) -> dict:
     """The scheduler's job, every minute of a trading day: a connection test that is due, an unfinished way out, the
     comparison with the broker, and the booking of an expiry. Without a state file and without a test due: nothing."""
-    now = now or now_ist()
     out = {}
     try:
-        if test_due(now):
+        if test_due(now or now_ist()):
             out["test"] = connection_test(now)
         if not has_state():
             return out
+        if not _mine():
+            return {"error": "another program holds the pilot's lock: this one does nothing"}
         out["tick"] = tick(now)
-        if now.minute % RECONCILE_EVERY_MIN == RECONCILE_EVERY_MIN // 2:
+        t = now or now_ist()                   # read again: the tick may have waited for an entry to end
+        if t.minute % RECONCILE_EVERY_MIN == RECONCILE_EVERY_MIN // 2:
             out["reconcile"] = reconcile(now)
+        out["watch"] = watch(now)
         out["settled"] = settle_due(now)
     except Exception as exc:
         _trace("the minute job failed")
         out["error"] = _err(exc, 200)
+        _tell_once("minute", f"the pilot's minute job failed ({out['error']}): real positions are not looked after "
+                             "until this is put right.")
     return _clean(out)
+
+
+def watch(now: Optional[datetime] = None) -> dict:
+    """Once a day for every structure that has not ended, in market hours from WATCH_T. Never an order.
+      * The contract list: are its contracts still listed under their names, with the expiry day on file? An expiry
+        the exchange moved is taken over. Contracts that left the list are reported, and such a structure is never
+        booked as "closed by the owner" when the broker shows nothing under the old names.
+      * The free balance, on the session before its expiry and on the expiry morning: the owner is told when it does
+        not cover what the exchange asks more on the expiry day for the options sold (`expiry_margin`)."""
+    with _LOCK:
+        now = now or now_ist()
+        out = {"said": []}
+        if not has_state() or not _market_open(now) or now.time() < WATCH_T or not _mine():
+            return out
+        st = _load()
+        day = now.date().isoformat()
+        todo = [s for s in st["structures"].values()
+                if s["status"] not in DONE and s.get("watched") != day and day <= _expiry_day(s).isoformat()]
+        if not todo:
+            return out
+        for s in todo:
+            s["watch_tries"] = int(s.get("watch_tries") or 0) + 1 if s.get("watch_day") == day else 1
+            s["watch_day"] = day
+            got = [_watch_listing(st, s, day, out), _watch_margin(st, s, now.date(), out)]
+            if all(got) or s["watch_tries"] >= WATCH_TRIES:
+                s["watched"] = day
+        _save(st)
+        return out
+
+
+def _say(st: dict, out: dict, text: str) -> None:
+    _event(st, text, error=True)
+    _tell(text)
+    out["said"].append(text)
+
+
+def _watch_listing(st: dict, s: dict, day: str, out: dict) -> bool:
+    """False = the broker's contract list was not there: nothing learned, looked at again."""
+    try:
+        listed = _broker.listed(s["legs"][0]["exchange"])
+    except Exception as exc:
+        logger.warning("[REAL] {}: the contract list is unavailable: {}", s["rid"], _err(exc))
+        return False
+    if not listed:
+        return False
+    days = [str(listed.get(leg["symbol"]) or "") for leg in s["legs"]]
+    gone = [leg["symbol"] for leg, d in zip(s["legs"], days) if _when(d + "T00:00:00") is None]
+    if gone:
+        if not s.get("unlisted"):
+            s["unlisted"] = day
+            _say(st, out, f"{s['rid']}: {len(gone)} of its contracts are no longer in the broker's contract list under "
+                          f"their names ({', '.join(gone)}). The exchange may have moved the expiry or renamed them: "
+                          "look at the position in the broker's own app. The pilot sends nothing for it and books it "
+                          f"from its own records at the expiry on file ({s['expiry']}).")
+        return True
+    s.pop("unlisted", None)
+    if min(days) != s["expiry"]:
+        old, s["expiry"] = s["expiry"], min(days)
+        s.setdefault("expiry_was", old)
+        _say(st, out, f"{s['rid']}: the broker's contract list gives {s['expiry']} as the expiry of its contracts; on "
+                      f"file was {old}. The pilot follows the list and books the result on {s['expiry']}.")
+    return True
+
+
+def _watch_margin(st: dict, s: dict, today: date, out: dict) -> bool:
+    """False = the free balance could not be read: looked at again."""
+    exp = _expiry_day(s)
+    sold = [(leg["strike"], -_net(leg)) for leg in s["legs"] if _net(leg) < 0]
+    if not sold or exp not in (today, next_trading_day(today)):
+        return True
+    extra = expiry_margin(sold)
+    try:
+        free = float(_broker.available())
+    except Exception as exc:
+        logger.warning("[REAL] {}: the free balance is unavailable: {}", s["rid"], _err(exc))
+        return False
+    tail = "Add money - otherwise the broker may charge a penalty or close the position itself."
+    if exp == today and free < 0:
+        _say(st, out, f"{s['rid']}: today is its expiry day, when the exchange asks about Rs {extra:,.0f} more margin "
+                      f"for the options sold, and the account is Rs {-free:,.0f} short. {tail}")
+    elif exp != today and free < extra:
+        _say(st, out, f"{s['rid']}: its expiry day is {exp.isoformat()}. On that day the exchange asks about "
+                      f"Rs {extra:,.0f} more margin for the options sold; the account has Rs {free:,.0f} free. {tail}")
+    else:
+        _event(st, f"{s['rid']}: free balance Rs {free:,.0f}; the expiry day ({exp.isoformat()}) asks about "
+                   f"Rs {extra:,.0f} more margin for the options sold")
+    return True
+
+
+def _paper_state(agent: str) -> dict:
+    """Read-only: may the agent's own paper entry start? (No paper structure = nothing for the pilot to repeat.)"""
+    try:
+        why = getattr(_agent(agent), "entry_block_reason_readonly", None)
+        return {"known": False} if why is None else {"known": True, "blocked_by": why()}
+    except Exception as exc:
+        return {"known": False, "error": _err(exc, 120)}
 
 
 def status(now: Optional[datetime] = None) -> dict:
@@ -1252,6 +1634,7 @@ def status(now: Optional[datetime] = None) -> dict:
            "until": str(getattr(settings, "live_pilot_until", "") or ""),
            "fixed_address_set": _fixed_address_ok(), "kill_switch": _sebi_state(),
            "orders_leave": "through the relay" if getattr(settings, "live_pilot_proxy", "") else "from this machine",
+           "paper": {a: _paper_state(a) for a in SUPPORTED},
            "limits": {"max_loss": _limit("live_pilot_max_loss"), "day_loss_stop": _limit("live_pilot_day_loss_stop"),
                       "total_loss_stop": _limit("live_pilot_total_loss_stop"), "max_orders_day": MAX_ORDERS_DAY},
            "test": str(getattr(settings, "live_pilot_test", "") or ""),
@@ -1297,9 +1680,9 @@ def test_due(now: Optional[datetime] = None) -> Optional[str]:
     asked = [k for k in _tests_asked() if k.startswith(today + ":")]
     if not asked or not getattr(settings, "live_pilot_enabled", False):
         return None
-    if settings.trading_mode != "PAPER" or not _fixed_address_ok() or not is_trading_day(now.date()):
+    if settings.trading_mode != "PAPER" or not _fixed_address_ok() or not _relay_ok() or not is_trading_day(now.date()):
         return None
-    if not TEST_FROM <= now.time() < TEST_TO or _sebi_state() != "ACTIVE":
+    if not TEST_FROM <= now.time() < TEST_TO or _sebi_state() != "ACTIVE" or not _only_program():
         return None
     try:
         ran = _load()["tests"]
@@ -1334,6 +1717,7 @@ def connection_test(now: Optional[datetime] = None) -> dict:
             _connection_test(st, res, kind, now)
         except Exception as exc:
             res["error"] = _err(exc, 200)
+        _left_behind(res)                            # however it ended: what may it have left at the broker?
         res["ok"] = bool(res["steps"]) and all(res["steps"].values()) and not res.get("error")
         said = "; ".join(f"{k}: {'yes' if v else 'NO'}" for k, v in res["steps"].items())
         res["summary"] = "; ".join(x for x in (said, res.get("detail", ""), res.get("error", "")) if x)
@@ -1342,6 +1726,20 @@ def connection_test(now: Optional[datetime] = None) -> dict:
         _save(st)
         _tell(text)
         return _clean({"ran": True, **res})
+
+
+def _left_behind(res: dict) -> None:
+    """A test that ended with a share still held or an order still open says so, whatever stopped it."""
+    leg = {"orders": res["orders"]}
+    left, open_ = _net(leg), _pending({"legs": [leg]})
+    if not left and not open_:
+        return
+    what = ([f"{left} share(s) of {res.get('symbol', '?')} still held by the app's records ({res.get('product', '?')})"]
+            if left else []) + (["an order may still be open"] if open_ else [])
+    res["steps"]["nothing left behind"] = False
+    res["detail"] = "; ".join(x for x in (res.get("detail", ""), " and ".join(what) + ": look at it in the broker's "
+                                          "own app today (the broker closes an intraday position itself before the "
+                                          "close, for a fee)") if x)
 
 
 def _tag_seen(o: dict) -> bool:
@@ -1359,16 +1757,16 @@ def _said(o: dict) -> str:
 def _connection_test(st: dict, res: dict, kind: str, now: datetime) -> None:
     steps = res["steps"]
     product = "CNC" if kind == "cancel" else "MIS"
-    q = _broker.quotes([f"NSE:{s}" for s in TEST_SYMBOLS])
+    q = _quotes([f"NSE:{s}" for s in TEST_SYMBOLS])
     pos = _broker.positions()                    # unreadable = the test ends here, before any order
     sym = next((s for s in TEST_SYMBOLS if quote_ok(q.get(s), now) is None and float(q[s]["ask"]) <= TEST_MAX_PRICE
-                and not pos.get((s, product))), None)
+                and not pos.get(("NSE", s, product))), None)
     if sym is None:
         res["detail"] = "no test share with a normal book"
         steps["test share found"] = False
         return
     leg = {"i": 0, "symbol": sym, "exchange": "NSE", "product": product, "orders": res["orders"]}
-    res["symbol"] = sym
+    res["symbol"], res["product"] = sym, product
     if kind == "cancel":
         px = _down(float(q[sym]["bid"]) * 0.95)
         try:
@@ -1383,9 +1781,7 @@ def _connection_test(st: dict, res: dict, kind: str, now: datetime) -> None:
         steps["order placed and cancelled"] = o["status"] == "CANCELLED" and int(o["filled"]) == 0 and bool(o["oid"])
         steps["order found again by its tag"] = _tag_seen(o)
         res["detail"] = "; ".join(x for x in (res.get("detail", ""), f"{sym} {_said(o)}") if x)
-        if o["status"] not in FINAL:
-            res["detail"] += "; the order may still be open - look at it in the broker's own app"
-        elif int(o["filled"]) > 0:                   # it filled against all odds: sell the share again
+        if o["status"] in FINAL and int(o["filled"]) > 0:      # it filled against all odds: sell the share again
             _sell_back(st, leg, res)
         return
     o = _send(st, leg, "BUY", 1, limit_price("BUY", q[sym], 0.005), "test")
@@ -1406,22 +1802,25 @@ def _connection_test(st: dict, res: dict, kind: str, now: datetime) -> None:
 
 
 def _sell_back(st: dict, leg: dict, res: dict) -> Optional[float]:
-    """Sell what the test bought, up to three tries on fresh quotes. The sale price, or None (said in the result)."""
+    """Sell what the test bought: up to three tries on fresh quotes, each limit further under the best bid. A try that
+    fails (no quote, an order the pilot may not send) does not end the others. The sale price, or None: what is still
+    held then is said by `_left_behind`."""
     price = None
     for band in (0.005, 0.02, 0.05):
         n = _net(leg)
         if n <= 0 or _pending({"legs": [leg]}):
             break
-        q = _broker.quotes([f"NSE:{leg['symbol']}"])
-        px = limit_price("SELL", q.get(leg["symbol"]) or {}, band)
-        if px is None:
+        try:
+            q = _quotes([f"{leg['exchange']}:{leg['symbol']}"])
+            px = limit_price("SELL", q.get(leg["symbol"]) or {}, band)
+            if px is None:
+                continue
+            o = _send(st, leg, "SELL", n, px, "test")
+        except Exception as exc:
+            res["detail"] = "; ".join(x for x in (res.get("detail", ""), "selling it again: " + _err(exc, 120)) if x)
             continue
-        o = _send(st, leg, "SELL", n, px, "test")
         if o["status"] == "COMPLETE":
             price = float(o["avg"])
     if _net(leg) != 0 or _pending({"legs": [leg]}):
-        res["detail"] = "; ".join(x for x in (res.get("detail", ""), (
-            f"{leg['symbol']}: {_net(leg)} share by the app's records and an order may still be open - look at it in "
-            "the broker's own app")) if x)
         return None
     return price
