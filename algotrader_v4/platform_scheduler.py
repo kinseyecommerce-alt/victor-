@@ -222,6 +222,8 @@ class PlatformScheduler:
         # is under way is finished after the pilot was switched off; without a state file or a test due it does nothing
         self._sched.add_job(self._live_pilot_minute, "cron", hour="9-15", minute="*", second=30,
                             day_of_week=VALIDATED_DOW, id="live_pilot_minute", misfire_grace_time=20)
+        self._sched.add_job(self._validated_vrp_stops, "cron", hour="9-15", minute="*", second=45,
+                            day_of_week=VALIDATED_DOW, id="validated_vrp_stops", misfire_grace_time=30)
         self._sched.add_job(self._validated_vrp_mark, "cron", hour="9-15", minute="*/5", day_of_week=VALIDATED_DOW,
                             id="validated_vrp_mark", misfire_grace_time=120)
         # EV-PEAD-LONG-H60 candidate: ONLY with VALIDATED_PEAD_ENABLED=true (default off) or while it still holds
@@ -739,6 +741,15 @@ class PlatformScheduler:
         # not gated on is_trading_day: an expiry's settlement is booked whenever its closes are available
         for n in OPTION_AGENTS:
             await self._validated_call(n, "settle_due")
+
+    async def _validated_vrp_stops(self) -> None:
+        # the loss limit of the hold-to-expiry structures: nothing unless a structure was opened with one
+        if not _trading_today():
+            return
+        for n in OPTION_AGENTS:
+            a = self._validated_agents().get(n)
+            if a is not None and hasattr(a, "stop_groups") and a.stop_groups():
+                await self._validated_call(n, "check_stops")
 
     async def _validated_vrp_mark(self) -> None:
         if _trading_today():

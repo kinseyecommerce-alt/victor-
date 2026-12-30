@@ -458,7 +458,7 @@ def test_the_conditions_of_a_real_entry_in_their_order(env):
     assert [c["check"] for c in LP.checks("opt_wcfri")] == [
         "on", "app_in_paper_mode", "agent_supported", "agent_listed", "last_day", "lots", "fixed_address",
         "relay_address", "trading_day", "entry_window", "only_program", "state_readable", "state_writable",
-        "first_try_today", "no_structure_open", "nothing_unfinished", "order_room", "kill_switch_clear",
+        "first_try_today", "no_structure_open", "held_to_expiry", "nothing_unfinished", "order_room", "kill_switch_clear",
         "day_loss_stop", "total_loss_stop"]
     assert all(c["ok"] for c in LP.checks("opt_wcfri")) and LP.gate("opt_wcfri") is None
 
@@ -4062,3 +4062,18 @@ def test_a_way_out_that_ends_after_a_hand_round_trip_books_it(env):
     assert LP.tick() == {"worked": [(RID, "aborted")]} and f.held() == {}
     row = env.state()["trades"][0]
     assert row["kind"] == "aborted" and row["outside_trades"] == 2 and row["gross"] == cash(f)
+
+
+def test_the_pilot_repeats_no_paper_rule_with_a_loss_limit(env, monkeypatch):
+    """The pilot holds to expiry and has no loss limit: while the paper condor's limit is on, it opens nothing."""
+    from config import settings as S
+    assert LP.gate("opt_wcfri", at(FRI, 15, 0, 5)) is None
+    monkeypatch.setattr(LP, "_agent", REAL_AGENT)                       # the app's own agent reads the setting
+    assert LP.gate("opt_wcfri", at(FRI, 15, 0, 5)) is None
+    prev = S.validated_wcfri_stop_credit
+    S.validated_wcfri_stop_credit = 3.0
+    try:
+        assert LP.gate("opt_wcfri", at(FRI, 15, 0, 5)) == "held_to_expiry"
+    finally:
+        S.validated_wcfri_stop_credit = prev
+    assert LP.gate("opt_wcfri", at(FRI, 15, 0, 5)) is None

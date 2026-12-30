@@ -155,6 +155,33 @@ def max_structure_loss(legs_entry: list[tuple[str, float, int, float]], qty: int
 
 
 # ── Kite I/O (module level: tests patch these) ────────────────────────────────
+STOP_TESTED = (1.0, 2.0, 3.0)                  # stratlab/regular_batch27.py STOPS: the only loss limits ever tested
+STOP_UNTIL = dtime(15, 15)                      # the study's last bar on the expiry day (regular_batch9.OUT)
+
+
+def loss_limit_trigger(closes: list[list[tuple[int, float]]], signs: list[int], refs: list[float], x: float,
+                       start: int, end: int, quote_px: Optional[list[float]] = None) -> Optional[int]:
+    """The loss limit of stratlab/regular_batch27.py (regular_batch9.walk, `stop`) on a structure's own fills: the first
+    completed bar minute m (start <= m < end) at whose close the structure's loss (every leg at its last close, at its
+    entry price before its first bar; sign +1 = bought, -1 = sold) is >= x times the credit received -> m; -1 when only
+    the live prices `quote_px` say so; else None. A structure opened for no credit has no limit."""
+    credit = -sum(s * float(r) for s, r in zip(signs, refs))
+    if not x or x <= 0 or credit <= 0:
+        return None
+    maps = [dict(cs) for cs in closes]
+    last = [float(r) for r in refs]
+    for m in sorted({m for mp in maps for m in mp if start <= m < end}):
+        for i, mp in enumerate(maps):
+            if float(mp.get(m) or 0) > 0:
+                last[i] = float(mp[m])
+        if sum(s * (p - float(r)) for s, p, r in zip(signs, last, refs)) <= -x * credit:
+            return int(m)
+    if quote_px and all(float(p or 0) > 0 for p in quote_px) \
+            and sum(s * (float(p) - float(r)) for s, p, r in zip(signs, quote_px, refs)) <= -x * credit:
+        return -1
+    return None
+
+
 def _token(symbol: str, fallback: int) -> int:
     from kite_client import kite_client
     try:
@@ -226,7 +253,7 @@ class WingedStrangleAgent(ValidatedAgent):
     POWERED_MIN_TRADES = 26                 # the powered gate counts CYCLES (one structure = one bet), not legs
     LAB_ID = LAB_ID
     SPEC = SPEC
-    VERSION = f"{LAB_ID}/{V.OPT_FILL_MODEL}/v1"
+    BASE_VERSION = f"{LAB_ID}/{V.OPT_FILL_MODEL}/v1"
     LAB_FINGERPRINT = LAB_FINGERPRINT
     TAG = "VAL-VRP"                         # order tag prefix (validated_base._TAG_AGENT)
     ENTRY_T = ENTRY_T                       # the tested decision instant (the lab's bar time)
@@ -234,6 +261,7 @@ class WingedStrangleAgent(ValidatedAgent):
     GID_PREFIX = "VRP"
     LOTS_KEY, MARGIN_KEY, LOSS_KEY, DD_KEY = ("validated_vrp_lots", "validated_vrp_max_margin",
                                               "validated_vrp_max_loss", "validated_vrp_dd_kill")
+    STOP_KEY = "validated_vrp_stop_credit"  # the loss limit's setting (None: this agent has none)
     # dd/vrp/final_run/summary.txt (2 lots; bps of margin = max risk + 2 % of spot notional)
     LAB_EXPECTATION = {
         "DISC": {"n": 107, "net_per_trade": 1268, "bps_of_margin": 100.0, "pf": 1.24, "win_pct": 79.4,
@@ -249,6 +277,21 @@ class WingedStrangleAgent(ValidatedAgent):
         super().__init__()
         self.structures: dict[str, dict] = {}     # group id → entry record (expiry, credits, legs, settlement)
         self.marks: dict = {}                     # read-only leg marks for the status
+
+    # ── the loss limit (30 Dec 2026, stratlab/REGULAR_BATCH27.md; default 0 = off = held to expiry as before) ──
+    def stop_x(self) -> float:
+        """Loss limit of a NEW structure in credits: the setting when it is one of the tested values, else 0 (off)."""
+        try:
+            v = float(getattr(settings, self.STOP_KEY, 0.0) or 0.0) if self.STOP_KEY else 0.0
+        except (TypeError, ValueError):
+            v = 0.0
+        return v if v in STOP_TESTED else 0.0
+
+    @property
+    def VERSION(self) -> str:                      # noqa: N802 (interface name)
+        """With the loss limit on the agent is another rule: its statistics and its drawdown counter start afresh."""
+        x = self.stop_x()
+        return f"{self.BASE_VERSION}+stop{x:g}" if x else self.BASE_VERSION
 
     # ── limits: the strangle's scale is lots / 2 (the tested size) ──
     def _lots(self) -> int:
@@ -429,7 +472,7 @@ class WingedStrangleAgent(ValidatedAgent):
         legs_real = sorted(((p.meta["opt"], p.meta["strike"], 1 if p.side == "BUY" else -1, p.entry_px, p.meta["leg"])
                             for p in filled), key=lambda x: x[4])
         real_credit = round(sum(-s * px for _, _, s, px, _ in legs_real), 4)
-        self.structures[gid].update({"status": "open", "real_credit": real_credit,
+        self.structures[gid].update({"status": "open", "real_credit": real_credit, "stop_x": self.stop_x(),
                                      "max_risk_real": max_structure_loss([x[:4] for x in legs_real], plan.qty),
                                      "legs": [p.oid for p in filled]})
         self.mark_done("entry")
@@ -480,6 +523,87 @@ class WingedStrangleAgent(ValidatedAgent):
             if str(st.get("entry", ""))[:10] == self._today().isoformat():
                 self.mark_done("entry")          # as an in-flight unwind: no second structure the same day
         return done
+    # ── the loss limit: every market minute, only for a structure opened while the setting was on ──
+    def stop_groups(self) -> list[str]:
+        return [g for g in self.open_groups() if float((self.structures.get(g) or {}).get("stop_x") or 0) > 0]
+
+    @serialized
+    async def check_stops(self, now: Optional[datetime] = None) -> list[str]:
+        """Once a completed 1-minute close puts a structure's loss at >= its `stop_x` times the credit received, every
+        leg is closed at the touch (the study: the next bar's open): the sold options are bought back first, a bought
+        one is sold only when no sold option of the structure is open any more. A leg without a quote stays owed and is
+        retried every minute (`stopping`). The limit is the one in force when the structure was opened; a structure
+        opened without one is never touched. No limit works while the market is closed."""
+        from agents.candidate_multistrangle import abs_minute, leg_closes
+        now = now or self._now()
+        today, t = now.date(), now.time().replace(tzinfo=None)
+        groups = self.stop_groups()
+        if not groups or not is_trading_day(today) or not dtime(9, 15) <= t < dtime(15, 30):
+            return []
+        if settings.trading_mode != "PAPER":
+            self._skip("*", "live_mode_refused", stage="stop")
+            return []
+        hit: list[str] = []
+        for gid in groups:
+            st = self.structures[gid]
+            legs = sorted(self._legs_of(gid), key=lambda p: p.meta.get("leg", 0))
+            if st.get("status") == "opening":
+                continue                                              # unwind_orphans owns a half-opened structure
+            exp = date.fromisoformat(legs[0].meta["expiry"])
+            x = float(st["stop_x"])
+            if not st.get("stopping"):
+                if exp < today or (exp == today and t >= STOP_UNTIL):
+                    continue                                          # the settlement owns it
+                first = date.fromisoformat(str(st.get("entry") or legs[0].opened)[:10])
+                closes = []
+                for p in legs:
+                    try:
+                        closes.append(await asyncio.to_thread(leg_closes, p.symbol, first, today))
+                    except Exception as exc:
+                        self._error(f"bars {p.symbol}", exc)
+                        closes.append([])
+                d0, live = abs_minute(today, 0), None
+                if any(not any(m >= d0 for m, _c in cs) for cs in closes):      # a leg without a bar of today
+                    q = await asyncio.to_thread(VD.quotes, [f"NFO:{p.symbol}" for p in legs])
+                    live = [float(((q or {}).get(p.symbol) or {}).get("ltp") or 0) for p in legs]
+                m = loss_limit_trigger(closes, [1 if p.side == "BUY" else -1 for p in legs],
+                                       [float(p.entry_px) for p in legs], x,
+                                       abs_minute(first, self.ENTRY_T.hour * 60 + self.ENTRY_T.minute),
+                                       abs_minute(exp, STOP_UNTIL.hour * 60 + STOP_UNTIL.minute), live)
+                if m is None:
+                    continue
+                st.update({"stopping": True, "stop_bar": int(m),
+                           "stop_seen": now.isoformat(timespec="seconds")})
+                self._save_book(force=True)                           # on file before the first fill: never half a stop
+                logger.warning("[{}] {} loss limit reached ({} x the credit {}): closing {} legs", self.name, gid, x,
+                               st.get("real_credit"), len(legs))
+            q = await asyncio.to_thread(VD.quotes, [f"NFO:{p.symbol}" for p in legs]) or {}
+            note = f"loss limit: loss >= {x:g} x the credit"
+            for p in sorted(legs, key=lambda p: 0 if p.side == "SELL" else 1):
+                if not self._still_open(p):
+                    continue
+                if p.side == "BUY" and any(o.side == "SELL" for o in self._legs_of(gid)):
+                    self._skip(p.symbol, "stop_wing_kept: a sold option is still open", stage="stop")
+                    continue                                          # never a sold option without its bought one
+                x_q = q.get(p.symbol) or {}
+                if not (float(x_q.get("ask" if p.side == "SELL" else "bid") or 0) > 0 or float(x_q.get("ltp") or 0) > 0):
+                    self._skip(p.symbol, "no_data:stop_quote", stage="stop")
+                    continue
+                back = "SELL" if p.side == "BUY" else "BUY"
+                try:
+                    _oid, fill = paper_marketable(p.symbol, "NFO", back, p.qty, "NRML", x_q, f"{self.TAG}-STOP")
+                except Exception as exc:
+                    self._error(f"stop {p.symbol}", exc)
+                    continue
+                self._close(p, fill, note)
+                hit.append(p.symbol)
+            if not self._legs_of(gid):
+                st.update({"status": "stopped", "stopped_at": now.isoformat(timespec="seconds")})
+                st.pop("stopping", None)
+                self._save_book(force=True)
+                logger.info("[{}] {} closed by its loss limit", self.name, gid)
+        return hit
+
     # ── expiry settlement ──
     def _due(self, now: datetime) -> list[str]:
         today, t = now.date(), now.time().replace(tzinfo=None)
@@ -657,6 +781,14 @@ class WingedStrangleAgent(ValidatedAgent):
         st["recent_structures"] = sorted(self.structures.values(), key=lambda s: s.get("entry", ""))[-6:]
         st["marks"] = self.marks
         st["lots"] = self._lots()
+        raw = getattr(settings, self.STOP_KEY, 0.0) if self.STOP_KEY else None
+        st["loss_limit"] = {"setting": raw, "credits": self.stop_x(), "tested": list(STOP_TESTED),
+                            "open_with_limit": {g: self.structures[g].get("stop_x") for g in self.stop_groups()},
+                            "note": ("this agent has no loss limit" if not self.STOP_KEY else
+                                     "off: held to expiry" if not self.stop_x() and not raw else
+                                     "ignored: not a tested value" if not self.stop_x() else
+                                     "a NEW structure is closed once its loss reaches this many credits "
+                                     "(completed 1-minute closes; no limit while the market is closed)")}
         st["limits"].update({"max_margin": float(getattr(settings, self.MARGIN_KEY)) * self._lot_scale(),
                              "max_loss": float(getattr(settings, self.LOSS_KEY)) * self._lot_scale()})
         try:
@@ -705,9 +837,10 @@ class NakedStrangleAgent(WingedStrangleAgent):
     SETTING = "strangle_naked"              # settings.validated_strangle_naked_enabled (default off)
     LAB_ID = NAKED_ID
     SPEC = NAKED_SPEC
-    VERSION = f"{NAKED_ID}/{V.OPT_FILL_MODEL}/v1"
+    BASE_VERSION = f"{NAKED_ID}/{V.OPT_FILL_MODEL}/v1"
     LAB_FINGERPRINT = NAKED_FINGERPRINT
     TAG = "VAL-VRN"
+    STOP_KEY = None                         # no loss limit: every tested one made it worse (REGULAR_BATCH27.md)
     GID_PREFIX = "VRN"
     LOTS_KEY, MARGIN_KEY, LOSS_KEY, DD_KEY = ("validated_vrp_naked_lots", "validated_vrp_naked_max_margin",
                                               "validated_vrp_naked_max_loss", "validated_vrp_naked_dd_kill")
@@ -761,9 +894,10 @@ class IronCondorAgent(WingedStrangleAgent):
     SETTING = "ic2510"                       # settings.validated_ic2510_enabled (default off)
     LAB_ID = "r3_options_ic_25_10"
     SPEC = R3.BY_ID["r3_options_ic_25_10"]
-    VERSION = "r3_options_ic_25_10/o1/v1"
+    BASE_VERSION = "r3_options_ic_25_10/o1/v1"
     LAB_FINGERPRINT = _r3_fingerprint(SPEC)
     TAG = "VAL-IC"
+    STOP_KEY = "validated_ic2510_stop_credit"
     GID_PREFIX = "IC"
     LOTS_KEY, MARGIN_KEY, LOSS_KEY, DD_KEY = ("validated_ic2510_lots", "validated_ic2510_max_margin",
                                               "validated_ic2510_max_loss", "validated_ic2510_dd_kill")
@@ -783,9 +917,10 @@ class FridayCondorAgent(WingedStrangleAgent):
     SETTING = "wcfri"                        # settings.validated_wcfri_enabled (default off)
     LAB_ID = "r3_options_wc_fri"
     SPEC = R3.BY_ID["r3_options_wc_fri"]
-    VERSION = "r3_options_wc_fri/o1/v1"
+    BASE_VERSION = "r3_options_wc_fri/o1/v1"
     LAB_FINGERPRINT = _r3_fingerprint(SPEC)
     TAG = "VAL-WCF"
+    STOP_KEY = "validated_wcfri_stop_credit"
     GID_PREFIX = "WCF"
     ENTRY_T = dtime(15, 0)
     ENTRY_DEADLINE = dtime(15, 1)

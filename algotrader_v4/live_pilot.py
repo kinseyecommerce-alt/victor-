@@ -661,6 +661,11 @@ def checks(agent: str, now: Optional[datetime] = None) -> list[dict]:
     add("state_writable", on and _writable(), "a file can be written beside the records")
     add("first_try_today", not st["attempts"].get(agent, {}).get(day), "one try a day")
     add("no_structure_open", not any(s["agent"] == agent and s["status"] not in DONE for s in st["structures"].values()))
+    try:                                                   # the pilot holds to expiry: it repeats no paper rule that does not
+        limit = float(getattr(_agent(agent), "stop_x", lambda: 0.0)() or 0.0)
+    except Exception:
+        limit = 1.0
+    add("held_to_expiry", not limit, "the paper agent's loss limit is off (the pilot has none)")
     add("nothing_unfinished", not any(s["status"] in UNSAFE for s in st["structures"].values()),
         "an unfinished entry or way out comes first")
     used = int(st["orders_by_day"].get(day, 0))

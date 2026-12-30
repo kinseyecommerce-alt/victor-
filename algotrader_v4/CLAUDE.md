@@ -329,6 +329,32 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
 - `test_pipeline.py`'s lab-parity test runs all 726 sessions: 152/152 lab trades matched (legs, fills, credit,
   max risk, margin, VIX, settlement), no extra live plans.
 
+#### Loss limit of the hold-to-expiry structures (`VALIDATED_VRP_STOP_CREDIT`, `VALIDATED_IC2510_STOP_CREDIT`, `VALIDATED_WCFRI_STOP_CREDIT`)
+
+- Added 30 Dec 2026 (owner, on a day the three structures opened that morning stood Rs 3.8 lakh under water: "How to fix Stop
+  loss like this type of trading" -> "Yes"): `stratlab/regular_batch27.py` / `REGULAR_BATCH27.md` (real 1-minute NIFTY option
+  prices 2021-26, 12 trials, N 351,135): closing the whole structure once its loss is 1 / 2 / 3 times the credit received.
+  No version is proven to EARN more (best t 1.7); as a guard it passed for `vrp_winged` (2) and `opt_wcfri` (3), missed the
+  frozen rule by a point for `opt_ic2510` (1) and made `vrp_naked` worse, which therefore has none (`STOP_KEY = None`). More
+  than half of the stopped trades would have recovered, and the worst stopped trade lost 3 to 7 credits: no limit works
+  while the market is closed. Default 0 = off = held to expiry exactly as before; only 1, 2 or 3 switch it on (anything else
+  is off, the status says "ignored").
+- How: the limit in force at the entry is written into the structure (`stop_x`); a structure opened without one is never
+  touched, and one opened with it keeps it when the setting changes. Job `validated_vrp_stops` (every market minute at :45;
+  nothing unless such a structure is open) -> `check_stops`: the pure `loss_limit_trigger` (= `regular_batch9.walk`'s `stop`,
+  parity test) on the legs' completed Kite 1-minute closes from the entry minute to 15:15 on the expiry day, every leg at
+  its own paper fill (`candidate_multistrangle.leg_closes` on one minute axis, so a trigger missed while the app was down
+  still counts; the live prices decide only while a leg has no bar of today). Reached: `stopping` is saved first, then the
+  sold options are bought back at the touch and only then the bought ones sold (a sold option that cannot be bought back
+  keeps its cover and is retried every minute); status `stopped`; the settlement finds nothing left.
+- With it on the agent is another rule: `VERSION` = `BASE_VERSION` + "+stop<x>" (statistics and the drawdown counter start
+  afresh; the money of the earlier version stays in the ledger total). The structures are the agents' own (delta strikes
+  from the model), the study's were its own 1 sd / fixed-width ones at real prices: the limit is the same rule on another
+  structure, not a parity copy of the study's trades.
+- The real-money pilot holds to expiry and has no loss limit: it refuses an entry while `opt_wcfri`'s limit is on
+  (`held_to_expiry`). A limit in the pilot is not built and would be a new decision of the owner's.
+- Tests `t_vsl_*` in `test_pipeline.py`.
+
 #### Candidate agent: VRP-STRANGLE-016-NAKED (`agents/validated_strangle.NakedStrangleAgent`, key `vrp_naked`)
 
 - Added 25 Nov 2026: the winged agent's code with the lab's NAKED spec (no wings, 1 lot; class attributes `SPEC`,

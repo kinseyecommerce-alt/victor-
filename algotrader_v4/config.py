@@ -102,6 +102,13 @@ class Settings(BaseSettings):
     validated_vrp_max_margin: float = 250_000.0
     validated_vrp_max_loss: float = 75_000.0
     validated_vrp_dd_kill: float = 195_000.0
+    # Loss limit of the hold-to-expiry option structures (30 Dec 2026, owner's request; stratlab/REGULAR_BATCH27.md): a NEW
+    # structure is closed once a completed 1-minute close puts its loss at this many times the credit received. 0 = off =
+    # held to expiry as before. Only the tested values 1, 2, 3 switch it on. Not proven to earn more; a guard in the data
+    # for the structures with wings (vrp_winged 2, opt_wcfri 3; opt_ic2510 1 missed the frozen guard rule by a point).
+    validated_vrp_stop_credit: float = 0.0
+    validated_ic2510_stop_credit: float = 0.0
+    validated_wcfri_stop_credit: float = 0.0
     # VIX brake (11 Dec 2026, the owner's request; entries only, never an exit): every strangle / condor agent
     # (vrp_winged, vrp_naked, opt_ic2510, opt_wcfri) skips a NEW structure when India VIX rose more than
     # VALIDATED_VIX_BRAKE_CHG5 over the 5 VIX sessions before the entry day (stratlab vix-brake study variant B3:
