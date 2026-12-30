@@ -156,6 +156,7 @@ class Fake:
         self.kill = "ACTIVE"
         self.cap = None                               # the largest position a contract may ever have
         self.listing = None                           # the contract list; None: every NIFTY contract of the book
+        self.tids = True                              # the broker's trades carry a number of their own
         self.n = 0
 
     # what the tests read
@@ -215,8 +216,9 @@ class Fake:
         o["filled"] += n
         if o["filled"] >= o["qty"]:
             o["status"] = "COMPLETE"
-        self.trades_.append({"oid": o["oid"], "exchange": o["exchange"], "symbol": o["symbol"], "product": o["product"],
-                             "side": o["side"], "qty": n, "price": price, "day": self.today})
+        self.trades_.append({"oid": o["oid"], "tid": f"T{len(self.trades_) + 1}", "exchange": o["exchange"],
+                             "symbol": o["symbol"], "product": o["product"], "side": o["side"], "qty": n, "price": price,
+                             "day": self.today})
         for opt in ("CE", "PE"):                      # THE check: a sold option always has a bought one behind it
             if sum(q for (_, s, _p), q in self.pos.items() if s.startswith("NIFTY") and s.endswith(opt)) < 0:
                 self.violations.append(f"a bare sold {opt}: {self.held()}")
@@ -323,7 +325,7 @@ class Fake:
 
     def trades(self):
         self._call("trades")
-        return [dict(t) for t in self.trades_ if t["day"] == self.today]
+        return [{k: v for k, v in t.items() if k != "tid" or self.tids} for t in self.trades_ if t["day"] == self.today]
 
     def available(self):
         self._call("available")
@@ -557,10 +559,13 @@ def test_a_real_entry_buys_the_cover_first_and_ends_as_the_paper_condor(env):
     tags = [p.tag for p in f.places()]
     assert len(set(tags)) == 4 and all(re.fullmatch(r"RPE\d[0-9a-f]{12}", t) for t in tags), tags
     # before the first order: all four quotes, the account's positions, the broker's margin figure and the free balance;
-    # between the purchases and the sales: the broker's positions, then fresh quotes of the two options to sell
-    assert f.names() == ["quotes", "positions", "basket_margin", "available", "place", "order", "place", "order",
-                         "positions", "quotes", "place", "order", "place", "order"]
-    assert f.log[0][1] == (SC, SP, WC, WP) and f.log[9][1] == (SC, SP)
+    # before EVERY order a look at the broker's positions (they must equal the app's records); between the purchases and
+    # the sales fresh quotes of the two options to sell; and a last look when all four are filled
+    assert f.names() == ["quotes", "positions", "basket_margin", "available",
+                         "positions", "place", "order", "positions", "place", "order",
+                         "positions", "quotes",
+                         "positions", "place", "order", "positions", "place", "order", "positions"]
+    assert f.log[0][1] == (SC, SP, WC, WP) and f.log[11][1] == (SC, SP)
     basket = f.log[2][1]
     assert [(o["tradingsymbol"], o["transaction_type"], o["quantity"], o["price"], o["order_type"], o["product"],
              o["exchange"], o["variety"]) for o in basket] == [
@@ -577,6 +582,7 @@ def test_a_real_entry_buys_the_cover_first_and_ends_as_the_paper_condor(env):
     assert st["trades"] == [] and [o["status"] for leg in s["legs"] for o in leg["orders"]] == ["COMPLETE"] * 4
     assert len(env.told) == 1 and "OPEN" in env.told[0] and "24,846" in env.told[0]
     assert env.clock.t == at(FRI, 15, 0, 5) + timedelta(seconds=LP.QUOTE_GAP_S), "only the pause between two quote requests"
+    assert s["agree_seen"] == s["agree_last"] == "2026-12-04T15:00:06+05:30", "the last look found the account equal to the records"
     # the same day again: nothing
     n = len(f.log)
     again = env.entry()
@@ -802,20 +808,44 @@ def test_an_option_sold_that_cannot_be_bought_back_keeps_its_cover(env):
     assert "retry_at" not in env.s() and len(env.state()["trades"]) == 1
 
 
-def test_after_the_close_a_way_out_waits_for_the_next_open(env):
+def test_a_way_out_not_finished_by_1529_is_handed_to_the_owner_for_good(env):
+    """The pilot sends orders for a structure on its entry day only, until 15:29. What is unfinished then is the
+    owner's: from that moment no order of the pilot's can cross one the owner makes in the broker's own app."""
     f = env.fake
     f.plan[(SP, "SELL")] = ["rest"]
     f.plan[(SC, "BUY")] = ["rest"] * 3
     env.clock.to(at(FRI, 15, 2, 20))
     assert env.entry()["status"] == "needs_attention"            # the tries end near 15:04
+    assert "do NOT trade these contracts yourself" in env.told[-1] and "after 15:29 on the entry day" in env.told[-1]
+    edit(env, lambda st: st["structures"][RID].pop("retry_at", None))
+    env.clock.to(at(FRI, 15, 29, 30))
+    n, told = len(f.places()), len(env.told)
+    assert LP.tick() == {"worked": []} and len(f.places()) == n == 7
+    s = env.s()
+    assert s["hands_off"] is True and s["status"] == "needs_attention" and "unseen" not in s
+    assert "its entry day is over and it is not finished" in s["attention"]
+    assert len(env.told) == told + 1 and "NEEDS YOU" in env.told[-1]
+    assert f"{{'{SC}': -65, '{WC}': 65, '{WP}': 65}}" in env.told[-1] and "that is covered" in env.told[-1]
+    assert "From now on no order of the pilot's can cross yours" in env.told[-1]
+    assert LP.reconcile()["checked"] == 1, "the comparison goes on until 16:00"
+    env.clock.to(at(FRI, 15, 45))
+    assert LP.tick() == {"worked": []} and LP.reconcile() == {"ok": True, "diffs": [], "checked": 1}
     n = len(f.log)
-    for t in (at(FRI, 15, 29, 30), at(FRI, 15, 45), at(SAT, 10, 0), at(MON, 9, 14, 59)):
+    for t in (at(SAT, 10, 0), at(MON, 9, 14, 59)):
         env.clock.to(t)
         assert LP.tick() == {"worked": []} and LP.reconcile()["checked"] == 0
     assert len(f.log) == n, "nothing is asked or sent while the market is closed"
-    env.clock.to(at(MON, 9, 15))
-    assert LP.tick() == {"worked": [(RID, "aborted")]} and f.held() == {} and f.violations == []
-    assert env.state()["orders_by_day"] == {"2026-12-04": 7, "2026-12-07": 3}
+    for t in (at(MON, 9, 15), at(MON, 12, 0), at(EXP, 9, 15), at(EXP, 15, 20)):
+        env.clock.to(t)
+        assert LP.tick() == {"worked": []} and LP.reconcile()["ok"] is True
+    assert len(f.places()) == 7 and f.held() == {SC: -65, WC: 65, WP: 65} and f.violations == []
+    assert env.state()["orders_by_day"] == {"2026-12-04": 7} and len(env.told) == told + 1, "said once"
+    env.closes[EXP] = [26_000.0] * 30
+    env.clock.to(at(EXP, 15, 45))
+    assert LP.settle_due() == [RID]
+    row = env.state()["trades"][0]
+    assert row["kind"] == "settled" and "unknown" not in row and row["gross"] == round((12.0 - 3.1 - 5.15) * 65, 2)
+    assert "was not a finished structure at its expiry: booked from the app's own records" in row["note"]
 
 
 # ── an order whose fate is not known ──────────────────────────────────────────────────────────────────────────────────
@@ -889,32 +919,57 @@ def test_a_lost_answer_for_an_order_that_rests_is_cancelled_not_repeated(env):
     assert [o["status"] for o in f.orders_.values() if o["symbol"] == SC] == ["CANCELLED"]
 
 
-def test_a_sale_that_filled_unseen_is_never_followed_by_selling_the_cover(env):
+@pytest.mark.parametrize("trades_readable", [True, False])
+def test_a_sale_that_filled_unseen_is_never_followed_by_selling_the_cover(env, trades_readable):
     """The worst case: the order list never shows the order, the day ends, and the option was in fact sold."""
     f = env.fake
     f.hide_s = 10 ** 9
     f.plan[(SC, "SELL")] = ["ghost:ReadTimeout"]
+    if not trades_readable:
+        f.fail["trades"] = -1
     assert env.entry()["status"] == "needs_attention" and f.held() == {SC: -65, WC: 65, WP: 65}
-    for t in (at(FRI, 15, 20), at(MON, 9, 15), at(MON, 9, 40), at(MON, 15, 0), at(EXP, 9, 15), at(EXP, 15, 20)):
+    for t in (at(FRI, 15, 20), at(MON, 9, 15), at(MON, 9, 17), at(MON, 9, 40), at(MON, 15, 0), at(EXP, 9, 15),
+              at(EXP, 9, 17), at(EXP, 15, 20)):
         env.clock.to(t)
         LP.tick(), LP.reconcile()
     assert len(f.places()) == 3 and f.violations == [] and f.held() == {SC: -65, WC: 65, WP: 65}
     s = env.s()
     assert s["status"] == "needs_attention" and s["hands_off"] is True and "never saw" in s["attention"]
-    assert env.state()["last_reconcile"]["diffs"] == [{"symbol": SC, "app": 0, "broker": -65}] and "agree_seen" not in s
-    differ = [e for e in env.state()["events"] if e["error"] and "differ" in e["msg"]]
-    assert len(differ) == 2, "the difference is reported once a day (Monday, Tuesday)"
-    # the owner closes it in the broker's own app. The app never saw the sale, so the day's trades do not add up to its
-    # records: it books no made-up result, and the structure counts as its worst case for the loss stops
+    differ = [e for e in env.state()["events"] if e["error"] and "differ from the app's records" in e["msg"]]
+    found = [t for t in env.told if "not among the orders the app knows" in t]
+    if trades_readable:
+        # the first comparison of the entry day finds the sale in the broker's own trade list: it is counted from then on
+        assert [(t["side"], t["qty"], t["symbol"], t["price"]) for t in s["outside"]] == [("SELL", 65, SC, 12.0)]
+        assert len(found) == 1 and f"SELL 65 {SC} at 12.00" in found[0] and "it is yours now" in found[0]
+        assert differ == [] and s["agree_seen"] and "mismatch_day" not in s
+        assert env.state()["last_reconcile"]["diffs"] == []
+    else:
+        assert "outside" not in s and found == [] and "agree_seen" not in s
+        assert env.state()["last_reconcile"]["diffs"] == [{"symbol": SC, "app": 0, "broker": -65}]
+        assert len(differ) == 2, "reported once a day (Monday, Tuesday); Friday's single look was no proof yet"
+        assert s["mismatch_day"] == "2026-12-07", "the trade list of Friday can never be read again"
+    # the owner closes it in the broker's own app
     env.clock.to(at(EXP, 15, 21))
     f.close_by_hand()
     env.clock.to(at(EXP, 15, 22))
     LP.reconcile()
-    env.clock.to(at(EXP, 15, 27))
+    env.clock.to(at(EXP, 15, 28))
     LP.reconcile()
-    assert env.s()["status"] == "closed_outside" and len(f.places()) == 3
-    row = env.state()["trades"][0]
-    assert row["kind"] == "closed_outside" and row["unknown"] is True and row["net"] == 0.0 and row["stop_as"] < -20_000
+    assert len(f.places()) == 3 and f.held() == {}
+    if trades_readable:
+        row = env.state()["trades"][0]
+        assert env.s()["status"] == "closed_outside" and row["kind"] == "closed_outside" and "unknown" not in row
+        assert row["gross"] == round((12.0 - 3.1 - 5.15 - 12.2 + 3.0 + 5.0) * 65, 2) == -29.25
+        buys, sells = (3.1 + 5.15 + 12.2) * 65, (12.0 + 3.0 + 5.0) * 65
+        assert abs(row["cost"] - charges(buys, sells, 6)) < 0.06 and row["outside_trades"] == 4
+    else:
+        # no trade list, so no made-up result: the structure stays, and counts as its worst case for the loss stops
+        assert env.s()["status"] == "needs_attention" and env.state()["trades"] == []
+        env.closes[EXP] = [26_000.0] * 30
+        env.clock.to(at(EXP, 15, 45))
+        assert LP.settle_due() == [RID]
+        row = env.state()["trades"][0]
+        assert row["kind"] == "settled" and row["unknown"] is True and row["net"] == 0.0 and row["stop_as"] < -20_000
 
 
 def test_the_process_dying_in_the_middle_is_undone_after_the_restart(env):
@@ -950,8 +1005,12 @@ def test_the_process_dying_before_an_order_left_sells_nothing_until_that_is_cert
 
 
 def test_an_entry_that_stops_on_something_unforeseen_is_undone_by_the_next_minute(env, monkeypatch):
-    real = LP._agrees
-    monkeypatch.setattr(LP, "_agrees", lambda *a, **k: 1 / 0)
+    real, calls = LP._agrees, []
+
+    def agrees(*a, **k):
+        calls.append(1)
+        return 1 / 0 if len(calls) == 3 else real(*a, **k)       # the look after the two purchases blows up
+    monkeypatch.setattr(LP, "_agrees", agrees)
     out = env.entry()
     assert out["status"] == "error" and "ZeroDivisionError" in out["reason"] and env.fake.held() == {WC: 65, WP: 65}
     assert env.s()["status"] == "opening" and any("Traceback" in x for x in env.logs)
@@ -963,25 +1022,75 @@ def test_an_entry_that_stops_on_something_unforeseen_is_undone_by_the_next_minut
 # ── the broker is the truth ───────────────────────────────────────────────────────────────────────────────────────────
 def test_nothing_is_sold_until_the_broker_shows_the_bought_options(env):
     f = env.fake
-    f.frozen_pos = {}                                               # the broker's positions never show the purchases
+
+    def freeze():
+        f.frozen_pos = dict(f.pos)                                  # from here the broker's positions stand still
+    f.when["positions"] = [None, None, freeze]                      # ... before the second purchase: they show the first only
     out = env.entry()
     assert out["status"] == "needs_attention" and "do not show the bought options" in out["reason"]
     assert [p.side for p in f.places()] == ["BUY", "BUY"] and f.held() == {WC: 65, WP: 65}
-    assert env.s()["broker_diff"] == [{"symbol": WC, "app": 65, "broker": 0}, {"symbol": WP, "app": 65, "broker": 0}]
-    f.frozen_pos = None
+    assert env.s()["broker_diff"] == [{"symbol": WP, "app": 65, "broker": 0}]
+    # the way out goes on only after the comparison has found the account equal to the records again
     env.clock.sleep(61)
+    assert LP.tick() == {"worked": []} and len(f.places()) == 2
+    f.frozen_pos = None
+    assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 1}
+    assert LP.tick() == {"worked": []}, "not at once: the agreement must have lasted"
+    env.clock.sleep(LP.RESUME_S)
     assert LP.tick() == {"worked": [(RID, "aborted")]} and f.held() == {} and f.violations == []
+
+
+def test_positions_that_never_show_a_purchase_stop_the_entry_after_the_first_order(env):
+    f = env.fake
+    f.frozen_pos = {}                                               # the broker's positions never show a fill
+    out = env.entry()
+    assert out["status"] == "needs_attention" and "before a purchase the broker's positions" in out["reason"]
+    assert [shape(p)[:2] for p in f.places()] == [("26800CE", "BUY")] and f.held() == {WC: 65}
+    assert env.s()["broker_diff"] == [{"symbol": WC, "app": 65, "broker": 0}] and f.violations == []
+
+
+def test_the_minute_job_resumes_a_way_out_by_itself_once_the_broker_agrees_again(env):
+    f = env.fake
+    f.frozen_pos = {}
+    assert env.entry()["status"] == "needs_attention" and f.held() == {WC: 65}
+    f.frozen_pos = None
+    done = None
+    for mm in range(1, 8):
+        env.clock.to(at(FRI, 15, mm, 30))
+        out = LP.minute()
+        if env.s()["status"] == "aborted":
+            done = mm
+            break
+        assert "reconcile" in out, "while a structure is unclear the comparison runs every minute"
+    assert done == 2, "15:01:30 finds them equal, 15:02:30 goes on (45 seconds later)"
+    assert f.held() == {} and f.violations == [] and "No real position is left" in env.told[-1]
 
 
 def test_positions_that_come_a_few_seconds_late_do_not_stop_an_entry(env):
     env.fake.pos_lag = 3
     assert env.entry()["status"] == "open" and env.fake.violations == []
-    assert env.clock.t == at(FRI, 15, 0, 8)
+    assert env.clock.t == at(FRI, 15, 0, 17), "every order waits until the broker shows the fill before it: 4 x 3 s"
     env.fake.pos_lag = 0
     env.fake.fail["positions"] = 2
     assert LP._agrees(env.s()) is True
     env.fake.fail["positions"] = -1
     assert LP._agrees(env.s()) is None and LP._agrees(env.s(), tries=1) is None
+
+
+def test_positions_that_come_more_than_four_seconds_late_end_the_entry_and_it_is_undone(env):
+    f = env.fake
+    f.pos_lag = 6
+    out = env.entry()
+    assert out["status"] == "needs_attention" and "before a purchase the broker's positions differed" in out["reason"]
+    # the one option bought is sold again at once (the look before that sale came late enough to show it) ...
+    assert [shape(p)[:2] for p in f.places()] == [("26800CE", "BUY"), ("26800CE", "SELL")] and f.held() == {}
+    # ... but the broker still shows it for some seconds: the structure ends only when the comparison agrees
+    assert env.s()["broker_diff"] == [{"symbol": WC, "app": 0, "broker": 65}]
+    for mm in (1, 2):
+        env.clock.to(at(FRI, 15, mm, 30))
+        LP.minute()
+    assert env.s()["status"] == "aborted" and f.held() == {} and f.violations == [] and len(f.places()) == 2
+    assert "No real position is left" in env.told[-1]
 
 
 def test_positions_that_cannot_be_read_stop_the_sales(env):
@@ -996,7 +1105,7 @@ def test_positions_that_cannot_be_read_stop_the_sales(env):
 
     def positions():
         calls["n"] += 1
-        if calls["n"] > 1:
+        if calls["n"] > 3:                                          # readable up to the look before the second purchase
             raise NetworkException("made up")
         return orig()
     f.positions = positions
@@ -1031,9 +1140,10 @@ def test_the_days_order_limit_stops_a_way_out_and_never_the_cover_first(env):
     assert LP.tick() == {"worked": [(RID, "needs_attention")]}
     assert [shape(p) for p in f.places()][4:] == [("26400CE", "BUY", 65, 12.85)], "one order was left for the day"
     assert "limit of 20 real orders" in env.s()["attention"] and f.held() == {SP: -65, WC: 65, WP: 65}
-    env.clock.to(at(MON, 9, 15))
-    assert LP.tick() == {"worked": [(RID, "aborted")]} and f.held() == {} and f.violations == []
-    assert env.state()["orders_by_day"] == {"2026-12-04": 20, "2026-12-07": 3}
+    env.clock.to(at(MON, 9, 15))                                    # the next day it is the owner's: nothing more is sent
+    assert LP.tick() == {"worked": []} and env.s()["hands_off"] is True
+    assert f.held() == {SP: -65, WC: 65, WP: 65} and f.violations == [] and len(f.places()) == 5
+    assert env.state()["orders_by_day"] == {"2026-12-04": 20}
 
 
 def test_the_kill_switch_stops_every_real_order_a_way_out_included(env):
@@ -1082,6 +1192,8 @@ def play(env, seed):
     f.drift = rnd.choice([0.0, 0.0, 0.05, 0.3])
     f.hide_s = rnd.choice([0, 0, 0, 40, 2000, 10 ** 9])
     env.closes[EXP] = [rnd.choice([24_900.0, 25_600.0, 26_000.0, 26_450.0, 27_100.0])] * 30
+    if rnd.random() < 0.2:
+        f.fail["trades"] = -1                                       # in some stories the broker's trade list is never readable
     env.entry()
     for d, (h0, m0), (h1, m1), steps in DAYS:
         t = at(d, h0, m0)
@@ -1152,14 +1264,15 @@ def test_the_checks_have_teeth(env, monkeypatch):
                                                         (True, True, True)])
 def test_two_layers_keep_an_unseen_sale_covered(env, monkeypatch, no_hands_off, no_look, bare):
     """An option was sold and the app never learned it. Either layer alone keeps the cover: the pilot's hands are off
-    a structure whose records may be incomplete, and it sends nothing while the broker's positions differ from its
-    records. Only with BOTH taken out (the planted faults) is the cover sold, and the made-up broker says so."""
+    a structure whose records may be incomplete (and off any unfinished structure after its entry day), and it sends
+    nothing while the broker's positions differ from its records. Only with BOTH taken out (the planted faults) is the
+    cover sold, and the made-up broker says so."""
     f = env.fake
     f.hide_s = 10 ** 9
     f.plan[(SC, "SELL")] = ["ghost:ReadTimeout"]
     env.entry()
     if no_hands_off:
-        monkeypatch.setattr(LP, "_hands_off", lambda st, s, orders: None)
+        monkeypatch.setattr(LP, "_hands_off", lambda *a, **k: None)
     if no_look:
         monkeypatch.setattr(LP, "_agrees", lambda s, tries=5: True)
     for t in (at(MON, 9, 15), at(MON, 9, 40), at(MON, 12, 0), at(EXP, 9, 15), at(EXP, 15, 20)):
@@ -1179,17 +1292,24 @@ def test_the_comparison_with_the_broker_reports_and_never_trades(env):
     assert env.state()["last_reconcile"] == {"t": "2026-12-04T15:07:00+05:30", "ok": True, "checked": 1, "diffs": []}
     f.by_hand(WC, "SELL", 65, 3.0)                                 # the owner sells one bought option
     env.clock.to(at(FRI, 15, 12))
-    r = LP.reconcile()
-    assert r == {"ok": False, "diffs": [{"symbol": WC, "app": 65, "broker": 0}], "checked": 1}
-    errors = [e for e in env.state()["events"] if e["error"]]
-    assert len(errors) == 1 and "differ" in errors[0]["msg"]
+    # the broker's own trade list explains the difference: the trade is put on file and counted from now on
+    assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 1}
+    s = env.s()
+    assert [(t["side"], t["qty"], t["symbol"], t["price"], t["oid"]) for t in s["outside"]] == [("SELL", 65, WC, 3.0, "H5")]
+    errors = [e["msg"] for e in env.state()["events"] if e["error"]]
+    assert len(errors) == 2 and errors == env.told[-2:]
+    assert "not among the orders the app knows" in errors[0] and f"SELL 65 {WC} at 3.00" in errors[0]
+    assert "the pilot sends nothing more for this structure: it is yours now" in errors[0]
+    assert "AN OPTION SOLD IS WITHOUT ITS BOUGHT ONE (CE)" in errors[1], "the sold call has lost its cover: said at once"
     env.clock.to(at(FRI, 15, 17))
     LP.reconcile()
-    assert len([e for e in env.state()["events"] if e["error"]]) == 1, "said once a day"
+    assert len([e for e in env.state()["events"] if e["error"]]) == 2, "each once a day"
     env.clock.to(at(MON, 9, 17))
-    LP.reconcile()
-    assert len([e for e in env.state()["events"] if e["error"]]) == 2
-    assert len(f.places()) == n and env.s()["status"] == "open"
+    assert LP.reconcile()["ok"] is True
+    errors = [e["msg"] for e in env.state()["events"] if e["error"]]
+    assert len(errors) == 3 and "WITHOUT ITS BOUGHT ONE (CE)" in errors[2], "the bare option is said again the next day"
+    assert len(f.places()) == n and env.s()["status"] == "open" and "mismatch_day" not in env.s()
+    assert LP.tick() == {"worked": []} and len(f.places()) == n
     f.fail["positions"] = 1
     assert LP.reconcile() == {"ok": None, "diffs": [], "checked": 0}
 
@@ -1204,7 +1324,26 @@ def test_the_minute_job_compares_every_five_minutes_and_not_right_after_the_entr
         assert ("reconcile" in out) is looked and out["tick"] == {"worked": []} and out["settled"] == []
     assert f.names().count("positions") == n + 3
     env.clock.to(at(FRI, 15, 32, 30))
-    assert LP.minute()["reconcile"] == {"ok": True, "diffs": [], "checked": 0}, "not after the close"
+    assert LP.minute()["reconcile"] == {"ok": True, "diffs": [], "checked": 1}, "also after the close, until 16:00"
+    assert LP.reconcile(at(FRI, 16, 0)) == {"ok": True, "diffs": [], "checked": 0}
+    assert LP.reconcile(at(MON, 9, 14, 59)) == {"ok": True, "diffs": [], "checked": 0}
+
+
+def test_while_the_account_is_not_seen_equal_to_the_records_the_minute_job_compares_every_minute(env):
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    env.clock.to(at(MON, 11, 2, 30))
+    f.frozen_pos = {}                                               # the broker's positions answer is empty for a while
+    assert LP.minute()["reconcile"]["ok"] is False and env.s()["diff_seen"] and env.told[1:] == []
+    for mm in (3, 4):
+        env.clock.to(at(MON, 11, mm, 30))
+        assert LP.minute()["reconcile"]["ok"] is False, "every minute now, not every fifth"
+    assert env.s()["unequal"] and "agree_seen" not in env.s() and len(env.told) == 2
+    f.frozen_pos = None
+    env.clock.to(at(MON, 11, 5, 30))
+    assert LP.minute()["reconcile"] == {"ok": True, "diffs": [], "checked": 1}
+    env.clock.to(at(MON, 11, 6, 30))
+    assert "reconcile" not in LP.minute(), "back to every fifth minute"
 
 
 def test_a_structure_closed_by_hand_is_booked_from_the_brokers_own_trades(env):
@@ -1214,76 +1353,231 @@ def test_a_structure_closed_by_hand_is_booked_from_the_brokers_own_trades(env):
     f.book.update({SC: [30.0, 30.5], SP: [4.0, 4.2], WC: [8.0, 8.3], WP: [1.5, 1.6]})
     f.close_by_hand()
     env.clock.to(at(MON, 11, 2))
-    assert LP.reconcile()["ok"] is True and env.s()["status"] == "open" and env.s()["gone_seen"]
-    env.clock.to(at(MON, 11, 6, 59))
+    assert LP.reconcile()["ok"] is True and env.s()["status"] == "open"
+    assert env.s()["gone_seen"] == "2026-12-07T11:02:02+05:30", "three looks a second apart all showed it"
+    assert "not among the orders the app knows" in env.told[-1] and len(env.s()["outside"]) == 4
+    env.clock.to(at(MON, 11, 7))
     LP.reconcile()
     assert env.s()["status"] == "open", "the second look comes at least five minutes after the first"
-    env.clock.to(at(MON, 11, 7))
+    env.clock.to(at(MON, 11, 7, 2))
     LP.reconcile()
     s, row = env.s(), env.state()["trades"][0]
     assert s["status"] == "closed_outside" and "gone_seen" not in s and len(f.places()) == 4
     cash = round((17.75 - 30.5 - 4.2 + 8.0 + 1.5) * 65, 2)
     assert row["kind"] == "closed_outside" and row["gross"] == cash == -484.25 and "unknown" not in row
+    assert row["outside_trades"] == 4 and "stop_as" not in row
     buys, sells = (3.1 + 5.15 + 30.5 + 4.2) * 65, (12.0 + 14.0 + 8.0 + 1.5) * 65
     assert abs(row["cost"] - charges(buys, sells, 8)) < 0.06 and row["net"] == round(row["gross"] - row["cost"], 2)
     assert "closed outside the app" in env.told[-1] and LP.gate("opt_wcfri", at(date(2026, 12, 11), 15, 0, 5)) is None
     assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 0}
 
 
-def test_a_hand_close_whose_trades_cannot_be_found_counts_as_the_worst_case_for_the_stops(env):
+def test_a_hand_close_late_in_the_day_is_booked_from_the_trades_taken_at_the_first_look(env):
+    """The broker lists a day's trades on that day only. The first comparison after a hand trade puts them on file, so
+    the second look can come the next morning."""
     f = env.fake
     assert env.entry()["status"] == "open"
     env.clock.to(at(MON, 15, 25))
     f.close_by_hand()
     env.clock.to(at(MON, 15, 27))
     LP.reconcile()
-    env.clock.to(at(EXP, 9, 17))                                   # the second look is a day later: Monday's trades are gone
+    assert env.s()["status"] == "open" and len(env.s()["outside"]) == 4
+    env.clock.to(at(EXP, 9, 17))                                   # Monday's trades are gone from the broker's list
     LP.reconcile()
     row = env.state()["trades"][0]
-    assert env.s()["status"] == "closed_outside"
+    assert env.s()["status"] == "closed_outside" and "unknown" not in row and row["gross"] == -45.5
+
+
+@pytest.mark.parametrize("when", [(15, 25), (15, 29, 40), None])
+def test_a_hand_close_just_before_the_close_is_still_found_the_same_evening(env, when):
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    for mm in range(20, 60):                                       # the minute job, as the scheduler runs it
+        if when and at(MON, *when) <= at(MON, 15, mm, 30) and f.held():
+            env.clock.to(at(MON, *when))
+            f.close_by_hand()
+        env.clock.to(at(MON, 15, mm, 30))
+        LP.minute()
+    if when:
+        row = env.state()["trades"][0]
+        assert env.s()["status"] == "closed_outside" and "unknown" not in row and row["gross"] == -45.5
+    else:
+        assert env.s()["status"] == "open" and env.state()["trades"] == [] and len(env.told) == 1
+
+
+def test_a_hand_close_whose_trades_cannot_be_found_counts_as_the_worst_case_for_the_stops(env):
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    env.clock.to(at(FRI, 15, 57))
+    assert LP.reconcile()["ok"] is True
+    f.fail["trades"] = -1                                           # the broker's trade list cannot be read all Monday
+    env.clock.to(at(MON, 15, 25))
+    f.close_by_hand()
+    env.clock.to(at(MON, 15, 27))
+    assert LP.reconcile()["ok"] is False and env.told[1:] == [], "one look is no proof"
+    env.clock.to(at(MON, 15, 28))
+    assert LP.reconcile()["ok"] is False
+    s = env.s()
+    assert s["status"] == "open" and s["unequal"] and "agree_seen" not in s and "gone_seen" not in s
+    assert len(env.told) == 2 and "differ from the app's records" in env.told[1]
+    assert "look at the position in the broker's own app" in env.told[1]
+    f.fail.clear()
+    env.clock.to(at(EXP, 9, 17))                                   # Monday's trades are gone from the list for good
+    assert LP.reconcile()["ok"] is False
+    env.clock.to(at(EXP, 9, 18))
+    assert LP.reconcile()["ok"] is False and env.s()["mismatch_day"] == "2026-12-08"
+    assert env.s()["status"] == "open" and env.state()["trades"] == [], "no result is made up"
+    env.closes[EXP] = [26_000.0] * 30
+    env.clock.to(at(EXP, 15, 45))
+    assert LP.settle_due() == [RID]
+    row = env.state()["trades"][0]
     assert (row["kind"], row["unknown"], row["net"], row["gross"], row["cost"], row["stop_as"]) == \
-        ("closed_outside", True, 0.0, 0.0, 0.0, -25_801.75)
-    assert row["own_orders_net"] > 1_000 and "worst" in row["note"] and "does not know the closing prices" in env.told[-1]
+        ("settled", True, 0.0, 0.0, 0.0, -25_801.75)
+    assert row["own_orders_net"] > 1_000 and "worst" in row["note"] and "the real result is unknown" in env.told[-1]
     assert LP.status()["real_net_total"] == 0.0 and LP._realised(env.state(), stop=True) == -25_801.75
     assert LP.gate("opt_wcfri", at(date(2026, 12, 11), 15, 0, 5)) is None and LP.loss_room(env.state()) == 24_198.25
     edit(env, lambda st: st["trades"].append({"day": "2026-12-08", "net": -24_200.0}))
     assert LP.gate("opt_wcfri", at(date(2026, 12, 11), 15, 0, 5)) == "total_loss_stop"
 
 
-@pytest.mark.parametrize("what", ["extra trade", "half closed", "trades fail"])
-def test_hand_trades_that_do_not_add_up_are_not_used(env, what):
+def test_hand_trades_that_cancel_out_are_all_counted(env):
     f = env.fake
     assert env.entry()["status"] == "open"
     env.clock.to(at(MON, 11, 0))
     f.close_by_hand()
-    if what == "extra trade":
-        f.by_hand(WC, "BUY", 65, 3.0), f.by_hand(WC, "SELL", 65, 3.0), f.by_hand(SP, "BUY", 65, 14.0)
-        f.by_hand(SP, "SELL", 130, 14.0), f.by_hand(SP, "BUY", 65, 14.0)
-        assert LP._outside(env.s()) is not None, "trades that cancel out still add up"
-        f.trades_.pop()
+    f.by_hand(WC, "BUY", 65, 3.0), f.by_hand(WC, "SELL", 65, 3.0), f.by_hand(SP, "BUY", 65, 14.0)
+    f.by_hand(SP, "SELL", 130, 14.0), f.by_hand(SP, "BUY", 65, 14.0)
+    env.clock.to(at(MON, 11, 2))
+    LP.reconcile()
+    env.clock.to(at(MON, 11, 8))
+    LP.reconcile()
+    row = env.state()["trades"][0]
+    assert env.s()["status"] == "closed_outside" and "unknown" not in row
+    assert row["outside_trades"] == 9 and row["gross"] == -45.5, "the five extra trades cancel out"
+    buys = (3.1 + 5.15 + 12.2 + 14.25 + 3.0 + 14.0 + 14.0) * 65
+    sells = (12.0 + 14.0 + 3.0 + 5.0 + 3.0 + 2 * 14.0) * 65
+    assert abs(row["cost"] - charges(buys, sells, 13)) < 0.1
+
+
+@pytest.mark.parametrize("what", ["a trade missing", "half closed", "trades fail"])
+def test_hand_trades_that_do_not_add_up_are_not_used(env, what):
+    """The broker's positions and its trade list do not tell the same story: no result is made up from them."""
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    env.clock.to(at(FRI, 15, 57))
+    assert LP.reconcile()["ok"] is True
+    env.clock.to(at(MON, 11, 0))
+    f.close_by_hand()
+    if what == "a trade missing":
+        f.by_hand(SP, "SELL", 65, 14.0), f.by_hand(SP, "BUY", 65, 14.0)
+        f.trades_.pop()                                             # the last purchase is in the positions, not in the list
     if what == "half closed":
         f.trades_ = [t for t in f.trades_ if not (t["symbol"] == WP and t["oid"].startswith("H"))]
     if what == "trades fail":
         f.fail["trades"] = -1
-    assert LP._outside(env.s()) is None
-    env.clock.to(at(MON, 11, 2))
-    LP.reconcile()
-    env.clock.to(at(MON, 11, 7))
-    LP.reconcile()
-    assert env.state()["trades"][0]["unknown"] is True and env.s()["status"] == "closed_outside"
+    for mm in (2, 3, 8, 13):
+        env.clock.to(at(MON, 11, mm))
+        assert LP.reconcile()["ok"] is False
+    s = env.s()
+    assert s["status"] == "open" and env.state()["trades"] == [] and "gone_seen" not in s
+    assert s["unequal"] and "agree_seen" not in s and "mismatch_day" not in s
+    assert sum("differ from the app's records" in t for t in env.told) == 1 and len(f.places()) == 4
+    env.closes[EXP] = [26_000.0] * 30
+    env.clock.to(at(EXP, 15, 45))
+    assert LP.settle_due() == [RID]
+    row = env.state()["trades"][0]
+    assert row["unknown"] is True and row["net"] == 0.0 and row["stop_as"] <= -25_801.75
+    assert "were not seen to equal the app's records at the last look" in row["note"]
 
 
 def test_legs_that_come_back_are_not_a_hand_close(env):
     f = env.fake
     assert env.entry()["status"] == "open"
+    env.clock.to(at(FRI, 15, 57))
+    assert LP.reconcile()["ok"] is True
     env.clock.to(at(MON, 11, 2))
     f.frozen_pos = {}                                               # one empty answer of the broker
-    LP.reconcile()
-    assert env.s().get("gone_seen")
+    assert LP.reconcile()["ok"] is False
+    s = env.s()
+    assert s["diff_seen"] and "gone_seen" not in s and "unequal" not in s and s["agree_seen"], "one look is no proof"
+    assert len(env.told) == 1 and not any(e["error"] for e in env.state()["events"])
     f.frozen_pos = None
     env.clock.to(at(MON, 11, 7))
     assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 1}
-    assert env.s()["status"] == "open" and "gone_seen" not in env.s() and env.state()["trades"] == []
+    s = env.s()
+    assert s["status"] == "open" and "gone_seen" not in s and "diff_seen" not in s and env.state()["trades"] == []
+    assert "mismatch_day" not in s and len(env.told) == 1, "today's trade list was read: nothing was traded"
+    assert settled_now(env)["gross"] == 1_153.75 and "unknown" not in env.state()["trades"][0]
+
+
+def test_a_difference_seen_once_and_gone_by_the_next_day_leaves_the_result_unknown(env):
+    """One look on Monday shows the positions short of a bought option, the next look comes on Tuesday and all is equal
+    again. What happened on Monday - a wrong answer, or a sale and a purchase by hand - cannot be read any more."""
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    env.clock.to(at(FRI, 15, 57))
+    assert LP.reconcile()["ok"] is True
+    f.fail["trades"] = -1
+    env.clock.to(at(MON, 15, 20))
+    f.by_hand(WC, "SELL", 65, 3.0)
+    env.clock.to(at(MON, 15, 22))
+    assert LP.reconcile()["ok"] is False and env.s()["diff_seen"]
+    f.by_hand(WC, "BUY", 65, 9.0)                                   # bought back 6 rupees dearer: a loss of Rs 390
+    f.fail.clear()
+    env.clock.to(at(EXP, 9, 17))
+    assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 1}
+    s = env.s()
+    assert s["mismatch_day"] == "2026-12-08" and "diff_seen" not in s and not s.get("outside")
+    assert "equal the app's records again. Its real result stays unknown" in env.told[-1]
+    row = settled_now(env)
+    assert row["unknown"] is True and row["net"] == 0.0 and row["stop_as"] == -25_801.75
+    assert "differed from the app's records on 2026-12-08" in row["note"]
+
+
+def test_a_wrong_answer_of_the_broker_never_ends_a_healthy_structure_and_leaves_no_doubt_behind(env):
+    """Two empty answers five minutes apart look like a position that is gone. Nothing was traded - the broker's own
+    trade list says so - so the structure is not ended, nothing is sent, and when the positions are back the result is
+    known again."""
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    env.clock.to(at(FRI, 15, 57))
+    LP.reconcile()
+    f.frozen_pos = {}
+    for mm in (2, 7, 12):
+        env.clock.to(at(MON, 11, mm))
+        assert LP.reconcile()["ok"] is False and LP.tick() == {"worked": []}
+    s = env.s()
+    assert s["status"] == "open" and s["unequal"] == "2026-12-07T11:02:02+05:30" and "agree_seen" not in s
+    assert "mismatch_day" not in s and "gone_seen" not in s and env.state()["trades"] == [] and len(f.places()) == 4
+    assert len(env.told) == 2 and "differ from the app's records" in env.told[1]
+    f.frozen_pos = None
+    env.clock.to(at(MON, 11, 17))
+    assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 1}
+    s = env.s()
+    assert "unequal" not in s and s["agree_seen"] == "2026-12-07T11:17:00+05:30" and "mismatch_day" not in s
+    assert len(env.told) == 3 and "equal the app's records again" in env.told[2]
+    assert "holds no trade in its contracts that the app has not counted" in env.told[2]
+    row = settled_now(env)
+    assert row["gross"] == 1_153.75 and "unknown" not in row and row.get("note", "") == ""
+
+
+def test_a_difference_that_trades_of_an_earlier_day_may_be_behind_stays_unknown_for_good(env):
+    """The same wrong answers, but the app was not running in between: when the comparison last agreed, a session has
+    ended since, and its trades can never be read again. Equal again is then no proof that nothing was traded."""
+    f = env.fake
+    assert env.entry()["status"] == "open"                         # last agreement: Friday 15:00
+    f.frozen_pos = {}
+    for mm in (2, 7):
+        env.clock.to(at(MON, 11, mm))
+        assert LP.reconcile()["ok"] is False
+    assert env.s()["mismatch_day"] == "2026-12-07"
+    f.frozen_pos = None
+    env.clock.to(at(MON, 11, 12))
+    assert LP.reconcile()["ok"] is True
+    assert "Its real result stays unknown" in env.told[-1] and env.s()["agree_seen"]
+    row = settled_now(env)
+    assert row["unknown"] is True and row["stop_as"] == -25_801.75
+    assert "differed from the app's records on 2026-12-07" in row["note"]
 
 
 # ── afterwards: the expiry ────────────────────────────────────────────────────────────────────────────────────────────
@@ -1295,6 +1589,14 @@ def settled(env, S=None, closes=None, when=None):
         env.closes[EXP] = closes
     env.clock.to(when or at(EXP, 15, 45))
     return LP.settle_due()
+
+
+def settled_now(env, level=26_000.0):
+    """Book the structure at its expiry and return the row."""
+    env.closes[EXP] = [level] * 30
+    env.clock.to(at(EXP, 15, 45))
+    assert LP.settle_due() == [RID]
+    return env.state()["trades"][0]
 
 
 def test_a_condor_that_expires_between_its_sold_strikes_keeps_the_credit(env):
@@ -1443,16 +1745,29 @@ def test_a_structure_that_was_never_finished_is_booked_at_its_expiry_from_the_ap
 
 
 def stuck_on_the_expiry_day(env):
+    """Made up for the booking tests: a structure whose entry day IS its expiry day (the pilot sends orders on the
+    entry day only), with an order that stays open."""
     f = env.fake
     assert env.entry()["status"] == "open"
-    edit(env, lambda st: st["structures"][RID].update(status="needs_attention"))
+    edit(env, lambda st: st["structures"][RID].update(status="needs_attention", day=EXP.isoformat()))
     f.plan[(SC, "BUY")] = ["stuck"]                                # it stays open: no cancel goes through
     env.closes[EXP] = [26_000.0] * 30
     env.clock.to(at(EXP, 15, 20))
     LP.tick()
     assert LP._pending(env.s()) and env.s()["status"] == "needs_attention" and len(f.places()) == 5
     env.clock.to(at(EXP, 15, 29))
-    assert LP.settle_due() == [] and LP.tick() == {"worked": [(RID, "needs_attention")]} and len(f.places()) == 5
+    assert LP.settle_due() == [] and LP.tick() == {"worked": []} and len(f.places()) == 5
+    return f
+
+
+def stuck_on_the_entry_day(env):
+    """A real one: the entry is given up, the call sold must be bought back, and that order stays open (no cancel goes
+    through) until the exchange cancels it at the close."""
+    f = env.fake
+    f.plan[(SP, "SELL")] = ["rest"]
+    f.plan[(SC, "BUY")] = ["stuck"]
+    assert env.entry()["status"] == "needs_attention" and f.held() == {SC: -65, WC: 65, WP: 65}
+    assert LP._pending(env.s()) and LP._in_flight(env.s()) and len(f.open_orders()) == 1
     return f
 
 
@@ -1462,9 +1777,28 @@ def test_the_days_last_word_on_an_order_is_read_after_the_close(env):
     out = LP.minute()
     assert out["tick"] == {"worked": []} and out["settled"] == [RID]
     s, row = env.s(), env.state()["trades"][0]
-    assert s["legs"][0]["orders"][-1]["status"] == "CANCELLED" and "hands_off" not in s and s["status"] == "settled"
+    assert s["legs"][0]["orders"][-1]["status"] == "CANCELLED" and "unseen" not in s and s["status"] == "settled"
     assert row["gross"] == 1_153.75 and "unknown" not in row and "was not a finished structure" in row["note"]
     assert f.held() == {WC: 65, WP: 65, SC: -65, SP: -65} and f.violations == []
+
+
+def test_an_order_still_open_at_1529_is_read_after_the_close_and_the_structure_handed_over(env):
+    f = stuck_on_the_entry_day(env)
+    n = len(f.places())
+    for mm in range(1, 30):
+        env.clock.to(at(FRI, 15, mm, 30))
+        out = LP.minute()
+        assert "reconcile" not in out or out["reconcile"]["checked"] == 0, "not compared while its order is open"
+    assert len(f.places()) == n and "hands_off" not in env.s(), "nothing is sent while an order's fate is open"
+    env.clock.to(at(FRI, 15, 30, 30))
+    LP.minute()
+    s = env.s()
+    assert [o["status"] for leg in s["legs"] for o in leg["orders"]][-1:] and not LP._pending(s)
+    assert s["hands_off"] is True and "unseen" not in s and "its entry day is over" in s["attention"]
+    assert "NEEDS YOU" in env.told[-1] and s["agree_seen"], "and the comparison of the same minute found them equal"
+    row = settled_now(env)
+    assert row["gross"] == round((12.0 - 3.1 - 5.15) * 65, 2) and "unknown" not in row
+    assert "was not a finished structure at its expiry" in row["note"] and len(f.places()) == n and f.violations == []
 
 
 def test_an_order_whose_end_the_app_never_saw_makes_the_result_unknown(env):
@@ -1475,8 +1809,33 @@ def test_an_order_whose_end_the_app_never_saw_makes_the_result_unknown(env):
     s, row = env.s(), env.state()["trades"][0]
     assert s["hands_off"] is True and s["status"] == "settled" and "attention" not in s
     assert (row["unknown"], row["net"], row["stop_as"], row["S"]) == (True, 0.0, -25_801.75, 26_000.0)
-    assert "the result is unknown" in env.told[-1] and "never saw how one of its orders ended" in row["note"]
+    assert "the real result is unknown" in env.told[-1] and "never saw how one of its orders ended" in row["note"]
     assert LP.loss_room(env.state()) == 24_198.25 and len(f.places()) == 5
+
+
+@pytest.mark.parametrize("back", ["monday", "after the expiry"])
+def test_an_order_the_app_never_saw_end_on_the_entry_day(env, back):
+    """The app is down from 15:10 on the entry day with an order still open. Back on Monday the comparison finds the
+    account equal to the records, so the result is known; back only after the expiry, nothing was ever compared."""
+    f = stuck_on_the_entry_day(env)
+    n = len(f.places())
+    if back == "monday":
+        for mm in (0, 15, 16):
+            env.clock.to(at(MON, 9, mm, 30))
+            LP.minute()
+        s = env.s()
+        assert s["hands_off"] is True and s["unseen"] == [f"BUY 65 {SC} of 2026-12-04"] and s["agree_seen"]
+        assert "never saw how" in env.told[-1] and "NEEDS YOU" in env.told[-1]
+        row = settled_now(env)
+        assert "unknown" not in row and row["gross"] == round((12.0 - 3.1 - 5.15) * 65, 2)
+    else:
+        env.closes[EXP] = [26_000.0] * 30
+        env.clock.to(at(WED, 9, 0, 30))
+        assert LP.minute()["settled"] == [RID]
+        row = env.state()["trades"][0]
+        assert row["unknown"] is True and row["stop_as"] == -25_801.75
+        assert "never saw how one of its orders ended" in row["note"]
+    assert len(f.places()) == n and f.violations == []
 
 
 def test_nothing_held_and_nothing_at_the_broker_ends_a_structure_the_pilot_took_its_hands_off(env):
@@ -1849,7 +2208,7 @@ class Kite:
                                   "day": []},
                     "margins": {"net": 123_456.7, "available": {}},
                     "basket_order_margins": {"initial": {"total": 9.0}, "final": {"total": 54_321.0}},
-                    "trades": [{"order_id": 77, "exchange": "NFO", "tradingsymbol": "X", "product": "NRML",
+                    "trades": [{"order_id": 77, "trade_id": 5001, "exchange": "NFO", "tradingsymbol": "X", "product": "NRML",
                                 "transaction_type": "buy", "quantity": 65, "average_price": 2.5}],
                     "quote": {"NFO:X": {"last_price": 3.0, "timestamp": datetime(2026, 12, 4, 15, 0, 3),
                                         "depth": {"buy": [{"price": 2.95}], "sell": [{"price": 3.05}]}}},
@@ -1885,8 +2244,8 @@ def test_orders_leave_through_the_relay_and_everything_else_is_read_direct(monke
     assert b.orders() == [{"oid": "9001", "tag": "RPE0aa"}, {"oid": "9002", "tag": ""}]
     assert b.positions() == {("NFO", "X", "NRML"): -65, ("BFO", "X", "NRML"): 20}, "one row for each exchange"
     assert b.available() == 123_456.7 and b.basket_margin([{"a": 1}]) == 54_321.0
-    assert b.trades() == [{"oid": "77", "exchange": "NFO", "symbol": "X", "product": "NRML", "side": "BUY", "qty": 65,
-                           "price": 2.5}]
+    assert b.trades() == [{"oid": "77", "tid": "5001", "exchange": "NFO", "symbol": "X", "product": "NRML", "side": "BUY",
+                           "qty": 65, "price": 2.5}]
     q = b.quotes(["NFO:X"])["X"]
     assert (q["bid"], q["ask"], q["ltp"], q["ts"]) == (2.95, 3.05, 3.0, "2026-12-04 15:00:03")
     assert LP.quote_ok(q, at(FRI, 15, 0, 5)) is None
@@ -2399,21 +2758,19 @@ def test_a_position_under_the_same_name_on_another_exchange_or_product_is_not_th
         f.by_hand(name, "BUY", 65, f.book[name][1])
     for name in (WC, WP):
         f.by_hand(name, "SELL", 65, f.book[name][0])
-    clean = LP._outside(env.s())
-    assert clean is not None and clean[0] == round((-12.2 - 14.25 + 3.0 + 5.0) * 65, 2)
-    other = {"oid": "H900", "symbol": SC, "product": "NRML", "side": "BUY", "qty": 20, "price": 5.0, "day": f.today}
-    f.trades_.append(dict(other, exchange="BFO"))
-    f.trades_.append(dict(other, oid="H901", exchange="NFO", product="MIS"))
-    assert LP._outside(env.s()) == clean, "a trade on another exchange or in another product is not the structure's"
-    f.trades_.append(dict(other, oid="H902", exchange="NFO"))
-    assert LP._outside(env.s()) is None, "one in its own row is"
-    f.trades_.pop()
+    other = {"oid": "H900", "tid": "T900", "symbol": SC, "product": "NRML", "side": "BUY", "qty": 20, "price": 5.0,
+             "day": f.today}
+    f.trades_.append(dict(other, exchange="BFO"))                  # a trade on another exchange
+    f.trades_.append(dict(other, oid="H901", tid="T901", exchange="NFO", product="MIS"))    # ... in another product
     env.clock.to(at(MON, 11, 2))
-    LP.reconcile()
-    env.clock.to(at(MON, 11, 7))
+    assert LP.reconcile()["ok"] is True
+    assert sorted(t["oid"] for t in env.s()["outside"]) == ["H5", "H6", "H7", "H8"], "neither is the structure's"
+    env.clock.to(at(MON, 11, 8))
     LP.reconcile()
     row = env.state()["trades"][0]
     assert env.s()["status"] == "closed_outside" and "unknown" not in row and row["gross"] == round(-0.70 * 65, 2)
+    assert row["outside_trades"] == 4
+    assert f.pos[("BFO", SC, "NRML")] == 40 and f.pos[("NFO", WP, "MIS")] == 130 and len(f.places()) == 4
 
 
 def test_a_hand_close_on_the_entry_day_is_told_apart_from_the_pilots_own_trades(env):
@@ -2423,11 +2780,13 @@ def test_a_hand_close_on_the_entry_day_is_told_apart_from_the_pilots_own_trades(
     f.close_by_hand()
     env.clock.to(at(FRI, 15, 7))
     LP.reconcile()
-    env.clock.to(at(FRI, 15, 12))
+    assert env.s()["status"] == "open" and len(env.s()["outside"]) == 4, "the app's own four trades are not among them"
+    env.clock.to(at(FRI, 15, 13))
     LP.reconcile()
     row = env.state()["trades"][0]
-    assert env.s()["status"] == "closed_outside" and "unknown" not in row
+    assert env.s()["status"] == "closed_outside" and "unknown" not in row and row["outside_trades"] == 4
     assert row["gross"] == round((17.75 - 12.2 - 14.25 + 3.0 + 5.0) * 65, 2) == -45.5
+    assert (row["cost"], row["net"]) == (194.06, -239.56) and len(f.places()) == 4
 
 
 # ── exactly one program ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -2465,7 +2824,15 @@ def test_a_second_copy_of_the_app_sends_and_reads_nothing(env, monkeypatch):
         assert any("another program holds the pilot's lock file" in x for x in env.logs)
     # the other copy has ended: this one looks after the records again
     assert LP.gate("opt_wcfri", at(FRI, 15, 0, 5)) == "no_structure_open", "the lock is this copy's; the old structure is not ended"
-    assert LP.tick() == {"worked": [("REAL-opt_wcfri-20261203", "aborted")]} and f.names() == ["positions"]
+    assert LP.tick() == {"worked": []} and f.log == [], "an unfinished structure of an earlier day is handed over, not traded"
+    s = env.state()["structures"]["REAL-x"]
+    assert s["hands_off"] is True and s["status"] == "needs_attention" and "NEEDS YOU" in env.told[-1]
+    assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 1}
+    env.clock.to(at(FRI, 10, 6))
+    assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 1}
+    assert env.state()["structures"]["REAL-x"]["status"] == "aborted" and "it has ended" in env.told[-1]
+    assert env.state()["trades"] == [] and "place" not in f.names()
+    assert LP.gate("opt_wcfri", at(FRI, 15, 0, 5)) is None
     assert env.file.with_suffix(".lock").exists()
 
 
@@ -2523,20 +2890,44 @@ def test_records_that_cannot_be_read_are_said_once_a_day_and_nothing_is_sent(env
     assert len(env.told) == 5, "and again the next day"
 
 
-def test_a_difference_with_the_broker_is_said_to_the_owner_once_a_day(env):
+def test_a_hand_trade_is_said_once_and_an_option_left_without_its_cover_once_a_day(env):
     f = env.fake
     assert env.entry()["status"] == "open"
     f.by_hand(WC, "SELL", 65, 3.0)                                 # the owner sells one bought option
 
-    def said():
-        return [t for t in env.told if "differ from the app's records" in t]
+    def said(what):
+        return [t for t in env.told if what in t]
     for t in (at(FRI, 15, 12), at(FRI, 15, 17), at(FRI, 15, 22)):
         env.clock.to(t)
-        assert LP.reconcile()["ok"] is False
-    assert len(said()) == 1 and WC in said()[0] and "trades nothing on that" in said()[0] and len(f.places()) == 4
+        assert LP.reconcile()["ok"] is True, "the trade is on file: the records and the broker agree"
+    assert len(said("not among the orders the app knows")) == 1 and WC in said("not among the orders")[0]
+    assert len(said("WITHOUT ITS BOUGHT ONE (CE)")) == 1 and len(f.places()) == 4
     env.clock.to(at(MON, 9, 17))
     LP.reconcile()
-    assert len(said()) == 2 and env.s()["status"] == "open"
+    assert len(said("not among the orders the app knows")) == 1 and len(said("WITHOUT ITS BOUGHT ONE (CE)")) == 2
+    assert env.s()["status"] == "open" and not said("differ from the app's records") and len(f.places()) == 4
+
+
+def test_a_difference_with_the_broker_is_said_to_the_owner_once_a_day(env):
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    env.clock.to(at(FRI, 15, 57))
+    LP.reconcile()
+    f.fail["trades"] = -1                                           # the broker's trade list cannot be read
+    env.clock.to(at(MON, 9, 16))
+    f.by_hand(WC, "SELL", 65, 3.0)
+
+    def said():
+        return [t for t in env.told if "differ from the app's records" in t]
+    for t in (at(MON, 9, 17), at(MON, 9, 22), at(MON, 9, 27)):
+        env.clock.to(t)
+        assert LP.reconcile()["ok"] is False
+    assert len(said()) == 1 and WC in said()[0] and "sends nothing for this structure while they differ" in said()[0]
+    for t in (at(EXP, 9, 17), at(EXP, 9, 22)):
+        env.clock.to(t)
+        assert LP.reconcile()["ok"] is False
+    assert len(said()) == 2 and env.s()["status"] == "open" and len(f.places()) == 4
+    assert env.s()["mismatch_day"] == "2026-12-08" and "agree_seen" not in env.s()
 
 
 def test_the_owner_hears_each_kind_of_trouble_once_a_day(env):
@@ -2555,11 +2946,13 @@ def test_the_owner_hears_each_kind_of_trouble_once_a_day(env):
     env.clock.sleep(400)
     LP.tick()
     assert len(env.told) == 2 and env.s()["tries"] == 5
-    env.clock.to(at(MON, 9, 15))
-    LP.tick()
-    assert len(env.told) == 3 and "the kill switch is set" in env.told[2], "and again on a new day"
+    env.clock.to(at(MON, 9, 15))                                    # the next day it is the owner's, said once
+    assert LP.tick() == {"worked": []}
+    assert len(env.told) == 3 and "NEEDS YOU: its entry day is over and it is not finished" in env.told[2]
+    env.clock.to(at(MON, 9, 20))
+    assert LP.tick() == {"worked": []} and len(env.told) == 3
     assert f.violations == [] and f.held() == {SC: -65, WC: 65, WP: 65} and len(f.places()) == 13
-    assert len([e for e in env.state()["events"] if "NEEDS ATTENTION" in e["msg"]]) == 6, "every try is on file"
+    assert len([e for e in env.state()["events"] if "NEEDS ATTENTION" in e["msg"]]) == 5, "every try is on file"
 
 
 def test_a_way_out_that_stops_on_something_unforeseen_is_reported_and_tried_again(env, monkeypatch):
@@ -2607,7 +3000,8 @@ def test_a_look_is_as_old_as_the_brokers_answer(env):
     f.when["positions"] = [lambda: env.clock.sleep(40)]            # the broker takes 40 seconds to answer
     assert LP.reconcile()["ok"] is True
     assert env.state()["last_reconcile"]["t"] == "2026-12-04T15:07:40+05:30"
-    assert env.s()["agree_seen"] == "2026-12-04T15:07:40+05:30"
+    assert env.s()["agree_last"] == "2026-12-04T15:07:40+05:30"
+    assert env.s()["agree_seen"] == "2026-12-04T15:00:06+05:30", "since when: the entry's own last look"
     assert LP.reconcile(at(FRI, 15, 12))["ok"] is True, "a time the caller gives is kept"
     assert env.state()["last_reconcile"]["t"] == "2026-12-04T15:12:00+05:30"
 
@@ -2932,7 +3326,7 @@ def test_an_order_left_open_by_a_dead_process_is_cancelled_before_anything_else(
 def test_a_structure_is_called_flat_only_when_the_broker_shows_nothing_either(env):
     f = env.fake
     f.plan[(WC, "BUY")] = ["refuse:InputException"]                # the first order is refused: the app never held a thing
-    f.when["positions"] = [None, lambda: f.by_hand(WC, "BUY", 65, 3.1)]     # ... but the account shows the contract
+    f.when["positions"] = [None, None, lambda: f.by_hand(WC, "BUY", 65, 3.1)]   # ... but then the account shows the contract
     out = env.entry()
     assert out["status"] == "needs_attention" and len(f.places()) == 1, out
     s = env.s()
@@ -2956,13 +3350,27 @@ def test_the_way_out_itself_refuses_a_structure_the_pilot_took_its_hands_off(env
     assert s["status"] == "needs_attention"
 
 
-def test_a_way_out_that_runs_into_the_close_stops_there(env):
+def test_a_way_out_that_runs_into_1529_stops_there(env):
     f = stuck_with_a_sold_call(env, tries=9)
-    env.clock.to(at(MON, 15, 29, 15))                               # fifteen seconds before the pilot's day ends
+    env.clock.to(at(FRI, 15, 28, 45))                               # fifteen seconds before the pilot's last order time
     assert LP.tick() == {"worked": [(RID, "needs_attention")]}
-    assert len(f.places()) == 8, "one more try; the next would start after 15:29:30"
-    assert "the market is closed: the way out goes on at the next open" in env.s()["attention"]
+    assert len(f.places()) == 8, "one more try; the next would start after 15:29"
+    assert "it is 15:29 or later: no further order is sent today" in env.s()["attention"]
     assert f.open_orders() == [] and f.held() == {SC: -65, WC: 65, WP: 65} and f.violations == []
+    env.clock.to(at(FRI, 15, 29, 10))
+    assert LP.tick() == {"worked": []} and env.s()["hands_off"] is True and len(f.places()) == 8
+    assert "NEEDS YOU" in env.told[-1] and "no order of the pilot's can cross yours" in env.told[-1]
+
+
+@pytest.mark.parametrize("when", [(FRI, 15, 29, 0), (FRI, 15, 45), (MON, 9, 15), (MON, 12, 0), (EXP, 15, 0)])
+def test_from_1529_on_the_entry_day_the_pilot_never_sends_an_order_for_the_structure_again(env, when):
+    f = stuck_with_a_sold_call(env, tries=9)
+    env.clock.to(at(*when))
+    for _ in range(3):
+        LP.minute()
+        env.clock.sleep(60)
+    assert len(f.places()) == 7 and env.s()["hands_off"] is True and f.held() == {SC: -65, WC: 65, WP: 65}
+    assert sum("NEEDS YOU" in t for t in env.told) == 1
 
 
 def test_a_way_out_without_quotes_sends_nothing_and_is_tried_again(env):
@@ -2999,29 +3407,86 @@ def test_an_old_order_record_does_not_reopen_a_structure_that_has_ended(env):
 
 
 # ── the comparison with the broker ────────────────────────────────────────────────────────────────────────────────────
-def test_a_structure_with_an_order_of_unknown_fate_is_not_compared_with_the_broker(env):
-    f = env.fake
-    f.plan[(WC, "BUY")] = ["lost:ReadTimeout"]
-    assert env.entry()["status"] == "needs_attention" and LP._pending(env.s())
+def test_a_structure_whose_order_is_still_open_is_not_compared_with_the_broker(env):
+    stuck_on_the_entry_day(env)                                     # an order the app can follow has not ended
     env.clock.to(at(FRI, 15, 7))
     assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 0}
-    assert "agree_seen" not in env.s() and "gone_seen" not in env.s()
+    assert "agree_seen" not in env.s() and "gone_seen" not in env.s() and "diff_seen" not in env.s()
 
 
-def test_an_agreement_seen_earlier_is_forgotten_at_the_first_difference(env):
+@pytest.mark.parametrize("how", ["lost", "ghost"])
+def test_an_order_without_a_number_is_looked_for_in_the_positions_and_the_days_trades(env, how):
+    """The answer to an order never came, so the app has no number to follow it by. What it traded can only be found in
+    the broker's positions and trade list: such a structure IS compared."""
+    f = env.fake
+    f.hide_s = 10 ** 9                                              # ... and it never shows up under its tag either
+    f.plan[(WC, "BUY")] = [f"{how}:ReadTimeout"]
+    assert env.entry()["status"] == "needs_attention"
+    assert LP._pending(env.s()) and not LP._in_flight(env.s()) and len(f.places()) == 1
+    env.clock.to(at(FRI, 15, 7))
+    assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 1}
+    s = env.s()
+    if how == "lost":                                               # it never reached the exchange
+        assert not s.get("outside") and f.held() == {} and len(env.told) == 1
+    else:                                                           # it was filled: found, with its price
+        assert [(t["side"], t["qty"], t["symbol"], t["price"]) for t in s["outside"]] == [("BUY", 65, WC, 3.1)]
+        assert "not among the orders the app knows: BUY 65 " + WC + " at 3.10" in env.told[-1] and f.held() == {WC: 65}
+    assert s["agree_seen"] and len(f.places()) == 1
+    for mm in range(8, 31):                                         # nothing more is sent, today or later
+        env.clock.to(at(FRI, 15, mm, 30))
+        LP.minute()
+    env.clock.to(at(MON, 9, 15, 30))
+    LP.minute()
+    s = env.s()
+    assert s["hands_off"] is True and s["unseen"] == [f"BUY 65 {WC} of 2026-12-04"] and len(f.places()) == 1
+    for mm in (17, 22, 27):
+        env.clock.to(at(MON, 9, mm, 30))
+        LP.minute()
+    if how == "lost":
+        s = env.s()
+        assert s["status"] == "aborted" and env.state()["trades"] == [] and "it has ended" in env.told[-1]
+    else:
+        row = settled_now(env)
+        assert "unknown" not in row and row["gross"] == round(-3.1 * 65, 2) and row["outside_trades"] == 1
+
+
+def test_a_hand_sale_and_its_buy_back_are_both_counted_and_leave_no_doubt(env):
     f = env.fake
     assert env.entry()["status"] == "open"
     for mm in (7, 12):
         env.clock.to(at(FRI, 15, mm))
         LP.reconcile()
-        assert env.s()["agree_seen"] == "2026-12-04T15:07:00+05:30", "since when"
+        assert env.s()["agree_seen"] == "2026-12-04T15:00:06+05:30", "since when"
     f.by_hand(WC, "SELL", 65, 3.0)
     env.clock.to(at(FRI, 15, 17))
-    assert LP.reconcile()["ok"] is False and "agree_seen" not in env.s()
+    assert LP.reconcile()["ok"] is True and len(env.s()["outside"]) == 1
+    assert "it is yours now" in env.told[-2] and "WITHOUT ITS BOUGHT ONE (CE)" in env.told[-1]
     f.by_hand(WC, "BUY", 65, 3.1)                                   # the owner buys it back
     env.clock.to(at(FRI, 15, 22))
-    assert LP.reconcile()["ok"] is True and env.s()["agree_seen"] == "2026-12-04T15:22:00+05:30"
-    assert env.s()["mismatch_day"] == "2026-12-04", "that a difference was seen stays on file"
+    assert LP.reconcile()["ok"] is True and len(env.s()["outside"]) == 2
+    s = env.s()
+    assert s["agree_seen"] == "2026-12-04T15:00:06+05:30" and "mismatch_day" not in s and "unequal" not in s
+    assert f"BUY 65 {WC} at 3.10. The app counts them in its result." in env.told[-1]
+    row = settled_now(env)
+    assert "unknown" not in row and row["gross"] == round(1_153.75 - 0.1 * 65, 2) == 1_147.25
+    assert row["outside_trades"] == 2 and row["note"] == "trades made outside the app are counted in it: check the contract note"
+    assert abs(row["cost"] - charges((3.1 + 5.15 + 3.1) * 65, (12.0 + 14.0 + 3.0) * 65, 6)) < 0.06
+    assert len(f.places()) == 4, "and the pilot never traded the structure again"
+
+
+def test_a_sale_and_its_buy_back_between_two_looks_are_found_in_the_days_trades(env):
+    """The positions look the same before and after; only the broker's trade list shows what happened."""
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    env.clock.to(at(MON, 10, 0))
+    f.by_hand(SP, "BUY", 65, 20.0)                                  # the sold put bought back ...
+    f.by_hand(SP, "SELL", 65, 16.0)                                 # ... and sold again 4 rupees lower
+    env.clock.to(at(MON, 10, 2))
+    assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 1}
+    assert len(env.s()["outside"]) == 2 and "not among the orders the app knows" in env.told[-1]
+    assert not any("WITHOUT ITS BOUGHT ONE" in t for t in env.told)
+    row = settled_now(env)
+    assert "unknown" not in row and row["gross"] == round(1_153.75 - 4.0 * 65, 2) and row["outside_trades"] == 2
 
 
 def test_after_its_expiry_a_structure_is_not_compared_and_never_called_closed_by_hand(env):
@@ -3047,25 +3512,34 @@ def test_an_expiry_is_not_booked_while_an_order_of_the_structure_has_not_ended_i
     assert LP.minute()["settled"] == [RID] and "unknown" not in env.state()["trades"][0]
 
 
-def test_a_difference_seen_after_the_hands_were_taken_off_makes_the_result_unknown_even_if_it_went_away(env):
+@pytest.mark.parametrize("looks", ["one on monday", "every minute"])
+def test_a_difference_seen_after_the_hands_were_taken_off_makes_the_result_unknown_even_if_it_went_away(env, looks):
     f = env.fake
     f.hide_s = 10 ** 9
     f.plan[(SC, "SELL")] = ["ghost:ReadTimeout"]                   # sold, and the app never learned it
     assert env.entry()["status"] == "needs_attention" and f.held() == {SC: -65, WC: 65, WP: 65}
     env.clock.to(at(MON, 9, 15))
     LP.tick()
-    env.clock.to(at(MON, 9, 17))
-    assert LP.reconcile()["ok"] is False
+    assert env.s()["hands_off"] is True and env.s()["unseen"] == [f"SELL 65 {SC} of 2026-12-04"]
+    if looks == "one on monday":
+        env.clock.to(at(MON, 9, 17))
+        assert LP.reconcile()["ok"] is False
+    else:
+        for mm in range(16, 20):
+            env.clock.to(at(MON, 9, mm, 30))
+            LP.minute()
+        assert env.s()["mismatch_day"] == "2026-12-07" and "differ from the app's records" in env.told[-1]
+    env.clock.to(at(MON, 15, 50))
     f.by_hand(SC, "BUY", 65, 12.2)                                  # the owner buys the call back in the broker's app
     env.clock.to(at(EXP, 9, 17))
     assert LP.reconcile()["ok"] is True
     s = env.s()
-    assert s["hands_off"] is True and s["agree_seen"] and s["mismatch_day"] == "2026-12-07"
-    env.closes[EXP] = [26_000.0] * 30
-    env.clock.to(at(EXP, 15, 45))
-    assert LP.settle_due() == [RID]
-    row = env.state()["trades"][0]
+    assert s["hands_off"] is True and s["agree_seen"]
+    assert s["mismatch_day"] == ("2026-12-08" if looks == "one on monday" else "2026-12-07")
+    assert "Its real result stays unknown" in env.told[-1]
+    row = settled_now(env)
     assert row["unknown"] is True and row["net"] == 0.0 and row["stop_as"] == -25_801.75, "a sale and a purchase it never saw"
+    assert len(f.places()) == 3
 
 
 def test_an_agreement_seen_before_an_order_of_unknown_fate_says_nothing_about_afterwards(env):
@@ -3090,11 +3564,24 @@ def test_an_agreement_seen_before_an_order_of_unknown_fate_says_nothing_about_af
 
 def test_an_unfinished_structure_is_valued_leg_by_leg_at_what_each_leg_really_holds(env):
     stuck_with_a_sold_call(env)
+    env.clock.to(at(FRI, 15, 29, 30))
+    LP.minute()                                                    # handed over, and the broker shows what the records say
+    assert env.s()["hands_off"] is True and env.s()["agree_seen"] == "2026-12-04T15:29:30+05:30"
     env.closes[EXP] = [25_300.0] * 30                              # the put that was never sold would be 300 in the money
     env.clock.to(at(EXP, 15, 45))
     assert LP.settle_due() == [RID]
     row = env.state()["trades"][0]
-    assert row["S"] == 25_300.0 and row["gross"] == round((12.0 - 3.1 - 5.15) * 65, 2) == 243.75
+    assert row["S"] == 25_300.0 and row["gross"] == round((12.0 - 3.1 - 5.15) * 65, 2) == 243.75 and "unknown" not in row
+
+
+def test_an_unfinished_structure_that_was_never_compared_with_the_broker_is_booked_as_unknown(env):
+    stuck_with_a_sold_call(env)
+    env.closes[EXP] = [25_300.0] * 30
+    env.clock.to(at(EXP, 15, 45))                                   # the app was down from the entry to the expiry
+    assert LP.settle_due() == [RID]
+    row = env.state()["trades"][0]
+    assert (row["unknown"], row["net"], row["stop_as"]) == (True, 0.0, -25_801.75)
+    assert "were not seen to equal the app's records at the last look" in row["note"]
 
 
 def test_after_the_purchases_the_total_loss_budget_is_checked_again_too(env):
