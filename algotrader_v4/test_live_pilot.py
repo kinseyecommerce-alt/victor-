@@ -135,6 +135,7 @@ class Fake:
       ghost_rest:Name  exception Name; the order exists and rests
       late           rests; a cancel comes too late: it fills completely instead
       stuck          rests; every cancel fails; it stays open until release() or the end of the day
+      slow           rests; a cancel is accepted and the exchange confirms it four seconds later
       crash          the process dies before the answer; the order exists and fills
       crash_lost     the process dies; no order exists"""
 
@@ -283,6 +284,9 @@ class Fake:
             raise OrderException("made up: the order was just filled")
         if o["mode"] == "stuck":
             raise NetworkException("made up: the cancel did not go through")
+        if o["mode"] == "slow":
+            o.setdefault("cancel_at", self.clock.m + 4)
+            return
         o["status"] = "CANCELLED"
 
     def release(self):
@@ -299,6 +303,8 @@ class Fake:
         o = self.orders_[oid]
         if o["day"] != self.today:
             raise DataException("made up: no such order today")
+        if o["status"] == "OPEN" and self.clock.m >= o.get("cancel_at", float("inf")):
+            o["status"] = "CANCELLED"                 # the exchange has confirmed the slow cancel
         if o["status"] == "OPEN" and o["mode"] != "stuck" and self.drift and self.rnd.random() < self.drift:
             left = o["qty"] - o["filled"]             # the market came to the resting order between two looks
             self._fill(o, self.rnd.choice([left, max(1, left // 2)]), o["limit"])
@@ -442,6 +448,7 @@ def test_switched_off_it_touches_nothing(env, monkeypatch):
     assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 0} and LP.connection_test() == {"ran": False}
     assert env.fake.log == [] and not env.file.exists() and env.told == []
     st = LP.status()
+    assert not env.file.with_suffix(".lock").exists(), "not even the lock file"
     assert st["enabled"] is False and st["structures"] == [] and st["real_net_total"] == 0.0 and st["listed"] == []
 
 
@@ -2615,3 +2622,587 @@ def test_the_minute_job_reads_the_clock_again_after_a_way_out(env):
     out = LP.minute()
     assert out["tick"] == {"worked": [[RID, "aborted"]]} and env.clock.t > at(FRI, 15, 2) and f.held() == {}
     assert out["reconcile"] == {"ok": True, "diffs": [], "checked": 0}, "15:02 by the clock once the way out is done"
+
+
+# ── the same review, second part: what a fault-planting run found untested ────────────────────────────────────────────
+REAL_SEBI_STATE, REAL_TELL = LP._sebi_state, LP._tell             # the env fixture replaces both
+SECRET, RELAY_HOST, FIXED = "S3cretPw99", "13.200.10.21", "13.200.10.20"
+RELAY = f"http://relay:{SECRET}@{RELAY_HOST}:8888"
+
+
+def litter(env):
+    return [p.name for p in env.file.parent.iterdir() if p.name.startswith(".live_pilot.")]
+
+
+def stuck_with_a_sold_call(env, tries=3):
+    """An entry that ends with the call sold, both bought options held and nothing that buys the call back."""
+    f = env.fake
+    f.plan[(SP, "SELL")] = ["rest"]
+    f.plan[(SC, "BUY")] = ["rest"] * tries
+    assert env.entry()["status"] == "needs_attention" and f.held() == {SC: -65, WC: 65, WP: 65}
+    assert len(f.places()) == 7
+    return f
+
+
+# ── nothing of the relay or the fixed address, by any door ────────────────────────────────────────────────────────────
+def test_what_is_hidden_the_fixed_address_the_relays_host_its_password_and_its_whole_address(monkeypatch):
+    monkeypatch.setattr(settings, "kite_static_ip", FIXED)
+    monkeypatch.setattr(settings, "live_pilot_proxy", "")
+    assert LP._scrub(f"from {FIXED} to {RELAY_HOST}") == f"from *** to {RELAY_HOST}", "the fixed address alone"
+    monkeypatch.setattr(settings, "kite_static_ip", "")
+    monkeypatch.setattr(settings, "live_pilot_proxy", RELAY)
+    assert LP._scrub(f"cannot connect to {RELAY_HOST}") == "cannot connect to ***", "the relay's host alone"
+    assert LP._scrub(f"wrong password {SECRET}!") == "wrong password ***!"
+    assert LP._scrub(f"proxy {RELAY} is down") == "proxy *** is down", "the whole address: its user name and port too"
+    assert LP._scrub(f"from {FIXED}") == f"from {FIXED}", "no fixed address is set now"
+    monkeypatch.setattr(settings, "kite_static_ip", FIXED)
+    assert LP._scrub(f"{FIXED} {RELAY_HOST} {SECRET} {RELAY}") == "*** *** *** ***"
+    assert LP._clean({"a": [RELAY, {"b": (FIXED, 3)}], "c": None}) == {"a": ["***", {"b": ["***", 3]}], "c": None}
+    monkeypatch.setattr(settings, "live_pilot_proxy", "http://u:abc@h:1")     # parts under four characters are left alone
+    assert LP._scrub("abc u h") == "abc u h" and LP._scrub("see http://u:abc@h:1") == "see ***"
+
+
+@pytest.mark.parametrize("n", [120, 160, 200, 240, 300])
+def test_a_text_is_hidden_first_and_cut_afterwards(monkeypatch, n):
+    monkeypatch.setattr(settings, "kite_static_ip", FIXED)
+    monkeypatch.setattr(settings, "live_pilot_proxy", RELAY)
+    for secret in (SECRET, RELAY_HOST, FIXED, RELAY):
+        for cut in range(1, len(secret)):                           # where a cut made first would split the secret
+            text = "a" * (n - cut) + secret + "b" * 40
+            for out in (LP._short(text, n), LP._err(RuntimeError(text), n)[len("RuntimeError: "):]):
+                assert len(out) <= n and set(out) <= set("a*b"), (secret, cut, out[-20:])
+
+
+def test_a_password_that_a_cut_would_split_never_reaches_the_records(env, monkeypatch):
+    monkeypatch.setattr(settings, "live_pilot_proxy", RELAY)
+    f = env.fake
+    f.fail_text = "x" * 115 + (SECRET + "x" * 30) * 4              # it sits across characters 120, 160, 200 and 240
+    assert all(f.fail_text[n - 5:n + 5] == SECRET for n in (120, 160, 200, 240))
+    f.plan[(WP, "BUY")] = ["lost:ProxyError"]
+    out = env.entry()
+    assert out["status"] == "needs_attention"
+    f.fail["cancel"] = f.fail["order"] = f.fail["positions"] = f.fail["quotes"] = 3
+    for t in (at(FRI, 15, 5), at(MON, 9, 15), at(MON, 9, 40)):
+        env.clock.to(t)
+        LP.minute()
+    f.fail["trades"] = f.fail["available"] = f.fail["listed"] = -1
+    everything = json.dumps([out, LP.status(), env.told, env.logs, env.file.read_text(), LP.minute()])
+    assert "S3cr" not in everything and "***" in everything
+
+
+def test_every_door_a_text_leaves_by_hides_the_secrets(env, monkeypatch):
+    import alerts
+    monkeypatch.setattr(settings, "live_pilot_proxy", RELAY)
+    st = LP._empty()                                                # an event: the state file and the log
+    LP._event(st, f"relay {RELAY} refused")
+    assert st["events"][-1]["msg"] == "relay *** refused" and SECRET not in "".join(env.logs)
+    sent = []                                                       # a message to the owner
+    monkeypatch.setattr(alerts, "send_now", lambda text: sent.append(text))
+    REAL_TELL(f"password {SECRET} at {RELAY_HOST}")
+    assert sent == ["REAL MONEY: password *** at ***"]
+    monkeypatch.setattr(alerts, "send_now", lambda text: 1 / 0)
+    REAL_TELL("a message that cannot be sent stops nothing")
+    try:                                                            # a traceback
+        raise RuntimeError(f"cannot connect to proxy {RELAY}")
+    except RuntimeError:
+        LP._trace(f"made up: {FIXED}")
+    assert "Traceback" in env.logs[-1] and "made up: ***" in env.logs[-1] and "proxy ***" in env.logs[-1]
+    assert SECRET not in env.logs[-1] and FIXED not in env.logs[-1]
+    o = {"status": "SENT", "oid": "1", "tag": "t", "filled": 0}     # the broker's own words about an order
+    words = {"status": "REJECTED", "filled": 0, "avg": 0.0, "msg": f"refused for {FIXED} " + "x" * 400}
+    monkeypatch.setattr(LP, "_broker", SimpleNamespace(order=lambda oid: words))
+    LP._read(o)
+    assert o["status"] == "REJECTED" and o["msg"].startswith("refused for *** xxx") and len(o["msg"]) == 300
+    monkeypatch.setattr(LP, "_broker", env.fake)
+    # what the entry hands back, and the status page, whatever is on file
+    assert LP.mirror_entry("opt_wcfri", f"gid-{SECRET}")["paper_gid"] == "gid-***"
+    put(env, events=[{"t": "2026-12-04T15:00:00+05:30", "msg": f"written before the relay was set: {RELAY_HOST}",
+                      "error": False}], tests={"2026-12-03:cancel": {"ok": False, "summary": f"proxy {RELAY}"}})
+    page = json.dumps(LP.status())
+    assert SECRET not in page and RELAY_HOST not in page and FIXED not in page and page.count("***") >= 2
+
+
+# ── the app's own kill switch and its own request limiter ─────────────────────────────────────────────────────────────
+def test_the_kill_switch_is_the_apps_own_and_one_that_cannot_be_read_counts_as_set(env, monkeypatch):
+    import sebi_compliance as sebi
+    monkeypatch.setattr(LP, "_sebi_state", REAL_SEBI_STATE)
+    assert LP._sebi_state() == sebi.sebi_compliance.status()["state"]
+    box = {}
+
+    def status():
+        if isinstance(box["answer"], Exception):
+            raise box["answer"]
+        return box["answer"]
+    monkeypatch.setattr(sebi.sebi_compliance, "status", status)
+    box["answer"] = {"state": "ACTIVE"}
+    assert LP._sebi_state() == "ACTIVE" and LP.gate("opt_wcfri") is None
+    for answer in ({"state": "KILLED"}, {"state": "PAUSED"}, {}, {"State": "ACTIVE"}, {"state": None}, RuntimeError("x")):
+        box["answer"] = answer
+        assert LP._sebi_state() != "ACTIVE" and LP.gate("opt_wcfri") == "kill_switch_clear", answer
+    box["answer"] = {"state": "KILLED"}
+    leg = {"i": 0, "symbol": WC, "exchange": "NFO", "product": "NRML", "orders": []}
+    with pytest.raises(LP.PilotError, match="the kill switch is set: no real order is sent"):
+        LP._send(LP._empty(), leg, "BUY", 65, 3.2, "entry")
+    assert env.fake.log == [] and leg["orders"] == []
+
+
+def test_every_request_to_the_broker_takes_its_turn_at_the_apps_own_limiter(monkeypatch):
+    import kite_client as KC
+    turns, direct = [], Kite()
+    monkeypatch.setattr(KC, "_rest_bucket", SimpleNamespace(acquire=lambda: turns.append(1)))
+    monkeypatch.setattr(KC.kite_client, "ensure_session", lambda: direct)
+    monkeypatch.setattr(settings, "live_pilot_proxy", "")
+    b = LP.Broker()
+    calls = [lambda: b.quotes(["NFO:X"]), lambda: b.place("X", "NFO", "BUY", 65, "NRML", 3.2, "t"), lambda: b.cancel("9001"),
+             lambda: b.order("9001"), b.orders, b.positions, b.trades, b.available, lambda: b.basket_margin([{"a": 1}])]
+    for i, call in enumerate(calls, 1):
+        call()
+        assert len(turns) == i, "one turn for each request"
+    assert [c[0] for c in direct.calls] == ["quote", "place_order", "cancel_order", "order_history", "orders", "positions",
+                                            "trades", "margins", "basket_order_margins"]
+
+
+# ── the records on the disk ───────────────────────────────────────────────────────────────────────────────────────────
+def test_the_records_are_written_whole_or_not_at_all(env, monkeypatch):
+    put(env, trades=[{"day": "2026-11-27", "net": -1.0}])
+    st, seen = LP._load(), []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda fd: (seen.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(os, "replace", lambda a, b: (seen.append("replace"), real_replace(a, b))[1])
+    st["events"].append({"t": "x", "msg": "one more", "error": False})
+    LP._save(st)
+    assert seen == ["fsync", "replace", "fsync"], "on the disk before it takes the old file's place; then the name"
+    assert env.state()["events"][-1]["msg"] == "one more" and litter(env) == []
+    good = env.file.read_text()                                     # a write that fails half-way: the old file, no litter
+    st["bad"] = object()                                            # cannot be written as JSON
+    with pytest.raises(TypeError):
+        LP._save(st)
+    del st["bad"]
+
+    def full(a, b):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(os, "replace", full)
+    with pytest.raises(OSError):
+        LP._save(st)
+    assert env.file.read_text() == good and json.loads(good)["trades"] == [{"day": "2026-11-27", "net": -1.0}]
+    assert litter(env) == []
+
+
+def disk_full(monkeypatch, fails):
+    """LP._save raises "no space left" at the calls for which fails(n) is true (n = 1 for the first)."""
+    real, n = LP._save, [0]
+
+    def save(st):
+        n[0] += 1
+        if fails(n[0]):
+            raise OSError(28, "No space left on device")
+        real(st)
+    monkeypatch.setattr(LP, "_save", save)
+    return n
+
+
+def test_an_order_that_cannot_be_put_on_file_is_not_sent(env, monkeypatch):
+    f = env.fake
+    disk_full(monkeypatch, lambda n: n == 2)                        # the write right before the first order
+    out = env.entry()
+    assert out["status"] == "aborted" and "place" not in f.names(), out
+    assert "the state file cannot be written" in out["reason"] and "no real order is sent" in out["reason"]
+    assert all(leg["orders"] == [] for leg in env.s()["legs"]) and env.state()["orders_by_day"] == {"2026-12-04": 0}
+    assert "No real position is left" in env.told[-1] and LP.gate("opt_wcfri") == "first_try_today"
+
+
+def test_a_disk_that_fills_after_an_order_left_does_not_stop_the_order_from_being_followed(env, monkeypatch):
+    f = env.fake
+    f.plan[(WC, "BUY")] = ["rest"]
+    with monkeypatch.context() as m:
+        disk_full(m, lambda n: n >= 3)                              # from the write after the first order on
+        out = env.entry()
+    assert out["status"] == "error" and "OSError" in out["reason"], out
+    assert f.names().count("cancel") == 1 and f.open_orders() == [] and f.held() == {}, "followed and cancelled all the same"
+    assert any("the order in flight is still followed" in x for x in env.logs)
+    assert "the real entry stopped on an error (OSError" in env.told[-1]
+    assert env.s()["legs"][2]["orders"][0]["status"] == "SENDING", "the last thing that could be written"
+    env.clock.sleep(60)                                             # there is room again: the next minute puts it right
+    assert LP.tick() == {"worked": [(RID, "aborted")]} and len(f.places()) == 1
+    o = env.s()["legs"][2]["orders"][0]
+    assert o["status"] == "CANCELLED" and o["oid"] == "260000001" and env.s()["status"] == "aborted"
+
+
+def test_no_real_entry_starts_when_nothing_can_be_written_beside_the_records(env, monkeypatch):
+    assert LP._writable() is True and litter(env) == [], "the try leaves nothing behind"
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(tempfile, "mkstemp", full)
+    assert LP._writable() is False and LP.gate("opt_wcfri") == "state_writable"
+    out = env.entry()
+    assert out["reason"] == "state_writable" and env.fake.log == [] and not env.file.exists()
+    assert env.told == ["opt_wcfri: no real entry today (state_writable)"]
+
+
+def test_the_brokers_answer_to_an_order_is_on_file_before_the_order_is_followed(env):
+    f, before, after = env.fake, [], []
+    f.when["place"] = [lambda: before.append(env.s()["legs"][2]["orders"])]     # the file when the first order leaves ...
+    f.when["order"] = [lambda: after.append(env.s()["legs"][2]["orders"])]      # ... and at the first look at it
+    assert env.entry()["status"] == "open"
+    assert [(o["status"], o["oid"]) for o in before[0]] == [("SENDING", "")] and before[0][0]["tag"].startswith("RPE2")
+    assert [(o["status"], o["oid"], o["filled"]) for o in after[0]] == [("SENT", "260000001", 0)]
+
+
+# ── limits and settings that cannot be read ───────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("name,why", [("live_pilot_max_loss", "max_loss"), ("live_pilot_day_loss_stop", "day_loss_stop"),
+                                      ("live_pilot_total_loss_stop", "total_loss_stop")])
+@pytest.mark.parametrize("value", ["abc", None, "", float("nan"), 0, -5_000.0])
+def test_a_limit_that_cannot_be_read_allows_nothing(env, monkeypatch, name, why, value):
+    monkeypatch.setattr(settings, name, value)
+    assert not LP._limit(name) > 0
+    out = env.entry()
+    assert out["status"] == "skipped" and out["reason"].startswith(why), out
+    assert env.fake.places() == []
+
+
+@pytest.mark.parametrize("value,ok", [
+    ("", True), ("   ", True), ("http://u:pw@13.200.10.21:8888", True), ("https://u:pw@relay.example:443", True),
+    ("http://13.200.10.21:8888", True), ("http://u:pw@13.200.10.21:8888/", True),
+    ("# set on the server only", False), ("13.200.10.21:8888", False), ("http://host", False),
+    ("http://host:8888/path", False), ("http://ho st:1", False), ("socks5://h:1", False), ("http://h:1?x=1", False),
+    ("http://h:1#x", False), ("http://:8888", False), ("http://h:port", False), ("http://h:99999", False)])
+def test_the_relays_address_is_empty_or_a_whole_address(env, monkeypatch, value, ok):
+    monkeypatch.setattr(settings, "live_pilot_proxy", value)
+    assert LP._relay_ok() is ok and LP.status()["relay_address_ok"] is ok
+    assert LP.gate("opt_wcfri") == (None if ok else "relay_address")
+    monkeypatch.setattr(settings, "live_pilot_test", "2026-12-04:cancel")
+    env.clock.t = at(FRI, 10, 0)
+    assert (LP.test_due() is not None) is ok, "no connection test through an address that is none"
+
+
+def test_the_example_settings_file_leaves_the_pilot_off_and_reads_no_comment_as_a_value():
+    from dotenv import dotenv_values
+    example = Path(LP.__file__).with_name(".env.example")
+    values = dotenv_values(example)
+    assert [k for k, v in values.items() if v and v.lstrip().startswith("#")] == [], \
+        "a comment behind an empty value is read as the value: it stands on its own line"
+    s = Settings(_env_file=example)
+    assert s.live_pilot_enabled is False and s.trading_mode == "PAPER"
+    assert [s.live_pilot_strategies, s.live_pilot_until, s.live_pilot_proxy, s.live_pilot_test, s.kite_static_ip] == [""] * 5
+    assert (s.live_pilot_lots, s.live_pilot_max_loss, s.live_pilot_day_loss_stop, s.live_pilot_total_loss_stop) \
+        == (1, 30_000.0, 25_000.0, 50_000.0)
+    assert {k for k in values if k.startswith("LIVE_PILOT_")} == {
+        k.upper() for k in Settings.model_fields if k.startswith("live_pilot_")}, "every setting of the pilot is listed"
+
+
+# ── orders ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("qty,limit", [(0, 3.2), (-65, 3.2), (65, 0.0), (65, -1.0), (65, float("nan"))])
+def test_an_order_for_nothing_or_at_no_price_is_never_sent(env, qty, limit):
+    st = LP._empty()
+    leg = {"i": 0, "symbol": WC, "exchange": "NFO", "product": "NRML", "orders": []}
+    with pytest.raises(LP.PilotError, match="no order for"):
+        LP._send(st, leg, "BUY", qty, limit, "entry")
+    assert env.fake.log == [] and leg["orders"] == [] and st["orders_by_day"] == {} and not env.file.exists()
+
+
+def test_a_cancel_the_exchange_confirms_a_few_seconds_later_is_waited_for(env):
+    f = env.fake
+    f.plan[(WC, "BUY")] = ["slow"]                                  # it rests; its cancel takes four seconds
+    out = env.entry()
+    assert out["status"] == "aborted" and "CANCELLED, 0 of 65" in out["reason"], out
+    assert env.s()["legs"][2]["orders"][0]["status"] == "CANCELLED" and f.names().count("cancel") == 1
+    assert f.open_orders() == [] and f.held() == {} and len(f.places()) == 1
+    assert "No real position is left" in env.told[-1] and "NEEDS ATTENTION" not in "".join(env.told)
+
+
+def test_an_order_left_open_by_a_dead_process_is_cancelled_before_anything_else(env):
+    f = env.fake
+    f.plan[(WC, "BUY")] = ["rest"]
+
+    def die():
+        raise Crash()
+    f.when["order"] = [die]                                         # the process dies while the order rests
+    with pytest.raises(Crash):
+        env.entry()
+    assert len(f.open_orders()) == 1 and env.s()["status"] == "opening"
+    assert env.s()["legs"][2]["orders"][0]["status"] == "SENT"
+    env.clock.sleep(60)
+    assert LP.tick() == {"worked": [(RID, "aborted")]}
+    assert f.open_orders() == [] and f.held() == {} and len(f.places()) == 1 and f.names().count("cancel") == 1
+    assert env.s()["legs"][2]["orders"][0]["status"] == "CANCELLED" and "was undone" in env.told[-1]
+
+
+# ── the way out ───────────────────────────────────────────────────────────────────────────────────────────────────────
+def test_a_structure_is_called_flat_only_when_the_broker_shows_nothing_either(env):
+    f = env.fake
+    f.plan[(WC, "BUY")] = ["refuse:InputException"]                # the first order is refused: the app never held a thing
+    f.when["positions"] = [None, lambda: f.by_hand(WC, "BUY", 65, 3.1)]     # ... but the account shows the contract
+    out = env.entry()
+    assert out["status"] == "needs_attention" and len(f.places()) == 1, out
+    s = env.s()
+    assert "differ from the app's records" in s["attention"]
+    assert s["broker_diff"] == [{"symbol": WC, "app": 0, "broker": 65}]
+    assert f.held() == {WC: 65}, "the pilot trades nothing it has no record of"
+
+
+def test_the_way_out_itself_refuses_a_structure_the_pilot_took_its_hands_off(env):
+    f = env.fake
+    f.hide_s = 10 ** 9
+    f.plan[(SC, "SELL")] = ["ghost:ReadTimeout"]                   # sold, and the app never learned it
+    env.entry()
+    env.clock.to(at(MON, 9, 15))
+    LP.tick()
+    st = LP._load()
+    s = st["structures"][RID]
+    assert s["hands_off"] is True
+    n, before = len(f.log), env.file.read_text()
+    assert LP._flatten(st, s) is False and len(f.log) == n and env.file.read_text() == before
+    assert s["status"] == "needs_attention"
+
+
+def test_a_way_out_that_runs_into_the_close_stops_there(env):
+    f = stuck_with_a_sold_call(env, tries=9)
+    env.clock.to(at(MON, 15, 29, 15))                               # fifteen seconds before the pilot's day ends
+    assert LP.tick() == {"worked": [(RID, "needs_attention")]}
+    assert len(f.places()) == 8, "one more try; the next would start after 15:29:30"
+    assert "the market is closed: the way out goes on at the next open" in env.s()["attention"]
+    assert f.open_orders() == [] and f.held() == {SC: -65, WC: 65, WP: 65} and f.violations == []
+
+
+def test_a_way_out_without_quotes_sends_nothing_and_is_tried_again(env):
+    f = stuck_with_a_sold_call(env)
+    f.fail["quotes"] = -1
+    env.clock.sleep(61)
+    assert LP.tick() == {"worked": [(RID, "needs_attention")]}
+    s = env.s()
+    assert "no quotes for the way out (made up: quotes failed): nothing is sent" in s["attention"] and s["tries"] == 2
+    assert len(f.places()) == 7 and not any("Traceback" in x for x in env.logs)
+    f.fail["quotes"] = 0
+    env.clock.sleep(121)
+    assert LP.tick() == {"worked": [(RID, "aborted")]} and f.held() == {} and f.violations == []
+
+
+def test_after_its_expiry_a_way_out_is_never_tried(env):
+    f = stuck_with_a_sold_call(env)
+    n = len(f.log)
+    env.clock.to(at(WED, 9, 30))                                    # the day after the expiry; no level to book it at yet
+    assert LP.tick() == {"worked": []} and len(f.log) == n, "the contracts are gone: nothing is asked or sent"
+    assert env.s()["status"] == "needs_attention"
+
+
+def test_an_old_order_record_does_not_reopen_a_structure_that_has_ended(env):
+    order = {"tag": "RPE0aaaaaaaaaaaa", "oid": "", "side": "SELL", "qty": 65, "limit": 11.6, "purpose": "entry",
+             "status": "UNKNOWN", "filled": 0, "avg": 0.0, "msg": "", "t": "2026-11-27T15:00:07+05:30"}
+    leg = {"i": 0, "symbol": SC, "exchange": "NFO", "product": "NRML", "side": "SELL", "opt": "CE", "strike": 26_400.0,
+           "expiry": "2026-12-01", "orders": [order]}
+    put(env, structures={"old": dict(structure("settled"), legs=[leg])})
+    assert LP.tick() == {"worked": []}
+    s = env.state()["structures"]["old"]
+    assert s["status"] == "settled" and "hands_off" not in s and env.told == []
+    assert s["legs"][0]["orders"][0]["status"] == "LAPSED", "the record itself is closed"
+
+
+# ── the comparison with the broker ────────────────────────────────────────────────────────────────────────────────────
+def test_a_structure_with_an_order_of_unknown_fate_is_not_compared_with_the_broker(env):
+    f = env.fake
+    f.plan[(WC, "BUY")] = ["lost:ReadTimeout"]
+    assert env.entry()["status"] == "needs_attention" and LP._pending(env.s())
+    env.clock.to(at(FRI, 15, 7))
+    assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 0}
+    assert "agree_seen" not in env.s() and "gone_seen" not in env.s()
+
+
+def test_an_agreement_seen_earlier_is_forgotten_at_the_first_difference(env):
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    for mm in (7, 12):
+        env.clock.to(at(FRI, 15, mm))
+        LP.reconcile()
+        assert env.s()["agree_seen"] == "2026-12-04T15:07:00+05:30", "since when"
+    f.by_hand(WC, "SELL", 65, 3.0)
+    env.clock.to(at(FRI, 15, 17))
+    assert LP.reconcile()["ok"] is False and "agree_seen" not in env.s()
+    f.by_hand(WC, "BUY", 65, 3.1)                                   # the owner buys it back
+    env.clock.to(at(FRI, 15, 22))
+    assert LP.reconcile()["ok"] is True and env.s()["agree_seen"] == "2026-12-04T15:22:00+05:30"
+    assert env.s()["mismatch_day"] == "2026-12-04", "that a difference was seen stays on file"
+
+
+def test_after_its_expiry_a_structure_is_not_compared_and_never_called_closed_by_hand(env):
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    f.frozen_pos = {}                                               # expired contracts are no longer among the positions
+    n = f.names().count("positions")
+    for t in (at(WED, 9, 17), at(WED, 9, 22), at(WED, 9, 27)):     # the day after; no level to book it at yet
+        env.clock.to(t)
+        assert LP.reconcile() == {"ok": True, "diffs": [], "checked": 0}
+    assert env.s()["status"] == "open" and "gone_seen" not in env.s() and env.state()["trades"] == []
+    assert f.names().count("positions") == n
+
+
+# ── the booking at the expiry ─────────────────────────────────────────────────────────────────────────────────────────
+def test_an_expiry_is_not_booked_while_an_order_of_the_structure_has_not_ended_in_the_records(env):
+    f = stuck_on_the_expiry_day(env)
+    f.fail["order"] = -1                                            # the day's last word on the order cannot be read
+    env.clock.to(at(EXP, 15, 46, 30))
+    assert LP.settle_due() == [] and LP.minute()["settled"] == [] and env.s()["status"] == "needs_attention"
+    f.fail["order"] = 0
+    env.clock.to(at(EXP, 15, 47, 30))
+    assert LP.minute()["settled"] == [RID] and "unknown" not in env.state()["trades"][0]
+
+
+def test_a_difference_seen_after_the_hands_were_taken_off_makes_the_result_unknown_even_if_it_went_away(env):
+    f = env.fake
+    f.hide_s = 10 ** 9
+    f.plan[(SC, "SELL")] = ["ghost:ReadTimeout"]                   # sold, and the app never learned it
+    assert env.entry()["status"] == "needs_attention" and f.held() == {SC: -65, WC: 65, WP: 65}
+    env.clock.to(at(MON, 9, 15))
+    LP.tick()
+    env.clock.to(at(MON, 9, 17))
+    assert LP.reconcile()["ok"] is False
+    f.by_hand(SC, "BUY", 65, 12.2)                                  # the owner buys the call back in the broker's app
+    env.clock.to(at(EXP, 9, 17))
+    assert LP.reconcile()["ok"] is True
+    s = env.s()
+    assert s["hands_off"] is True and s["agree_seen"] and s["mismatch_day"] == "2026-12-07"
+    env.closes[EXP] = [26_000.0] * 30
+    env.clock.to(at(EXP, 15, 45))
+    assert LP.settle_due() == [RID]
+    row = env.state()["trades"][0]
+    assert row["unknown"] is True and row["net"] == 0.0 and row["stop_as"] == -25_801.75, "a sale and a purchase it never saw"
+
+
+def test_an_agreement_seen_before_an_order_of_unknown_fate_says_nothing_about_afterwards(env):
+    f = stuck_with_a_sold_call(env)
+    env.clock.to(at(FRI, 15, 7))
+    assert LP.reconcile()["ok"] is True and env.s()["agree_seen"]
+    f.hide_s = 10 ** 9
+    f.plan[(SC, "BUY")] = ["ghost:ReadTimeout"]                    # the next try: the answer is lost, yet it traded
+    env.clock.to(at(FRI, 15, 10))
+    assert LP.tick() == {"worked": [(RID, "needs_attention")]} and f.held() == {WC: 65, WP: 65}
+    env.clock.to(at(MON, 9, 15))
+    LP.tick()                                                       # the day ended: the pilot's hands are off
+    s = env.s()
+    assert s["hands_off"] is True and "agree_seen" not in s
+    f.fail["positions"] = -1                                        # and the broker's positions cannot be read any more
+    env.closes[EXP] = [26_000.0] * 30
+    for t in (at(MON, 9, 17), at(EXP, 9, 17), at(EXP, 15, 45)):
+        env.clock.to(t)
+        LP.reconcile()
+    assert LP.settle_due() == [RID] and env.state()["trades"][0]["unknown"] is True and f.violations == []
+
+
+def test_an_unfinished_structure_is_valued_leg_by_leg_at_what_each_leg_really_holds(env):
+    stuck_with_a_sold_call(env)
+    env.closes[EXP] = [25_300.0] * 30                              # the put that was never sold would be 300 in the money
+    env.clock.to(at(EXP, 15, 45))
+    assert LP.settle_due() == [RID]
+    row = env.state()["trades"][0]
+    assert row["S"] == 25_300.0 and row["gross"] == round((12.0 - 3.1 - 5.15) * 65, 2) == 243.75
+
+
+def test_after_the_purchases_the_total_loss_budget_is_checked_again_too(env):
+    f = env.fake
+    put(env, trades=[{"day": "2026-11-27", "net": -24_150.0}])     # Rs 25,850 is left of the total limit
+    f.when["quotes"] = [None, lambda: f.book.update({SC: [9.0, 9.2]})]
+    out = env.entry()
+    assert out["status"] == "aborted", out
+    assert "worst loss Rs 25,971 above the limit Rs 25,850 after the purchases" in out["reason"], out["reason"]
+    assert f.held() == {} and f.violations == [] and [p.side for p in f.places()] == ["BUY", "BUY", "SELL", "SELL"]
+
+
+# ── an expiry the exchange moved, contracts that left the list, an expiry day without a session ───────────────────────
+def test_an_expiry_day_without_a_session_is_the_last_session_before_it():
+    assert LP._expiry_day(structure(expiry="2026-12-08")) == EXP
+    assert LP._expiry_day(structure(expiry="2026-12-05")) == FRI and LP._expiry_day(structure(expiry="2026-12-06")) == FRI
+    assert LP._expiry_day(structure(expiry="2026-12-25")) == date(2026, 12, 24), "Christmas"
+
+
+def test_an_expiry_the_exchange_moved_is_taken_from_the_brokers_contract_list(env):
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    env.told.clear()
+    f.listing = {s: MON.isoformat() for s in (SC, SP, WC, WP)}     # Tuesday became a holiday: the contracts end on Monday
+    env.clock.to(at(FRI, 15, 7))
+    out = LP.watch()
+    assert len(out["said"]) == 1 and env.told == out["said"]
+    assert "gives 2026-12-07 as the expiry of its contracts; on file was 2026-12-08" in out["said"][0]
+    s = env.s()
+    assert (s["expiry"], s["expiry_was"], s["watched"]) == ("2026-12-07", "2026-12-08", "2026-12-04")
+    assert s["margin_looked"] == "2026-12-04 for 2026-12-07", "Friday is now the session before the expiry"
+    assert LP._expiry_day(s) == MON
+    env.closes[MON] = [26_000.0] * 30
+    env.clock.to(at(MON, 15, 44))
+    assert LP.settle_due() == []
+    env.clock.to(at(MON, 15, 45))
+    assert LP.settle_due() == [RID] and env.state()["trades"][0]["S"] == 26_000.0 and env.s()["status"] == "settled"
+    assert len(f.places()) == 4
+
+
+def test_contracts_that_left_the_brokers_list_are_said_and_never_taken_for_a_hand_close(env):
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    env.told.clear()
+    f.listing = {s: EXP.isoformat() for s in (SC, SP, WC)}        # one of the four is no longer listed under its name
+    env.clock.to(at(MON, 9, 20))
+    out = LP.watch()
+    assert len(out["said"]) == 1
+    assert f"1 of its contracts are no longer in the broker's contract list under their names ({WP})" in out["said"][0]
+    assert env.s()["unlisted"] == "2026-12-07" and env.s()["expiry"] == "2026-12-08"
+    env.clock.to(at(MON, 9, 21))
+    assert LP.watch() == {"said": []}, "said once"
+    f.frozen_pos = {}                                               # the broker shows nothing under the old names
+    for t in (at(MON, 9, 22), at(MON, 9, 27), at(MON, 9, 32)):
+        env.clock.to(t)
+        assert LP.reconcile()["ok"] is False
+    s = env.s()
+    assert s["status"] == "open" and "gone_seen" not in s and env.state()["trades"] == [], "not 'closed by the owner'"
+    assert sum("differ from the app's records" in t for t in env.told) == 1
+    env.clock.to(at(EXP, 9, 20))                                    # still not listed the next day: not said again
+    assert LP.watch() == {"said": []} and env.s()["unlisted"] == "2026-12-07"
+    env.closes[EXP] = [26_000.0] * 30
+    env.clock.to(at(EXP, 15, 45))
+    assert LP.settle_due() == [RID]
+    row = env.state()["trades"][0]
+    assert row["gross"] == 1_153.75 and "unknown" not in row and len(f.places()) == 4
+    assert row["note"] == "the broker's positions differed from the app's records: check the contract note"
+
+
+def test_a_contract_list_that_is_not_there_teaches_nothing_and_is_asked_for_again(env):
+    f = env.fake
+    assert env.entry()["status"] == "open"
+    env.told.clear()
+    f.listing = {}                                                  # the broker's list is empty today
+    env.clock.to(at(FRI, 15, 7))
+    assert LP.watch() == {"said": []}
+    s = env.s()
+    assert "watched" not in s and "unlisted" not in s and s["expiry"] == "2026-12-08" and s["watch_tries"] == 1
+    assert s["watch_at"] == "2026-12-04T15:08:00+05:30"
+    f.listing = None
+    f.fail["listed"] = 1                                            # ... and the next request for it fails
+    env.clock.to(at(FRI, 15, 8))
+    assert LP.watch() == {"said": []} and env.s()["watch_at"] == "2026-12-04T15:10:00+05:30"
+    env.clock.to(at(FRI, 15, 9))
+    n = len(f.log)
+    assert LP.watch() == {"said": []} and len(f.log) == n, "not before it is due"
+    env.clock.to(at(FRI, 15, 10))
+    assert LP.watch() == {"said": []} and env.s()["watched"] == "2026-12-04" and env.told == []
+
+
+def test_an_expiry_day_that_had_no_session_is_settled_at_the_last_session_before_it(env):
+    assert env.entry()["status"] == "open"
+    env.told.clear()
+    env.closes[MON] = [26_000.0] * 30                               # Tuesday had no session; the app's calendar did not know
+    env.clock.to(at(EXP, 15, 45))
+    assert LP.settle_due() == [] and env.told == []
+    env.clock.to(at(WED, 9, 19, 59))
+    assert LP.settle_due() == [] and env.told == [], "nothing is said before 09:20"
+    env.clock.to(at(WED, 9, 20))
+    assert LP.settle_due() == [] and len(env.told) == 1
+    assert "its expiry (2026-12-08) has passed and the app has no settlement level yet" in env.told[0]
+    env.clock.to(at(WED, 15, 44, 59))
+    assert LP.settle_due() == [] and len(env.told) == 1, "said once a day"
+    env.clock.to(at(WED, 15, 45))
+    assert LP.settle_due() == [], "no later session has prices either: the price service may be out of reach"
+    env.closes[WED] = [26_100.0] * 30
+    assert LP.settle_due() == [RID]
+    row, s = env.state()["trades"][0], env.s()
+    assert row["S"] == 26_000.0 and s["level_day"] == "2026-12-07" and row["gross"] == 1_153.75
+    assert row["note"] == "the expiry day had no session: settled at the level of 2026-12-07, the last session before it"
+    assert "SETTLED at 26000.00" in env.told[-1] and "the expiry day had no session" in env.told[-1]

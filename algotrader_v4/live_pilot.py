@@ -679,7 +679,7 @@ def _quotes(instruments: list[str]) -> dict:
     ask too: the pilot's own requests are QUOTE_GAP_S apart, and one that fails is tried again (QUOTE_TRIES in all;
     reading twice does no harm). Raises the last error."""
     err: Optional[Exception] = None
-    for _ in range(QUOTE_TRIES):
+    for i in range(QUOTE_TRIES):
         wait = min(QUOTE_GAP_S, _quote_at[0] + QUOTE_GAP_S - _mono())     # never longer than the gap, whatever the clock
         if wait > 0:
             _sleep(wait)
@@ -688,7 +688,8 @@ def _quotes(instruments: list[str]) -> dict:
             return _broker.quotes(instruments)
         except Exception as exc:
             err = exc
-            logger.warning("[REAL] a quote request failed ({}): it is tried again", _err(exc, 120))
+            logger.warning("[REAL] a quote request failed ({}): {}", _err(exc, 120),
+                           "it is tried again" if i + 1 < QUOTE_TRIES else f"that was try {QUOTE_TRIES} of {QUOTE_TRIES}")
     raise err
 
 
