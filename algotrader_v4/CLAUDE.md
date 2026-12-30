@@ -174,8 +174,13 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
   finds it again; it is said once a day; a sold option the broker shows without its bought one is said at once and every day.
   A structure of which nothing is left at two looks 300 s apart, with trades that account for it, is `closed_outside`. A result
   is booked as KNOWN only when the positions were seen to equal the records after the last order and no difference was ever
-  seen that trades of an already ended session may be behind (`mismatch_day`); otherwise `unknown: true`, net 0, counted as the
-  worst loss for the stops (`stop_as`). Always an ESTIMATE at the paper book's settlement level: the broker's contract note is
+  seen that trades of an already ended session may be behind (`mismatch_day`) and - at the expiry - a comparison that read
+  the trade list was made after the close of its last session (`close_seen`; `settle_due` makes that comparison itself before
+  it books); otherwise `unknown: true`, net 0, counted as the worst loss for the stops (`stop_as`). Third review (30 Dec 2026):
+  a look that could not read the trade list does not count as watching; trades of the entry day made in the four contracts
+  BEFORE the entry are read first (`trades_before`) and are not the structure's, and without the trade list no entry starts
+  (`trades_unknown`); a way out that ends reads the day's trades before it books; trades under another product (MIS) are the
+  owner's own and are not counted. Always an ESTIMATE at the paper book's settlement level: the broker's contract note is
   the truth. In every scenario of the suite where the owner trades by hand the booked gross equals the account's cash.
   Known limit: when the app does not run to the end of a session (the comparison goes on until 16:00), a hand sale and its
   buy-back in one contract between its last look and that close cannot be seen; the stretch is put on file (`unwatched`, also

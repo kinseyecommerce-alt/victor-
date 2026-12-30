@@ -40,7 +40,10 @@ How an entry goes (`mirror_entry`), and what can never happen (tests: test_live_
      order), followed to its end; what has not filled within TRACK_S seconds is cancelled. Before EVERY order of an
      entry and of a way out the pilot looks at the broker's positions in all four contracts: they must equal its own
      records (never one look for several orders). An entry goes on only when the positions show each fill within
-     about AGREE_TRIES seconds; a broker that is slower than that = the entry is given up and undone.
+     about AGREE_TRIES seconds; a broker that is slower than that = the entry is given up and undone (after the
+     LAST sale nothing is undone: the condor is open, the owner is told and it is compared every minute). Trades of
+     the same day made in these contracts BEFORE the entry are read first and are not the structure's; without the
+     broker's trade list no entry starts. Trades under another product (MIS) are the owner's own and not counted.
   5. A leg that did not fill completely ends the entry: every option sold is bought back FIRST, the bought ones are
      sold only when the broker's positions show no sold option left. A condor never turns into a bare sold option on
      the way in or out. An option sold is never bought back for more than it can lose behind its bought one
@@ -67,7 +70,8 @@ How an entry goes (`mirror_entry`), and what can never happen (tests: test_live_
  10. Booking (`settle_due`, `closed_outside`; always an ESTIMATE, the broker's contract note is the truth): the
      app's own fills plus the outside trades on file. A result is booked as KNOWN only when the broker's positions
      were seen to equal the records after the last order, and no difference was ever seen that trades of a session
-     that had already ended may be behind (`mismatch_day`: yesterday's trade list can no longer be read). Otherwise
+     that had already ended may be behind (`mismatch_day`: yesterday's trade list can no longer be read), and - at
+     the expiry - a comparison that read the trade list was made after the close of its last session. Otherwise
      it is booked as unknown, with net 0, and counts as the structure's worst loss for the loss stops.
 The 15:00 structure is not managed afterwards (the tested rule holds it to expiry). `minute` (every market minute)
 reads the orders that have not ended, finishes an unfinished way out on the entry day and hands over what is left at
@@ -108,8 +112,8 @@ Stopping it:
   * After 15:29 of the entry day the pilot sends nothing for that structure anyway (rule 7).
   * The owner can always close a real position in the broker's own app (see THE OWNER'S RULE for the entry day). Once
     every leg is gone - seen at two looks GONE_S apart - the result is booked from the app's fills and the broker's
-    own trades (`closed_outside`). When those do not add up to the position the result is unknown, and it counts as
-    the structure's worst loss for the loss stops.
+    own trades (`closed_outside`). When those do not add up to the position it stays open and unequal, and at its
+    expiry the result is booked as unknown and counts as the structure's worst loss for the loss stops.
 
 LIVE_PILOT_PROXY (optional): orders and cancels leave through this relay - a small machine of the owner's whose
 address is the one registered with the broker - when the app's own host has no address of its own. Reading (quotes,
@@ -1176,10 +1180,15 @@ def _flatten(st: dict, s: dict) -> bool:
     ok = _agrees(s)
     if ok is not True:
         return _differs(st, s, ok)
+    trades = _trades_today()                   # a sale and its buy-back by hand meanwhile are only in the day's trades
+    if trades is None:
+        return _attention(st, s, "nothing is held any more, but the broker's trade list cannot be read: the result is "
+                                 "booked when it can")
+    _take_outside(s, trades, now_ist().date().isoformat())
     s["status"] = "aborted"
     for k in ("retry_at", "attention", "differed"):
         s.pop(k, None)
-    if any(int(o.get("filled") or 0) for leg in s["legs"] for o in leg["orders"]):
+    if _outside_rows(s) or any(int(o.get("filled") or 0) for leg in s["legs"] for o in leg["orders"]):
         _book(st, s, "aborted")
     _event(st, f"{s['rid']}: no real position is left (entry given up: {s.get('why', '')})")
     _save(st)
@@ -1395,6 +1404,9 @@ def _mirror_entry(agent: str, gid: str, now: datetime, out: dict) -> dict:
     if need + extra > MARGIN_SHARE * free:
         return _skip(out, f"margin_short: needs Rs {need:,.0f} now and about Rs {extra:,.0f} more on the expiry day, "
                           f"free Rs {free:,.0f}", st)
+    before = _trades_today()                   # trades of today in these contracts made BEFORE the structure exists
+    if before is None:                         # are not its trades; without the list they could not be told apart
+        return _skip(out, "trades_unknown: the broker's trade list cannot be read", st)
     # 3. the try is on file before the first order
     rid = f"REAL-{agent}-{day.replace('-', '')}"
     s = {"rid": rid, "agent": agent, "paper_gid": gid, "day": day, "expiry": expiry, "lots": n_lots, "lot": lot,
@@ -1402,6 +1414,7 @@ def _mirror_entry(agent: str, gid: str, now: datetime, out: dict) -> dict:
          "worst_partial": worst,
          "margin_needed": round(need, 2), "margin_expiry_extra": extra, "margin_free": round(free, 2),
          "started": _iso(now)}
+    s["trades_before"] = [t["key"] for t in _take_outside(dict(s, legs=legs), before, day)]
     st["structures"][rid] = s
     st["attempts"].setdefault(agent, {})[day] = rid
     _event(st, f"{rid}: real entry starts - {n_lots} lot(s) x {lot}, credit at the book {credit_touch:.2f}, worst loss "
@@ -1633,7 +1646,7 @@ def _take_outside(s: dict, trades: list[dict], day: str) -> list[dict]:
     own = {o["oid"] for leg in s["legs"] for o in leg["orders"] if o.get("oid")}
     keys = {_leg_key(leg) for leg in s["legs"]}
     kept = _outside_rows(s)
-    have = {t["key"] for t in kept}
+    have = {t["key"] for t in kept} | set(s.get("trades_before") or [])    # ... or made before the structure existed
     new, n = [], {}
     for t in trades:
         try:
@@ -1712,7 +1725,7 @@ def _gap(s: dict, now: datetime) -> bool:
     lists a day's trades on that day only. Up to the last comparison that found the account equal to the records
     (s["agree_last"]) nothing is in doubt; when that was after the close of the last session before today, every
     trade since then is one of today's."""
-    last = _when(s.get("agree_last"))
+    last = _when(s.get("agree_last")) or _when(s.get("started"))      # before its start it held nothing
     return last is None or last < _last_close(now)
 
 
@@ -1806,6 +1819,7 @@ def reconcile(now: Optional[datetime] = None) -> dict:
                         and not s.get("unequal") and not _gap(s, now)):
                     logger.warning("[REAL] {}: after the close the broker's positions differ from the app's records "
                                    "({}) and its contracts were not traded today: nothing is changed", s["rid"], diffs)
+                    s["close_seen"] = _iso(now)
                     continue
                 first = _when(s.get("diff_seen"))
                 if first is None:
@@ -1838,16 +1852,20 @@ def reconcile(now: Optional[datetime] = None) -> dict:
                                "counted."))
                     _event(st, text)
                     _tell(text)
-            if s.get("agree_last") and _gap(s, now) and not s.get("mismatch_day"):
+            if (trades is not None and (s.get("agree_last") or s.get("started")) and _gap(s, now)
+                    and not s.get("mismatch_day")):
                 # the app did not compare between its last look and the close of a session that has ended since: a
                 # sale and its buy-back by hand in that time left the positions as they are and can no longer be read
-                since = str(s["agree_last"])[:16].replace("T", " ")
+                since = str(s.get("agree_last") or s["started"])[:16].replace("T", " ")
                 s["unwatched"] = (s.get("unwatched") or []) + [since]
                 _event(st, f"{s['rid']}: not compared with the broker from {since} to the end of that session. Hand "
                            "trades in its contracts in that time that left the positions unchanged are not in the "
                            "app's result: the broker's contract notes are the truth.", error=True)
             s.setdefault("agree_seen", _iso(now))      # since when every comparison has found them equal
-            s["agree_last"] = _iso(now)
+            if trades is not None:                     # a look that could not read the day's trades proves nothing
+                s["agree_last"] = _iso(now)            # about trades that left the positions as they were
+                if not _market_open(now):
+                    s["close_seen"] = _iso(now)        # ... and after the close nothing more can be traded today
             if any(want.values()) or _pending(s):
                 s.pop("gone_seen", None)
                 continue
@@ -1872,7 +1890,8 @@ def reconcile(now: Optional[datetime] = None) -> dict:
                                             "charges)."))
                     _event(st, text, error=unknown)
                     _tell(text)
-            elif s.get("hands_off") and (_naive(now) - _when(s["agree_seen"])).total_seconds() >= GONE_S:
+            elif (s.get("hands_off") and trades is not None
+                  and (_naive(now) - _when(s["agree_seen"])).total_seconds() >= GONE_S):
                 s["status"] = "aborted"                # nothing by the records, nothing at the broker: it has ended
                 for k in ("retry_at", "attention"):
                     s.pop(k, None)
@@ -1938,9 +1957,17 @@ def settle_due(now: Optional[datetime] = None) -> list[str]:
         done = []
         if not has_state() or not _mine():
             return done
+        today = now.date().isoformat()
+        try:                                   # the last word on what was traded: a comparison after the close of the
+            due = [s for s in _load()["structures"].values()       # expiry session, with that day's trade list
+                   if _compared(s, today) and _expiry_day(s).isoformat() == today and now.time() >= SETTLE_T
+                   and str(s.get("close_seen") or "")[:10] != today]
+            if due and _compare_time(now):
+                reconcile(now)
+        except Exception as exc:
+            logger.warning("[REAL] the comparison before the booking failed: {}", _err(exc))
         st = _load()
         import costs
-        today = now.date().isoformat()
         for s in st["structures"].values():
             if s["status"] in DONE or _pending(s):
                 continue
@@ -1966,12 +1993,17 @@ def settle_due(now: Optional[datetime] = None) -> list[str]:
                 if n > 0 and value > 0:
                     stt += costs.exercise_stt(n * value)
             outside = bool(_outside_rows(s))
-            note, unknown = "", not s.get("agree_seen") or bool(s.get("mismatch_day"))
+            seen = _when(s.get("close_seen"))
+            late = not s.get("unlisted") and (seen is None or seen < datetime.combine(_expiry_day(s), MARKET_CLOSE))
+            note, unknown = "", not s.get("agree_seen") or bool(s.get("mismatch_day")) or late
             if unknown:
                 note = (("the app never saw how one of its orders ended, and " if s.get("unseen") else "")
                         + (f"the broker's positions differed from the app's records on {s['mismatch_day']}"
                            if s.get("mismatch_day") else
-                           "the broker's positions were not seen to equal the app's records at the last look")
+                           "the broker's positions were not seen to equal the app's records at the last look"
+                           if not s.get("agree_seen") else
+                           "the broker's positions and trades were not compared with the app's records after the "
+                           "close of its last session")
                         + ": the result is unknown (see the broker's contract notes) and counts as the worst loss for "
                           "the stops")
             elif s["status"] != "open":
