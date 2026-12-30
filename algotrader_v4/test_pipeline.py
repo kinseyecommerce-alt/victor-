@@ -7604,6 +7604,76 @@ run("loss limit: off by default, only tested values, own version, an old structu
 run("loss limit LIVE PATH: below / at the limit, earlier day, owed leg keeps its cover, no bars, LIVE refused, no settlement",
     t_vsl_live_path)
 
+# ── regular batch 28: attn_on's signals split by company news (research only) ──
+def _b28_session(days, vol, last_px, up_day):
+    """Made-up minute sessions of one share: flat prices, `vol` a minute; the last day trades 5 x the volume and ends up or down."""
+    import numpy as np
+    from stratlab import regular_batch24 as B24
+    n = len(days)
+    b = {k: np.full((n, B24.NM), 100.0) for k in "ohlc"}
+    b["v"] = np.full((n, B24.NM), float(vol))
+    b["v"][-2] *= 5
+    b["c"][-2, :] = b["o"][-2, :] = last_px if up_day else 99.0
+    b["o"][-1, 0], b["o"][-1, 1] = 103.0, 104.0
+    return days, np.full(n, B24.NM), b["c"][:, -1].copy(), b
+
+
+def t_b28_signals_are_attn_ons_rule():
+    from stratlab import attention as AT, regular_batch28 as B28
+    days = [20260100 + i for i in range(1, 25)]
+    prev = dict(zip(days[1:], days[:-1]))
+    got = B28.signals("AAA", _b28_session(days, 10, 101.0, True), prev)
+    assert len(got) == 1, got
+    day, ratio, sym, out, p0, p1, p2 = got[0]
+    assert (day, out, sym) == (days[-2], days[-1], "AAA") and (p0, p1, p2) == (101.0, 103.0, 104.0)
+    assert abs(ratio - 5 * 366 / 375) < 1e-9 and ratio == AT.attention_rule(5 * 10 * 366, [3750.0] * 20, 101.0, 100.0)
+    assert B28.signals("AAA", _b28_session(days, 10, 101.0, False), prev) == []          # price down: no signal
+    assert B28.signals("AAA", _b28_session(days, 10, 101.0, True), {}) == []             # the next session is not the next market day
+    s = _b28_session(days, 10, 101.0, True)
+    s[3]["o"][-2, B28.DECIDE + 1] = float("nan")                                         # no bar after the decision bar
+    assert B28.signals("AAA", s, prev) == []
+    rows = [(1, 4.0, "B", 2, 1, 1, 1), (1, 9.0, "A", 2, 1, 1, 1), (1, 4.0, "A", 2, 1, 1, 1), (2, 3.5, "C", 3, 1, 1, 1)]
+    assert [r[1:3] for r in B28.top_a_day(rows, 2)] == [(9.0, "A"), (4.0, "A"), (3.5, "C")]
+    t = B28.trade((20260123, 4.2, "AAA", 20260124, 100.0, 101.0, 100.5))
+    assert t["entry_date"] == "2026-01-23" and t["free"] > t["net"] > t["late"] and t["future"] > t["net"] and abs(t["move"] - 0.01) < 1e-12
+    assert B28.trade((1, 4.0, "X", 2, 2e5, 2e5, 2e5)) is None                            # the size buys no share
+    assert B28.N_STUDY == 3 and B28.N_LAB == 351135
+
+
+def t_b28_class_and_verdict():
+    from stratlab import regular_batch25 as B25, regular_batch26 as B26, regular_batch28 as B28
+    d0, d1 = B26.midnight("2026-01-22"), B26.midnight("2026-01-23")
+    def book(*rows):
+        return B25.Book([("AAA", "I", t, g, False) for t, g in rows], {"AAA": 0}, {})
+    at = lambda day, h, m: day + h * 60 + m
+    old = (at(d1, 0, 0) - 30 * B25.DAY_T, "S")
+    assert B28.signal_class(book((at(d0, 16, 0), "R")), 0, d0, d1) == "results"
+    assert B28.signal_class(book((at(d1, 15, 19), "N")), 0, d0, d1) == "news"
+    assert B28.signal_class(book((at(d1, 15, 20), "N"), old), 0, d0, d1) == "none"        # published at the decision minute: not known yet
+    assert B28.signal_class(book((at(d0, 15, 29), "R"), old), 0, d0, d1) == "none"        # before the previous close: old news
+    assert B28.signal_class(book((at(d1, 10, 0), "S"), old), 0, d0, d1) == "unclear"
+    assert B28.signal_class(book(), 0, d0, d1) == "unclear"                               # a company that does not file
+    sess = [f"2026-{m:02d}-{d:02d}" for m in range(1, 11) for d in range(1, 21)]
+    rows = [{"symbol": "AAA", "entry_date": s, "exit_date": s, "rs": B28.RS, "cls": c, "net": n, "free": n + 10, "future": n,
+             "move": n / B28.RS, "late": n, "ratio": 4.0}
+            for i, s in enumerate(sess) for c, n in (("results", 300.0 + i % 7), ("none", -200.0 - i % 5))]
+    rep = B28.evaluate(rows, sess)
+    v = rep["versions"]
+    assert v["NO_SILENT"]["passes"] and v["NO_SILENT"]["left_out"] == len(sess) and v["NO_SILENT"]["gain"] > 0
+    assert v["NEWS_ONLY"]["passes"] and v["RESULTS_ONLY"]["passes"]                    # nothing but "none" is left out here
+    assert rep["take"] in ("NO_SILENT", "NEWS_ONLY", "RESULTS_ONLY") and rep["n_trials"] == 351138
+    assert rep["describe"]["none"]["net"] < 0 < rep["describe"]["results"]["net"]
+    lost_rows, lost = B28.classify([{"symbol": "ZZZ", "entry_date": "2026-01-23", "exit_date": "2026-01-24"},
+                                    {"symbol": "AAA", "entry_date": "2026-01-23", "exit_date": "2026-01-24"}],
+                                   ["2026-01-22", "2026-01-23", "2026-01-24"], book(), {"AAA": 0},
+                                   {(0, B26.midnight("2026-01-24") // B25.DAY_T)})
+    assert lost_rows == [] and dict(lost) == {"unknown": 1, "ex_date": 1}
+
+
+run("regular batch 28: the signals are attn_on's rule on the minute sessions", t_b28_signals_are_attn_ons_rule)
+run("regular batch 28: the class of a signal, the versions and the dropped rows", t_b28_class_and_verdict)
+
+
 
 import agents.candidate_supertrend as _STT
 from stratlab import regular_intraday_tf as _RIT
