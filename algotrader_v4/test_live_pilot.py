@@ -12,6 +12,7 @@ from datetime import date, datetime, time as dtime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+import math
 
 os.environ.setdefault("PERFORMANCE_FILE", os.path.join(tempfile.mkdtemp(), "performance.json"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -4113,7 +4114,7 @@ def test_a_real_condor_is_closed_the_minute_its_paper_condor_is_stopped(env, mon
     env.clock.to(at(MON, 11, 3, 30))
     assert LP.minute()["tick"] == {"worked": [[RID, "stopped"]]}
     assert [(a[-7:], b) for a, b in orders_since(f, n)] == [
-        ("26400CE", "BUY"), ("25600PE", "BUY"), ("26800CE", "SELL"), ("25200PE", "SELL")], "the options sold first"
+        ("25600PE", "BUY"), ("26400CE", "BUY"), ("26800CE", "SELL"), ("25200PE", "SELL")], "sold first, the cheap one"
     assert f.held() == {} and f.violations == []
     s, row = env.s(), env.state()["trades"][0]
     assert s["status"] == "stopped" and s["stop"]["day"] == "2026-12-07" and s["stop"]["x"] == 3.0
@@ -4137,25 +4138,77 @@ def test_a_real_condor_opened_without_a_limit_is_never_closed_by_the_pilot(env, 
     assert LP.tick() == {"worked": []} and len(f.places()) == 4 and env.s()["status"] == "open"
 
 
-def test_a_stop_that_cannot_finish_is_handed_over_that_evening_and_the_cover_stays(env, monkeypatch):
+def test_a_stop_never_loses_more_than_the_worst_loss_on_file(env, monkeypatch):
+    """The market ran up, the cheap option sold cannot be bought back, and then the market falls through the other side.
+    Buying the dear one back first would have lost its price AND the whole put pair."""
     f = with_limit(env, monkeypatch)
+    worst = env.s()["worst_partial"]
+    f.book.update({SC: [150.0, 152.0], WC: [40.0, 41.0], SP: [0.5, 0.6], WP: [0.1, 0.2]})
     paper_stops(env)
-    f.plan[(SP, "BUY")] = ["rest"] * 99                              # one option sold cannot be bought back
+    f.plan[(SP, "BUY")] = ["rest"] * 99
     env.clock.to(at(MON, 11, 3, 30))
     assert LP.tick() == {"worked": [(RID, "needs_attention")]}
-    assert f.held() == {SP: -65, WC: 65, WP: 65} and f.violations == [], "the bought options stay as its cover"
+    assert f.held() == {SC: -65, SP: -65, WC: 65, WP: 65} and f.violations == [], "the condor stays whole"
+    assert "while the other option sold is still held" in env.s()["attention"]
     assert "today it never trades this" in env.told[-1] and "entry given up" not in env.told[-1]
     env.clock.to(at(MON, 12, 0, 30))
     assert env.s().get("hands_off") is None, "it is still the day of the stop: the pilot keeps trying"
     run_minutes(env, at(MON, 12, 0, 30), at(MON, 15, 59, 30))
     s = env.s()
     assert s["hands_off"] is True and "the day its loss limit was reached is over" in s["attention"]
-    assert "NEEDS YOU" in env.told[-1] and f.held() == {SP: -65, WC: 65, WP: 65} and f.violations == []
+    assert "NEEDS YOU" in env.told[-1] and f.held() == {SC: -65, SP: -65, WC: 65, WP: 65}
+    assert not any(p.symbol == SC for p in f.places()[4:]), "the dear one was never bought back first"
     n = len(f.places())
-    env.closes[EXP] = [26_000.0] * 30
+    env.closes[EXP] = [25_000.0] * 30
     run_minutes(env, at(EXP, 9, 0, 30), at(EXP, 15, 59, 30))
-    assert len(f.places()) == n, "no order on a later day"
-    assert [r["kind"] for r in env.state()["trades"]] == ["settled"]
+    row = env.state()["trades"][0]
+    assert len(f.places()) == n and row["kind"] == "settled" and -row["net"] <= worst
+
+
+def test_the_most_paid_for_an_option_sold_while_the_other_is_still_held(env, monkeypatch):
+    with_limit(env, monkeypatch)
+    s = env.s()
+    call, put = (next(leg for leg in s["legs"] if leg["symbol"] == k) for k in (SC, SP))
+    low = round((s["worst_partial"] + 1_153.75 - 400 * 65) / 65 - 0.025, 1)     # what the rest can still lose is kept back
+    assert LP._buy_back_cap(s, call) == LP._buy_back_cap(s, put) == low < 20
+    put["orders"].append({"side": "BUY", "qty": 65, "filled": 65, "avg": 0.6, "status": "COMPLETE", "purpose": "unwind"})
+    assert LP._buy_back_cap(s, call) == 400.0, "no other option sold: the distance between its own two strikes"
+    assert LP._settle_low([("CE", 26_400.0, -65), ("CE", 26_800.0, 65), ("PE", 25_200.0, 65)]) == -26_000.0
+    assert LP._settle_low([("CE", 26_400.0, -65)]) == -math.inf and LP._settle_low([("PE", 25_200.0, 65)]) == 0.0
+
+
+def test_a_stop_starts_only_while_the_pilot_and_its_loss_limit_are_switched_on(env, monkeypatch):
+    f = with_limit(env, monkeypatch)
+    paper_stops(env)
+    told = len(env.told)
+    for k in ("live_pilot_enabled", "live_pilot_stop"):
+        monkeypatch.setattr(settings, k, False)
+        for m in (3, 4):
+            env.clock.to(at(MON, 11, m, 30) if k.endswith("enabled") else at(MON, 11, m + 2, 30))
+            assert LP.tick() == {"worked": []} and len(f.places()) == 4 and env.s()["status"] == "open"
+        monkeypatch.setattr(settings, k, True)
+    assert len(env.told) == told + 1 and "NOT closed" in env.told[-1], "said once a day"
+    env.clock.to(at(MON, 11, 8, 30))
+    assert LP.tick() == {"worked": [(RID, "stopped")]} and f.held() == {}
+
+
+def test_a_stop_goes_on_after_the_process_died_right_after_it_began(env, monkeypatch):
+    f = with_limit(env, monkeypatch)
+    paper_stops(env)
+
+    def tell(text):
+        env.told.append(text)
+        if "LOSS LIMIT REACHED" in text:
+            raise Crash()
+    monkeypatch.setattr(LP, "_tell", tell)
+    env.clock.to(at(MON, 11, 3, 30))
+    with pytest.raises(Crash):
+        LP.tick()
+    assert env.s()["status"] == "unwinding" and len(f.places()) == 4
+    monkeypatch.setattr(LP, "_tell", lambda text: env.told.append(text))
+    env.clock.to(at(MON, 11, 4, 30))
+    assert LP.tick() == {"worked": [(RID, "stopped")]} and f.held() == {} and f.violations == []
+    assert "STOPPED" in env.told[-1]
 
 
 def test_a_stop_sends_nothing_under_the_kill_switch_or_after_a_hand_trade(env, monkeypatch):
@@ -4182,7 +4235,11 @@ def test_a_paper_structure_that_cannot_be_read_stops_nothing_and_is_said_once(en
     f = with_limit(env, monkeypatch)
     env.paper.structures.clear()
     told = len(env.told)
-    for m in (3, 4, 5):
+    monkeypatch.setattr(LP, "_PAPER_MISS", {})
+    for m in range(3, 7):
+        env.clock.to(at(MON, 11, m, 30))
+        assert LP.tick() == {"worked": []} and len(env.told) == told, "a restart: the paper book may not be back yet"
+    for m in range(7, 12):
         env.clock.to(at(MON, 11, m, 30))
         assert LP.tick() == {"worked": []}
     assert len(f.places()) == 4 and len(env.told) == told + 1 and "cannot be read" in env.told[-1]

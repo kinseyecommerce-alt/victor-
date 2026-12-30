@@ -163,7 +163,16 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
   `_buy_back_cap`, then the bought ones sold), status `stopped`, row kind `stopped`. Nothing is started for a structure
   the owner changed by hand (`_taken_over`), one whose positions differ, or one handed over; a paper structure that cannot
   be read stops nothing and is said once a day. What is not finished by 15:29 of the day the stop began (`_work_day`) is
-  handed over for good, covered. The trigger is the PAPER structure's (27 paper lots at paper fills, `loss_limit_trigger`),
+  handed over for good, covered. Review of 30 Dec 2026 (three faults, each with a test): (1) a stop never loses more than
+  the worst loss on file - `_buy_back_cap` keeps back what the REST can still lose, so of the two options sold the cheap
+  one is bought back first and the dear one only when no other is left sold; when the cheap one cannot be bought the condor
+  stays whole (before: the dear one bought back, then the market through the other side = both losses, Rs 34,900 against a
+  worst loss of Rs 25,800 in the test); (2) a stop starts only while `LIVE_PILOT_ENABLED` and `LIVE_PILOT_STOP` are on
+  (else the owner is told once a day that the real one is NOT closed); (3) `unwinding` is on file before the owner is told,
+  so a restart goes on with the stop. Also: no stop starts while a difference with the broker is unresolved; a missing
+  paper structure is said after 5 minutes in a row (a restart restores the paper book first). Known and accepted: a stop
+  day on which nothing could be sent (kill switch, broker out of reach) ends in the hand-over, the limit is then gone for
+  that structure. The trigger is the PAPER structure's (27 paper lots at paper fills, `loss_limit_trigger`),
   not a measure of the real fills: the real loss at the stop differs from the paper one by the fills. With it on the
   owner's rule below holds for as long as the structure is open: a stop can start in any market minute.
   Tests: "the loss limit" block at the end of `test_live_pilot.py`.

@@ -63,7 +63,11 @@ How an entry goes (`mirror_entry`), and what can never happen (tests: test_live_
      is closed the same minute by the same way out (the options sold first), on whatever day that is; what is not
      finished by ORDER_UNTIL of THAT day is handed over as above. A structure opened without a limit is never
      closed by the pilot. With it on the owner must not trade the four contracts by hand while the structure is
-     open: a stop can start in any market minute.
+     open: a stop can start in any market minute. A stop never loses more than the worst loss on file: of the two
+     options sold the cheap one is bought back first and the dear one only when no other is left sold
+     (`_buy_back_cap`); when that cannot be done the condor stays whole, to its expiry. A stop starts only while
+     LIVE_PILOT_ENABLED and LIVE_PILOT_STOP are on, and a stop day on which nothing could be sent (kill switch, the
+     broker out of reach) ends in the hand-over like every unfinished way: the limit is then gone for good.
   8. At most MAX_ORDERS_DAY real orders a day and MAX_LOTS lots a structure - both fixed in this file. A limit that
      is not a finite positive number (a typing mistake in a setting) allows nothing.
   9. The comparison with the broker (`reconcile`; it reports, it never trades): every 5 minutes until COMPARE_UNTIL
@@ -649,8 +653,8 @@ def _realised(st: dict, day: Optional[str] = None, stop: bool = False) -> float:
 def _worst_of(s: dict) -> float:
     """Rs: the most this structure can still lose: an open, complete one at its real prices; any other at the worst
     of any part of it (`worst_partial`)."""
-    if s.get("status") == "open" and s.get("worst_real"):
-        return float(s["worst_real"])
+    if s.get("status") == "open" and s.get("worst_real") and not _stop_x(s):     # one with a loss limit can be closed
+        return float(s["worst_real"])                                             # on the way, at worse prices
     return max(float(s.get(k) or 0.0) for k in ("worst_partial", "worst_at_limits", "worst_real"))
 
 
@@ -1143,11 +1147,26 @@ def _differs(st: dict, s: dict, ok: Optional[bool]) -> bool:
                              f"is sent{bare}")
 
 
+def _settle_low(held: list) -> float:
+    """Rs: the lowest value at expiry of the holdings [(CE / PE, strike, units; sold = below zero)]: at 0 or at a
+    strike; -inf when more calls are sold than bought."""
+    if sum(n for opt, _k, n in held if opt == "CE") < 0:
+        return -math.inf
+
+    def value(S):
+        return sum(n * (max(0.0, S - k) if opt == "CE" else max(0.0, k - S)) for opt, k, n in held)
+
+    return min(value(S) for S in [0.0] + [k for _opt, k, _n in held])
+
+
 def _buy_back_cap(s: dict, leg: dict) -> float:
     """Rs a unit: the most a way out pays to buy back this option sold. Its bought option stays behind it, so held to
-    the expiry the pair loses at most the distance between the two strikes, and the structure at most the worst loss
-    on file. Paying more than that now would turn a loss with a limit into a larger one: above it the option stays,
-    covered, to its expiry."""
+    the expiry the pair loses at most the distance between the two strikes. And after the purchase the structure must
+    not be able to lose more than the worst loss on file: what was paid so far, this purchase, and the worst that the
+    REST can still lose at its expiry. So while the other option sold is still held, only little may be paid (the rest
+    can still lose a whole pair): of two options sold the cheap one goes first, and the dear one only when no other is
+    left sold. Paying more would turn a loss with a limit into a larger one: above it the option stays, covered, to
+    its expiry."""
     units = -_net(leg)
     cover = [x for x in s["legs"] if x is not leg and x.get("opt") == leg.get("opt") and x.get("side") == "BUY"]
     if units <= 0 or not cover:
@@ -1155,7 +1174,8 @@ def _buy_back_cap(s: dict, leg: dict) -> float:
     top = abs(float(cover[0]["strike"]) - float(leg["strike"]))
     worst = _worst_of(s)
     if worst > 0:
-        top = min(top, (worst + _cash(s)[0]) / units)
+        rest = [(str(x.get("opt")), float(x["strike"]), _net(x)) for x in s["legs"] if x is not leg]
+        top = min(top, (worst + _cash(s)[0] + _settle_low(rest)) / units)
     return max(0.0, _down(top)) if math.isfinite(top) else 0.0
 
 
@@ -1191,6 +1211,8 @@ def _flatten(st: dict, s: dict) -> bool:
                 q = _quotes([f"{leg['exchange']}:{leg['symbol']}" for leg in todo])
             except Exception as exc:
                 return _attention(st, s, f"no quotes for the way out ({_short(exc)}): nothing is sent")
+            if short:                          # of two options sold the cheap one first (`_buy_back_cap`)
+                todo.sort(key=lambda leg: float((q.get(leg["symbol"]) or {}).get("ask") or math.inf))
             for leg in todo:
                 if not _order_time(now_ist()):
                     return _attention(st, s, late)
@@ -1205,8 +1227,10 @@ def _flatten(st: dict, s: dict) -> bool:
                 if short:
                     top, ask = _buy_back_cap(s, leg), float(book.get("ask") or book.get("ltp") or 0)
                     if not top >= ask:
-                        dear = (f" ({leg['symbol']} costs Rs {ask:,.2f} a unit to buy back; held to its expiry it can "
-                                f"lose no more than Rs {top:,.2f})")
+                        dear = (f" ({leg['symbol']} costs Rs {ask:,.2f} a unit to buy back; "
+                                + ("while the other option sold is still held, paying that could lose more than the "
+                                   "structure's worst loss" if any(_net(x) < 0 for x in s["legs"] if x is not leg) else
+                                   f"held to its expiry it can lose no more than Rs {top:,.2f}") + ")")
                         continue
                     px = min(px, top)
                 try:
@@ -1260,14 +1284,30 @@ def _stop_due(s: dict, today: str) -> Optional[dict]:
     """The paper structure's record when the real structure `s` must be closed now, else None: s is a complete, open
     structure that carries a loss limit, is still the pilot's to trade, and its paper structure has been stopped."""
     if (s.get("status") != "open" or not _stop_x(s) or s.get("stop") or s.get("hands_off") or s.get("differed")
+            or s.get("diff_seen") or s.get("unequal")      # a difference with the broker comes first (`reconcile`)
             or _pending(s) or _taken_over(s) or _expiry_day(s).isoformat() < today):
         return None
     sp = _paper_structure(s["agent"], s["paper_gid"])
-    if sp is None:
-        _tell_once((s["rid"], "paper", today), f"{s['rid']}: the paper structure it follows cannot be read, so its "
-                   "loss limit is not watched today. It stays covered to its expiry unless you close it.")
+    if sp is None:                             # right after a restart the paper book may not be back yet
+        _PAPER_MISS[s["rid"]] = _PAPER_MISS.get(s["rid"], 0) + 1
+        if _PAPER_MISS[s["rid"]] == PAPER_MISS_TELL:
+            _tell_once((s["rid"], "paper", today), f"{s['rid']}: the paper structure it follows cannot be read, so "
+                       "its loss limit is not watched until it can. It stays covered to its expiry unless you close "
+                       "it.")
         return None
-    return sp if sp.get("stopping") or sp.get("status") == "stopped" else None
+    _PAPER_MISS.pop(s["rid"], None)
+    if not (sp.get("stopping") or sp.get("status") == "stopped"):
+        return None
+    if not (getattr(settings, "live_pilot_enabled", False) and _stop_on()):    # switched off = no new way out starts
+        _tell_once((s["rid"], "stop_off", today), f"{s['rid']}: the paper structure was stopped at its loss limit, "
+                   "but the pilot or its loss limit is switched off: the real one is NOT closed. It stays covered to "
+                   "its expiry unless you close it.")
+        return None
+    return sp
+
+
+PAPER_MISS_TELL = 5                 # minutes in a row without the paper structure before the owner is told
+_PAPER_MISS: dict = {}
 
 
 def _cash(s: dict) -> tuple[float, float]:
@@ -1682,6 +1722,7 @@ def tick(now: Optional[datetime] = None) -> dict:
             x = _stop_x(s)
             s["stop"] = {"day": today, "t": _iso(now), "x": x, "paper": str(sp.get("stopped_at") or sp.get("status"))}
             s["why"] = f"its loss limit of {x:g} x the credit was reached, as the paper structure's"
+            s["status"] = "unwinding"                  # on file before anything else: a restart goes on with it
             text = (f"{s['rid']}: LOSS LIMIT REACHED ({x:g} x the credit; the paper structure was stopped). The pilot "
                     "closes the real one now, the options sold first. Do NOT trade these contracts yourself until its "
                     "next message.")
