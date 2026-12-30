@@ -58,6 +58,12 @@ How an entry goes (`mirror_entry`), and what can never happen (tests: test_live_
      account holds of it then is bought options, or sold options with their bought ones behind them (rule 5), so it
      can stay to its expiry. A complete condor is never traded by the pilot at all. So after the entry day no order
      of the pilot's can cross a trade the owner makes by hand.
+     ONE EXCEPTION, off by default (LIVE_PILOT_STOP, owner's decision of 30 Dec 2026): a structure opened while the
+     paper condor had a loss limit carries that limit (`stop_x`). When the paper structure is stopped, the real one
+     is closed the same minute by the same way out (the options sold first), on whatever day that is; what is not
+     finished by ORDER_UNTIL of THAT day is handed over as above. A structure opened without a limit is never
+     closed by the pilot. With it on the owner must not trade the four contracts by hand while the structure is
+     open: a stop can start in any market minute.
   8. At most MAX_ORDERS_DAY real orders a day and MAX_LOTS lots a structure - both fixed in this file. A limit that
      is not a finite positive number (a typing mistake in a setting) allows nothing.
   9. The comparison with the broker (`reconcile`; it reports, it never trades): every 5 minutes until COMPARE_UNTIL
@@ -174,7 +180,7 @@ GONE_S = 300.0                  # every leg gone at the broker on two looks this
 RECONCILE_EVERY_MIN = 5
 WAY_OUT = (True, False)         # a way out: the options sold first (True), then the bought ones - never the other way
 FINAL = ("COMPLETE", "CANCELLED", "REJECTED", "LAPSED")        # LAPSED: a day order of an earlier day
-DONE = ("aborted", "settled", "closed_outside")         # no real position left and nothing pending
+DONE = ("aborted", "settled", "closed_outside", "stopped")   # no real position left and nothing pending
 UNSAFE = ("opening", "unwinding", "needs_attention")    # an unfinished entry or way out
 TEST_SYMBOLS = ("ITC", "NTPC", "POWERGRID", "SBIN", "TATASTEEL")    # the connection test trades ONE share of the first
 TEST_MAX_PRICE = 1_000.0                                             # of these under this price with a normal book
@@ -604,6 +610,35 @@ def _limit(name: str) -> float:
     return x if math.isfinite(x) and x > 0 else 0.0
 
 
+def _stop_on() -> bool:
+    """May the pilot close a structure when its paper structure's loss limit is reached? (LIVE_PILOT_STOP)"""
+    return bool(getattr(settings, "live_pilot_stop", False))
+
+
+def _paper_structure(agent: str, gid: str) -> Optional[dict]:
+    """The paper agent's own record of structure `gid`; None when it cannot be read."""
+    try:
+        sp = (getattr(_agent(agent), "structures", None) or {}).get(gid)
+        return dict(sp) if isinstance(sp, dict) else None
+    except Exception:
+        return None
+
+
+def _stop_x(sp: Optional[dict]) -> float:
+    """The loss limit written into a paper structure when it was opened (multiples of the credit); 0 = none."""
+    try:
+        x = float((sp or {}).get("stop_x") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return x if math.isfinite(x) and x > 0 else 0.0
+
+
+def _work_day(s: dict) -> str:
+    """The one day the pilot sends orders for this structure's unfinished way: the day its stop began, else its
+    entry day."""
+    return str((s.get("stop") or {}).get("day") or s.get("day") or "")
+
+
 def _realised(st: dict, day: Optional[str] = None, stop: bool = False) -> float:
     """Rs: the booked real results (of one day). stop=True: as the loss stops count them - a structure closed outside
     the app whose closing trades were not found counts as its worst loss."""
@@ -661,11 +696,12 @@ def checks(agent: str, now: Optional[datetime] = None) -> list[dict]:
     add("state_writable", on and _writable(), "a file can be written beside the records")
     add("first_try_today", not st["attempts"].get(agent, {}).get(day), "one try a day")
     add("no_structure_open", not any(s["agent"] == agent and s["status"] not in DONE for s in st["structures"].values()))
-    try:                                                   # the pilot holds to expiry: it repeats no paper rule that does not
+    try:                                                   # a paper rule with a loss limit is repeated only with LIVE_PILOT_STOP
         limit = float(getattr(_agent(agent), "stop_x", lambda: 0.0)() or 0.0)
     except Exception:
         limit = 1.0
-    add("held_to_expiry", not limit, "the paper agent's loss limit is off (the pilot has none)")
+    add("loss_limit", not limit or _stop_on(), "the paper agent's loss limit is off, or LIVE_PILOT_STOP is on (the real "
+                                               "structure is then closed when the paper one is stopped)")
     add("nothing_unfinished", not any(s["status"] in UNSAFE for s in st["structures"].values()),
         "an unfinished entry or way out comes first")
     used = int(st["orders_by_day"].get(day, 0))
@@ -1041,10 +1077,11 @@ def _attention(st: dict, s: dict, why: str) -> bool:
     s["attention"] = why
     held = {leg["symbol"]: _net(leg) for leg in s["legs"] if _net(leg)}
     text = (f"{s['rid']} NEEDS ATTENTION: {why}. Real position by the app's records: {held or 'none'}"
-            f"{' (entry given up: ' + str(s['why']) + ')' if s.get('why') else ''}. "
+            f"{' (' + ('' if s.get('stop') else 'entry given up: ') + str(s['why']) + ')' if s.get('why') else ''}. "
             + (f"The pilot tries again at {s['retry_at'][11:16]}" if again.time() < ORDER_UNTIL else
                "The pilot does not try again today")
-            + f"; after {ORDER_UNTIL:%H:%M} on the entry day it never trades this structure again and tells you what "
+            + f"; after {ORDER_UNTIL:%H:%M} {'today' if s.get('stop') else 'on the entry day'} it never trades this "
+              "structure again and tells you what "
               "is left. Until then do NOT trade these contracts yourself in the broker's own app: the pilot's orders "
               "and yours could cross.")
     _event(st, text, error=True)
@@ -1079,7 +1116,9 @@ def _hands_off(st: dict, s: dict, orders: list[str], why: str = "") -> None:
                 f"of it; what is really there is covered (no sold option without its bought one) and can stay to its "
                 f"expiry on {s['expiry']}, or be closed in the broker's own app.")
     else:
-        s["attention"] = f"{why}: the pilot trades a structure on its entry day only and sends nothing more for this one"
+        s["attention"] = (f"{why}: the pilot "
+                          + ("works on a way out on the day it began only" if s.get("stop") else
+                             "trades a structure on its entry day only") + " and sends nothing more for this one")
         text = (f"{s['rid']} NEEDS YOU: {s['attention']}. By the app's records the account holds "
                 f"{held or 'nothing'} of it"
                 + (": check that in the broker's own app" if not held or bare else
@@ -1190,14 +1229,45 @@ def _flatten(st: dict, s: dict) -> bool:
         return _attention(st, s, "nothing is held any more, but the broker's trade list cannot be read: the result is "
                                  "booked when it can")
     _take_outside(s, trades, now_ist().date().isoformat())
-    s["status"] = "aborted"
+    stop = bool(s.get("stop"))
+    s["status"] = "stopped" if stop else "aborted"
     for k in ("retry_at", "attention", "differed"):
         s.pop(k, None)
-    if _outside_rows(s) or any(int(o.get("filled") or 0) for leg in s["legs"] for o in leg["orders"]):
+    if stop:                                   # trades the app could not read may be behind an earlier difference
+        _book(st, s, "stopped", unknown=bool(s.get("mismatch_day")),
+              note=(f"the broker's positions differed from the app's records on {s['mismatch_day']}: the result is "
+                    "unknown (see the broker's contract notes) and counts as the worst loss for the stops")
+              if s.get("mismatch_day") else "")
+    elif _outside_rows(s) or any(int(o.get("filled") or 0) for leg in s["legs"] for o in leg["orders"]):
         _book(st, s, "aborted")
-    _event(st, f"{s['rid']}: no real position is left (entry given up: {s.get('why', '')})")
+    _event(st, f"{s['rid']}: no real position is left ({'' if stop else 'entry given up: '}{s.get('why', '')})")
     _save(st)
     return True
+
+
+def _ended(s: dict) -> str:
+    """What the owner is told when a way out has ended with nothing held."""
+    if not s.get("stop"):
+        return f"{s['rid']}: the unfinished entry was undone ({s.get('why', '')}). No real position is left."
+    row = s.get("result") or {}
+    return (f"{s['rid']} STOPPED ({s.get('why', '')}). No real position is left. "
+            + ("The real result is unknown: " + str(row.get("note") or "") if row.get("unknown") else
+               f"Estimated real result Rs {float(row.get('net') or 0.0):,.0f} (after Rs "
+               f"{float(row.get('cost') or 0.0):,.0f} charges)."))
+
+
+def _stop_due(s: dict, today: str) -> Optional[dict]:
+    """The paper structure's record when the real structure `s` must be closed now, else None: s is a complete, open
+    structure that carries a loss limit, is still the pilot's to trade, and its paper structure has been stopped."""
+    if (s.get("status") != "open" or not _stop_x(s) or s.get("stop") or s.get("hands_off") or s.get("differed")
+            or _pending(s) or _taken_over(s) or _expiry_day(s).isoformat() < today):
+        return None
+    sp = _paper_structure(s["agent"], s["paper_gid"])
+    if sp is None:
+        _tell_once((s["rid"], "paper", today), f"{s['rid']}: the paper structure it follows cannot be read, so its "
+                   "loss limit is not watched today. It stays covered to its expiry unless you close it.")
+        return None
+    return sp if sp.get("stopping") or sp.get("status") == "stopped" else None
 
 
 def _cash(s: dict) -> tuple[float, float]:
@@ -1357,6 +1427,9 @@ def _mirror_entry(agent: str, gid: str, now: datetime, out: dict) -> dict:
         legs, lot, expiry = paper_legs(agent, gid, now.date())
     except PilotError as exc:
         return _skip(out, str(exc), st)
+    limit_x = _stop_x(_paper_structure(agent, gid))
+    if limit_x and not _stop_on():             # the paper structure has a loss limit the pilot may not repeat
+        return _skip(out, "loss_limit", st)
     n_lots = lots()
     qty = n_lots * lot
     # 1. quotes: every leg a normal two-sided book of this minute; the account holds nothing in these contracts
@@ -1419,6 +1492,8 @@ def _mirror_entry(agent: str, gid: str, now: datetime, out: dict) -> dict:
          "worst_partial": worst,
          "margin_needed": round(need, 2), "margin_expiry_extra": extra, "margin_free": round(free, 2),
          "started": _iso(now)}
+    if limit_x:                                # closed when the paper structure is stopped (`tick`)
+        s["stop_x"] = limit_x
     s["trades_before"] = [t["key"] for t in _take_outside(dict(s, legs=legs), before, day)]
     st["structures"][rid] = s
     st["attempts"].setdefault(agent, {})[day] = rid
@@ -1570,10 +1645,12 @@ def tick(now: Optional[datetime] = None) -> dict:
         for s in st["structures"].values():            # a structure is traded on its entry day only
             if (s["status"] in UNSAFE and not s.get("hands_off") and not _pending(s)
                     and _expiry_day(s).isoformat() >= today
-                    and (str(s.get("day") or "") < today or now.time() >= ORDER_UNTIL)):
+                    and (_work_day(s) < today or now.time() >= ORDER_UNTIL)):
                 was = s.get("attention") or ("its entry was interrupted" if s["status"] == "opening" else
                                              "its way out was not finished")
-                _hands_off(st, s, [], f"its entry day is over and it is not finished ({was})")
+                _hands_off(st, s, [], (f"the day its loss limit was reached is over and its way out is not finished "
+                                       f"({was})") if s.get("stop") else
+                           f"its entry day is over and it is not finished ({was})")
         if not _order_time(now):
             return out
         for s in list(st["structures"].values()):
@@ -1593,9 +1670,29 @@ def tick(now: Optional[datetime] = None) -> dict:
                 s["why"] = s.get("why") or "the entry was interrupted"
             try:
                 if _flatten(st, s):
-                    _tell(f"{s['rid']}: the unfinished entry was undone ({s.get('why', '')}). No real position is left.")
+                    _tell(_ended(s))
             except Exception as exc:
                 _trace(f"{s['rid']}: the way out failed")
+                _attention(st, s, _err(exc, 160))
+            out["worked"].append((s["rid"], s["status"]))
+        for s in list(st["structures"].values()):      # a loss limit: the paper structure was stopped, so is the real one
+            sp = _stop_due(s, today)
+            if sp is None:
+                continue
+            x = _stop_x(s)
+            s["stop"] = {"day": today, "t": _iso(now), "x": x, "paper": str(sp.get("stopped_at") or sp.get("status"))}
+            s["why"] = f"its loss limit of {x:g} x the credit was reached, as the paper structure's"
+            text = (f"{s['rid']}: LOSS LIMIT REACHED ({x:g} x the credit; the paper structure was stopped). The pilot "
+                    "closes the real one now, the options sold first. Do NOT trade these contracts yourself until its "
+                    "next message.")
+            _event(st, text, error=True)
+            _save(st)
+            _tell(text)
+            try:
+                if _flatten(st, s):
+                    _tell(_ended(s))
+            except Exception as exc:
+                _trace(f"{s['rid']}: the stop failed")
                 _attention(st, s, _err(exc, 160))
             out["worked"].append((s["rid"], s["status"]))
         return out
@@ -2177,6 +2274,7 @@ def status(now: Optional[datetime] = None) -> dict:
            "fixed_address_set": _fixed_address_ok(), "relay_address_ok": _relay_ok(), "kill_switch": _sebi_state(),
            "orders_leave": "through the relay" if getattr(settings, "live_pilot_proxy", "") else "from this machine",
            "paper": {a: _paper_state(a) for a in SUPPORTED},
+           "stop": _stop_on(),
            "limits": {"max_loss": _limit("live_pilot_max_loss"), "day_loss_stop": _limit("live_pilot_day_loss_stop"),
                       "total_loss_stop": _limit("live_pilot_total_loss_stop"), "max_orders_day": MAX_ORDERS_DAY},
            "test": str(getattr(settings, "live_pilot_test", "") or ""),

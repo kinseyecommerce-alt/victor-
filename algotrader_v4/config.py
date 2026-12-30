@@ -302,6 +302,8 @@ class Settings(BaseSettings):
     live_pilot_day_loss_stop: float = 25_000.0  # Rs: no new real entry on a day whose booked real loss reached this
     live_pilot_total_loss_stop: float = 50_000.0  # Rs: the most the pilot may lose in all - no entry whose worst loss
     #                                             could take the real result so far below minus this
+    live_pilot_stop: bool = False               # true: a real structure is closed when its paper structure's loss limit
+                                                # is reached (else the pilot refuses an entry while that limit is on)
     live_pilot_proxy: str = ""                  # optional relay for orders (the machine that owns the fixed address)
     live_pilot_test: str = ""                   # "YYYY-MM-DD:cancel" / ":fill" (comma-separated): one-share tests
 

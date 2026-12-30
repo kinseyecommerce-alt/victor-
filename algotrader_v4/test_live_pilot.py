@@ -41,7 +41,7 @@ SHARES = {"ITC": [430.00, 430.05], "NTPC": [350.00, 350.05], "POWERGRID": [300.0
           "TATASTEEL": [160.00, 160.05]}
 ON = {"live_pilot_enabled": True, "live_pilot_strategies": "opt_wcfri", "live_pilot_lots": 1,
       "live_pilot_until": "2026-12-31", "live_pilot_max_loss": 30_000.0, "live_pilot_day_loss_stop": 25_000.0,
-      "live_pilot_total_loss_stop": 50_000.0, "live_pilot_proxy": "", "live_pilot_test": "",
+      "live_pilot_total_loss_stop": 50_000.0, "live_pilot_proxy": "", "live_pilot_test": "", "live_pilot_stop": False,
       "kite_static_ip": "13.200.10.20", "trading_mode": "PAPER"}
 
 
@@ -458,7 +458,7 @@ def test_the_conditions_of_a_real_entry_in_their_order(env):
     assert [c["check"] for c in LP.checks("opt_wcfri")] == [
         "on", "app_in_paper_mode", "agent_supported", "agent_listed", "last_day", "lots", "fixed_address",
         "relay_address", "trading_day", "entry_window", "only_program", "state_readable", "state_writable",
-        "first_try_today", "no_structure_open", "held_to_expiry", "nothing_unfinished", "order_room", "kill_switch_clear",
+        "first_try_today", "no_structure_open", "loss_limit", "nothing_unfinished", "order_room", "kill_switch_clear",
         "day_loss_stop", "total_loss_stop"]
     assert all(c["ok"] for c in LP.checks("opt_wcfri")) and LP.gate("opt_wcfri") is None
 
@@ -2480,7 +2480,7 @@ def test_the_numbers_the_safety_of_an_entry_rests_on():
     assert (LP.MARKET_OPEN, LP.MARKET_CLOSE, LP.SETTLE_T, LP.WATCH_T) == (dtime(9, 15), dtime(15, 29, 30), dtime(15, 45),
                                                                          dtime(9, 20))
     assert LP.TRACK_S + LP.CANCEL_WAIT_S <= 30, "an order sent just before 15:29:30 is cancelled before 15:30:00"
-    assert LP.FINAL == ("COMPLETE", "CANCELLED", "REJECTED", "LAPSED") and LP.DONE == ("aborted", "settled", "closed_outside")
+    assert LP.FINAL == ("COMPLETE", "CANCELLED", "REJECTED", "LAPSED") and LP.DONE == ("aborted", "settled", "closed_outside", "stopped")
     assert LP.UNSAFE == ("opening", "unwinding", "needs_attention") and LP.TEST_KINDS == ("cancel", "fill")
     assert LP.TEST_SYMBOLS == ("ITC", "NTPC", "POWERGRID", "SBIN", "TATASTEEL") and LP.TEST_MAX_PRICE == 1_000.0
 
@@ -4073,7 +4073,116 @@ def test_the_pilot_repeats_no_paper_rule_with_a_loss_limit(env, monkeypatch):
     prev = S.validated_wcfri_stop_credit
     S.validated_wcfri_stop_credit = 3.0
     try:
-        assert LP.gate("opt_wcfri", at(FRI, 15, 0, 5)) == "held_to_expiry"
+        assert LP.gate("opt_wcfri", at(FRI, 15, 0, 5)) == "loss_limit"
+        monkeypatch.setattr(S, "live_pilot_stop", True)                 # the owner's switch: the stop is repeated too
+        assert LP.gate("opt_wcfri", at(FRI, 15, 0, 5)) is None
+        monkeypatch.setattr(S, "live_pilot_stop", False)
     finally:
         S.validated_wcfri_stop_credit = prev
     assert LP.gate("opt_wcfri", at(FRI, 15, 0, 5)) is None
+
+
+# ── the loss limit (LIVE_PILOT_STOP, off by default) ──────────────────────────────────────────────────────────────────
+def with_limit(env, monkeypatch, x=3.0):
+    """The paper condor was opened with a loss limit, the owner's switch is on, and the real one is open."""
+    monkeypatch.setattr(settings, "live_pilot_stop", True)
+    env.paper.structures[GID]["stop_x"] = x
+    assert env.entry()["status"] == "open" and env.s()["stop_x"] == x
+    return env.fake
+
+
+def paper_stops(env):
+    env.paper.structures[GID].update(status="stopped", stopped_at="2026-12-07T11:02:45")
+
+
+def test_the_loss_limit_is_off_by_default_and_a_limited_paper_condor_is_then_not_repeated(env):
+    assert Settings().live_pilot_stop is False and LP.status()["stop"] is False
+    env.paper.structures[GID]["stop_x"] = 3.0
+    out = env.entry()
+    assert out["status"] == "skipped" and out["reason"] == "loss_limit" and env.fake.places() == []
+
+
+def test_a_real_condor_is_closed_the_minute_its_paper_condor_is_stopped(env, monkeypatch):
+    f = with_limit(env, monkeypatch)
+    run_minutes(env, at(FRI, 15, 1, 30), at(FRI, 15, 59, 30))
+    run_minutes(env, at(MON, 9, 0, 30), at(MON, 11, 2, 30))
+    assert len(f.places()) == 4 and env.s()["status"] == "open", "nothing is sent while the paper structure is open"
+    f.book.update({SC: [150.0, 152.0], WC: [40.0, 41.0], SP: [0.5, 0.6], WP: [0.1, 0.2]})    # the market ran up
+    paper_stops(env)
+    n, told = len(f.log), len(env.told)
+    env.clock.to(at(MON, 11, 3, 30))
+    assert LP.minute()["tick"] == {"worked": [[RID, "stopped"]]}
+    assert [(a[-7:], b) for a, b in orders_since(f, n)] == [
+        ("26400CE", "BUY"), ("25600PE", "BUY"), ("26800CE", "SELL"), ("25200PE", "SELL")], "the options sold first"
+    assert f.held() == {} and f.violations == []
+    s, row = env.s(), env.state()["trades"][0]
+    assert s["status"] == "stopped" and s["stop"]["day"] == "2026-12-07" and s["stop"]["x"] == 3.0
+    assert row["kind"] == "stopped" and "unknown" not in row and row["gross"] == cash(f) < 0
+    assert "LOSS LIMIT REACHED" in env.told[told] and "Do NOT trade these contracts yourself" in env.told[told]
+    assert "STOPPED" in env.told[-1] and "No real position is left" in env.told[-1] and "Estimated real result" in env.told[-1]
+    env.closes[EXP] = [26_000.0] * 30
+    run_minutes(env, at(MON, 11, 4, 30), at(MON, 15, 59, 30))
+    run_minutes(env, at(EXP, 9, 0, 30), at(EXP, 15, 59, 30))
+    assert len(f.places()) == 8 and len(env.state()["trades"]) == 1, "nothing more is sent or booked"
+    assert LP.gate("opt_wcfri", at(date(2026, 12, 11), 15, 0, 5)) is None, "the next Friday can open again"
+
+
+def test_a_real_condor_opened_without_a_limit_is_never_closed_by_the_pilot(env, monkeypatch):
+    f = env.fake
+    assert env.entry()["status"] == "open" and "stop_x" not in env.s()
+    monkeypatch.setattr(settings, "live_pilot_stop", True)
+    env.paper.structures[GID]["stop_x"] = 3.0                       # whatever is switched on later
+    paper_stops(env)
+    env.clock.to(at(MON, 11, 3, 30))
+    assert LP.tick() == {"worked": []} and len(f.places()) == 4 and env.s()["status"] == "open"
+
+
+def test_a_stop_that_cannot_finish_is_handed_over_that_evening_and_the_cover_stays(env, monkeypatch):
+    f = with_limit(env, monkeypatch)
+    paper_stops(env)
+    f.plan[(SP, "BUY")] = ["rest"] * 99                              # one option sold cannot be bought back
+    env.clock.to(at(MON, 11, 3, 30))
+    assert LP.tick() == {"worked": [(RID, "needs_attention")]}
+    assert f.held() == {SP: -65, WC: 65, WP: 65} and f.violations == [], "the bought options stay as its cover"
+    assert "today it never trades this" in env.told[-1] and "entry given up" not in env.told[-1]
+    env.clock.to(at(MON, 12, 0, 30))
+    assert env.s().get("hands_off") is None, "it is still the day of the stop: the pilot keeps trying"
+    run_minutes(env, at(MON, 12, 0, 30), at(MON, 15, 59, 30))
+    s = env.s()
+    assert s["hands_off"] is True and "the day its loss limit was reached is over" in s["attention"]
+    assert "NEEDS YOU" in env.told[-1] and f.held() == {SP: -65, WC: 65, WP: 65} and f.violations == []
+    n = len(f.places())
+    env.closes[EXP] = [26_000.0] * 30
+    run_minutes(env, at(EXP, 9, 0, 30), at(EXP, 15, 59, 30))
+    assert len(f.places()) == n, "no order on a later day"
+    assert [r["kind"] for r in env.state()["trades"]] == ["settled"]
+
+
+def test_a_stop_sends_nothing_under_the_kill_switch_or_after_a_hand_trade(env, monkeypatch):
+    f = with_limit(env, monkeypatch)
+    paper_stops(env)
+    f.kill = "KILLED"
+    env.clock.to(at(MON, 11, 3, 30))
+    assert LP.tick() == {"worked": [(RID, "needs_attention")]} and len(f.places()) == 4
+    assert "kill switch" in env.s()["attention"] and f.held() == {WC: 65, WP: 65, SC: -65, SP: -65}
+
+
+def test_a_condor_the_owner_changed_by_hand_is_not_stopped_by_the_pilot(env, monkeypatch):
+    f = with_limit(env, monkeypatch)
+    run_minutes(env, at(FRI, 15, 1, 30), at(FRI, 15, 59, 30))
+    env.clock.to(at(MON, 10, 0))
+    f.by_hand(SC, "BUY", 65, 20.0)                                   # the owner closes one sold option
+    run_minutes(env, at(MON, 10, 0, 30), at(MON, 10, 20, 30))
+    paper_stops(env)
+    run_minutes(env, at(MON, 10, 21, 30), at(MON, 10, 40, 30))
+    assert len(f.places()) == 4 and f.violations == [] and "stop" not in env.s()
+
+
+def test_a_paper_structure_that_cannot_be_read_stops_nothing_and_is_said_once(env, monkeypatch):
+    f = with_limit(env, monkeypatch)
+    env.paper.structures.clear()
+    told = len(env.told)
+    for m in (3, 4, 5):
+        env.clock.to(at(MON, 11, m, 30))
+        assert LP.tick() == {"worked": []}
+    assert len(f.places()) == 4 and len(env.told) == told + 1 and "cannot be read" in env.told[-1]
