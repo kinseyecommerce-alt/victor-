@@ -64,8 +64,9 @@ export function Overview({ overview }: { overview: Poll }) {
   const p = o?.portfolio || {}
   const stats = trades.data?.stats || {}
   const keptStats = Object.values(stats).filter((s: any) => s?.kept !== false) as any[]
-  const total = keptStats.length ? keptStats.reduce((a, s) => a + (num(s?.net_pnl) ?? 0), 0) : null
-  const totalTrades = keptStats.reduce((a, s) => a + (num(s?.trades) ?? 0), 0)
+  // net_pnl / trades are the agent's CURRENT version only; the total counts the earlier versions' trades too
+  const total = keptStats.length ? keptStats.reduce((a, s) => a + (num(s?.net_pnl_all) ?? num(s?.net_pnl) ?? 0), 0) : null
+  const totalTrades = keptStats.reduce((a, s) => a + (num(s?.trades_all) ?? num(s?.trades) ?? 0), 0)
   const today = (num(p.realised_today) ?? 0) + (num(p.unrealised) ?? 0)
   const strategies = o?.strategies || {}
   const driftList: { name: string; text: string; alert: boolean }[] = []

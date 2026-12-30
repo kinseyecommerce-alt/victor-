@@ -294,6 +294,13 @@ class Performance:
         for s in sorted(names):
             rows = self._strategy_trades(s)
             st = self._stats(rows)
+            # A new VERSION starts the agent's statistics afresh (above), but the money its earlier versions made or
+            # lost is still in the ledger: a total over the strategies must not lose it (30 Dec 2026: auc_fade's
+            # trailing stop made it a new version and the dashboard's total dropped by its 47 earlier trades).
+            every = self._strategy_trades(s, all_versions=True)
+            st.update(trades_all=len(every), net_pnl_all=round(sum(t["net"] for t in every), 2),
+                      trades_earlier=len(every) - len(rows),
+                      net_pnl_earlier=round(sum(t["net"] for t in every) - sum(t["net"] for t in rows), 2))
             st.update(strategy=s, label=STRATEGY_LABELS.get(s, s), version=_version(s),
                       kept=s in bot_state.VALIDATED_AGENTS,
                       enabled=bot_state.is_agent_enabled(s) if s in bot_state.VALIDATED_AGENTS else False)

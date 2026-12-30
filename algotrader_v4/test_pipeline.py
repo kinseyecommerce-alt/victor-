@@ -7434,6 +7434,177 @@ run("regular batch 9 LIVE PATH: entry day, overnight hold, combined stop, expiry
 run("regular batch 9: registered (candidates, master flags off), entry / stop / exit jobs", t_nks_registered_and_scheduled)
 
 
+# ═══ the loss limit of the hold-to-expiry option structures (30 Dec 2026, stratlab/REGULAR_BATCH27.md) ═══
+@_ctx_va.contextmanager
+def _vsl_env(now, x=2.0):
+    """`_vs_env` with the loss limit's setting, quotes that can be swapped and made-up 1-minute closes per leg."""
+    plan = _vs_plan()
+    syms = {(o, s): _vs_tsym(o, k) for o, k, s, _ in plan.legs}        # ("CE", -1) = the sold call ...
+    qfn, closes = [_vs_quotes_fn()], {}
+    prev = settings.validated_vrp_stop_credit
+    settings.validated_vrp_stop_credit = x
+    try:
+        with _vs_env(now, quotes=lambda ins: qfn[0](ins)) as (a, clk, p), \
+                _patch.object(_NKS, "leg_closes", side_effect=lambda sym, first, today: list(closes.get(sym, []))):
+            yield a, clk, p, qfn, closes, syms
+    finally:
+        settings.validated_vrp_stop_credit = prev
+
+
+def t_vsl_trigger_equals_the_study():
+    """The pure trigger against regular_batch9.walk (what regular_batch27 ran): same bar on 600 random structures."""
+    import numpy as _np
+    from stratlab import regular_batch9 as _B9
+    rng, side, hits = _np.random.default_rng(27), _np.array([1.0, 1.0, -1.0, -1.0]), 0
+    for it in range(600):
+        T, i0, i1 = 240, 5, 230
+        base = _np.array([8.0, 9.0, 40.0, 45.0])[:, None]
+        c = base * _np.exp(_np.cumsum(rng.normal(0, 0.03 + 0.03 * (it % 3), (4, T)), axis=1))
+        o = _np.roll(c, 1, axis=1)
+        o[:, 0] = base[:, 0]
+        c[rng.random((4, T)) < 0.1] = _np.nan
+        x = (1.0, 2.0, 3.0)[it % 3]
+        w = _B9.walk(o, c, side, i0, i1, stop=x)
+        if w is None or -float(side @ w[0]) <= 0:
+            continue
+        cl = [[(m, float(c[j, m])) for m in range(T) if _np.isfinite(c[j, m])] for j in range(4)]
+        m = _VS.loss_limit_trigger(cl, [1, 1, -1, -1], [float(v) for v in w[0]], x, i0, i1)
+        assert (i1 if m is None else min(i1, m + 1)) == w[2], (it, m, w[2])
+        hits += m is not None
+    assert hits > 100, hits
+    # no credit, no limit; the live prices decide only when no bar does
+    assert _VS.loss_limit_trigger([[], []], [1, -1], [10.0, 9.0], 1.0, 0, 10, [1.0, 50.0]) is None
+    assert _VS.loss_limit_trigger([[], []], [1, -1], [5.0, 20.0], 1.0, 0, 10, [5.0, 35.0]) == -1
+    assert _VS.loss_limit_trigger([[], []], [1, -1], [5.0, 20.0], 1.0, 0, 10, [5.0, 34.9]) is None
+    assert _VS.loss_limit_trigger([[], []], [1, -1], [5.0, 20.0], 1.0, 0, 10, [0.0, 99.0]) is None
+
+
+def t_vsl_off_by_default_and_versions():
+    import config as _cfg
+    import platform_scheduler as _ps
+    from agents.strategy_agents import ALL_AGENTS as _ALL
+    for k in ("validated_vrp_stop_credit", "validated_ic2510_stop_credit", "validated_wcfri_stop_credit"):
+        assert _cfg.Settings.model_fields[k].default == 0.0, k
+    assert _ALL["vrp_naked"].STOP_KEY is None and _ALL["vrp_naked"].stop_x() == 0.0
+    assert 'id="validated_vrp_stops"' in open(_ps.__file__).read()
+    for n, key, v in (("vrp_winged", "validated_vrp_stop_credit", "VRP-STRANGLE-016-WINGED/o1/v1"),
+                      ("opt_ic2510", "validated_ic2510_stop_credit", "r3_options_ic_25_10/o1/v1"),
+                      ("opt_wcfri", "validated_wcfri_stop_credit", "r3_options_wc_fri/o1/v1")):
+        a, prev = _ALL[n], getattr(settings, key)
+        try:
+            assert a.STOP_KEY == key and a.stop_x() == 0.0 and a.VERSION == v
+            for bad in (1.5, -1, 4, "x", None):                       # only the tested values switch it on
+                setattr(settings, key, bad)
+                assert a.stop_x() == 0.0 and a.VERSION == v, bad
+            setattr(settings, key, 2)
+            assert a.stop_x() == 2.0 and a.VERSION == v + "+stop2" and _perf_mod._version(n) == v + "+stop2"
+            assert a.get_status()["loss_limit"]["credits"] == 2.0
+        finally:
+            setattr(settings, key, prev)
+    # off: a structure is opened without a limit and is never touched, whatever its loss and whatever is set later
+    with _vsl_env(_vs_at(_VS_ENTRY, 10, 20, 0), x=0.0) as (a, clk, p, qfn, closes, syms):
+        gid = asyncio.run(a.decide_and_enter())["gid"]
+        assert a.structures[gid]["stop_x"] == 0.0 and a.stop_groups() == []
+        assert a.get_status()["loss_limit"]["note"] == "off: held to expiry"
+        settings.validated_vrp_stop_credit = 1.0
+        clk[0] = _vs_at(_VS_ENTRY, 11, 0, 45)
+        closes[syms["CE", -1]] = [(_NKS.abs_minute(_VS_ENTRY, 650), 9_999.0)]
+        assert asyncio.run(a.check_stops()) == [] and len(a.positions()) == 4
+        # ... and its legs are booked under the rule it was opened under, not the one in force when they close
+        assert a.VERSION.endswith("+stop1") and a.structures[gid]["version"] == "VRP-STRANGLE-016-WINGED/o1/v1"
+        a._close(a.positions()[0], 1.0, "test")
+        assert p.trades[-1]["version"] == "VRP-STRANGLE-016-WINGED/o1/v1" and a.VERSION.endswith("+stop1")
+        a.structures[gid].pop("version")                               # a structure from before this field existed
+        a._close(a.positions()[0], 1.0, "test")
+        assert p.trades[-1]["version"] == "VRP-STRANGLE-016-WINGED/o1/v1"
+
+
+def t_vsl_live_path():
+    """A structure opened with the limit on: nothing below it; at a completed close with the loss at 2 x the credit every
+    leg is closed, the sold options first; a trigger of an earlier day counts; a leg without a quote stays owed and its
+    bought option is kept; without bars the live prices decide; LIVE is refused; the settlement finds nothing left."""
+    am = _NKS.abs_minute
+    mon = date(2026, 11, 16)
+    for scenario in ("stop", "below", "earlier_day", "no_quote", "no_bars", "live", "setting_off_later"):
+        with _vsl_env(_vs_at(_VS_ENTRY, 10, 20, 0)) as (a, clk, p, qfn, closes, syms):
+            gid = asyncio.run(a.decide_and_enter())["gid"]
+            st = a.structures[gid]
+            credit = st["real_credit"]
+            assert st["stop_x"] == 2.0 and a.stop_groups() == [gid] and credit > 0
+            ce = next(x for x in a.positions() if x.symbol == syms["CE", -1])
+            level = ce.entry_px + 2 * credit                          # the sold call alone carries the loss
+            clk[0] = _vs_at(_VS_ENTRY, 10, 25, 45)
+            closes[ce.symbol] = [(am(_VS_ENTRY, 620), ce.entry_px), (am(_VS_ENTRY, 624), round(level - 0.05, 2))]
+            assert asyncio.run(a.check_stops()) == [] and len(a.positions()) == 4, "below the limit"
+            if scenario == "below":
+                clk[0] = _vs_at(_VS_EXP, 15, 15, 45)                  # from 15:15 on the expiry day the settlement owns it
+                closes[ce.symbol].append((am(_VS_EXP, 910), level + 50))
+                assert asyncio.run(a.check_stops()) == [] and len(a.positions()) == 4
+                continue
+            if scenario == "setting_off_later":
+                settings.validated_vrp_stop_credit = 0.0              # the structure keeps the limit it was opened with
+            hi = {x.symbol: {"ltp": x.entry_px, "bid": x.entry_px, "ask": x.entry_px} for x in a.positions()}   # unchanged
+            hi[ce.symbol] = {"ltp": level + 1, "bid": level + 0.5, "ask": level + 1.5}
+            qfn[0] = lambda ins: {i.split(":", 1)[1]: hi[i.split(":", 1)[1]] for i in ins if i.split(":", 1)[1] in hi}
+            if scenario == "earlier_day":                             # the app was down on Friday: Monday still acts
+                closes[ce.symbol].append((am(date(2026, 11, 13), 700), level))
+                clk[0] = _vs_at(mon, 9, 16, 45)
+            elif scenario == "no_bars":
+                closes.clear()
+                clk[0] = _vs_at(mon, 9, 16, 45)
+            else:
+                closes[ce.symbol].append((am(_VS_ENTRY, 626), level))
+                clk[0] = _vs_at(_VS_ENTRY, 10, 27, 45)
+            if scenario == "live":
+                settings.trading_mode = "LIVE"
+                try:
+                    assert asyncio.run(a.check_stops()) == [] and len(a.positions()) == 4
+                    assert a.state.skip_counts.get("live_mode_refused") == 1
+                finally:
+                    settings.trading_mode = "PAPER"
+                continue
+            if scenario == "no_quote":
+                full = qfn[0]
+                qfn[0] = lambda ins: {k: v for k, v in full(ins).items() if k != ce.symbol}
+                got = asyncio.run(a.check_stops())
+                assert got == [syms["PE", -1]], got                  # the other sold option; no bought one is sold
+                assert sorted(x.symbol for x in a.positions()) == sorted([ce.symbol, syms["CE", 1], syms["PE", 1]])
+                assert a.structures[gid]["stopping"] and a.structures[gid]["status"] == "open"
+                assert a.export_book()["structures"][gid]["stopping"] is True
+                closes.clear()                                        # owed: no bar is needed any more
+                qfn[0] = full
+                clk[0] = clk[0] + timedelta(minutes=1)
+                got = asyncio.run(a.check_stops())
+                assert got[0] == ce.symbol and len(got) == 3, got
+            else:
+                got = asyncio.run(a.check_stops())
+                assert len(got) == 4 and set(got[:2]) == {syms["CE", -1], syms["PE", -1]}, got
+            assert not a.positions() and a.structures[gid]["status"] == "stopped"
+            assert "stopping" not in a.structures[gid]
+            tags = [o["tag"] for o in _vs_orders("VAL-VRP-STOP")]
+            sides = [o["transaction_type"] for o in _vs_orders("VAL-VRP-STOP")]
+            assert len(tags) == 4 and sides.count("BUY") == 2, sides
+            if scenario != "no_quote":
+                assert sides[:2] == ["BUY", "BUY"], sides
+            rows = [t for t in p.trades if t["strategy"] == "vrp_winged"]
+            assert len(rows) == 4 and all("loss limit" in t["note"] and t["group"] == gid for t in rows)
+            assert all(t["version"] == "VRP-STRANGLE-016-WINGED/o1/v1+stop2" for t in rows), "the version it was opened under"
+            assert a.VERSION == ("VRP-STRANGLE-016-WINGED/o1/v1" if scenario == "setting_off_later"
+                                 else "VRP-STRANGLE-016-WINGED/o1/v1+stop2")
+            gross = sum(t["gross"] for t in rows)
+            assert gross <= -2 * credit * 130 + 1e-6, (gross, credit)   # at least the limit: the fill is past the trigger
+            assert asyncio.run(a.check_stops()) == []
+            clk[0] = _vs_at(_VS_EXP, 15, 31, 0)
+            assert asyncio.run(a.settle_due()) == [] and len(p.trades) == 4
+
+
+run("loss limit: the trigger == regular_batch9.walk's stop (what regular_batch27 tested)", t_vsl_trigger_equals_the_study)
+run("loss limit: off by default, only tested values, own version, an old structure is never touched",
+    t_vsl_off_by_default_and_versions)
+run("loss limit LIVE PATH: below / at the limit, earlier day, owed leg keeps its cover, no bars, LIVE refused, no settlement",
+    t_vsl_live_path)
+
+
 import agents.candidate_supertrend as _STT
 from stratlab import regular_intraday_tf as _RIT
 

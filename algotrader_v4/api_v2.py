@@ -373,6 +373,14 @@ def v2_readiness():
     return live_readiness.check(kite_connected=_kite().get("connected"))
 
 
+@router.get("/live-pilot")
+def v2_live_pilot():
+    """The real-money pilot (live_pilot.py): switches, every condition of a real entry, real structures and results.
+    Read-only; nothing here places or changes an order."""
+    import live_pilot
+    return json_safe(live_pilot.status())
+
+
 @router.get("/system")
 def v2_system():
     import paper_book

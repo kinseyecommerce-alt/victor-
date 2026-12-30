@@ -138,6 +138,9 @@ Newest first. `since` = ISO time prefix (e.g. `2026-11-01`). `n` ≤ 2000.
                         "max_drawdown": 2900.0, "strategy": "auc_fade", "label": "Auction fade (validated)",
                         "version": "AUC-FADE-2PCT/auction1/v1", "kept": true, "enabled": true}}}
 ```
+`trades`, `net_pnl` and the other figures of a `stats` entry cover the agent's CURRENT `version` only (a rebuilt agent starts its
+statistics afresh). Each entry also has `trades_all` / `net_pnl_all` (every row under that name) and `trades_earlier` / `net_pnl_earlier`
+(the rows of earlier versions): a total over the strategies is the sum of `net_pnl_all`, which equals the sum of every ledger row.
 Ledger rows of removed strategies may appear in `stats` with `"kept": false`. A row that was booked at a wrong price and put right
 later (`ledger_errata.py`) carries `erratum` (which correction), the right values in the usual fields and what was booked before in
 `<field>_booked` (`entry_booked`, `net_booked`, ...); its `note` says so.
@@ -469,6 +472,34 @@ LIVE prerequisites (read-only; `ready_for_live` is always false for the kept str
  "strategies": {"auc_fade": {"live_capable": false, "why": "PAPER-only validated agent: refuses LIVE ..."}},
  "note": "read-only; nothing here switches to LIVE. LIVE stays impossible for the kept strategies."}
 ```
+
+### GET /api/v2/live-pilot
+The real-money pilot (`live_pilot.py`, off by default; the app itself stays in PAPER mode). Read-only: nothing here
+places or changes an order. `checks` lists every condition of a real entry in order; `structures`, `trades` (estimates:
+the broker's contract note is the truth), `tests`, `last_reconcile` and `events` come from the pilot's own state file
+(empty while it does not exist; `error` instead when it cannot be read).
+```json
+{"enabled": false, "listed": [], "supported": ["opt_wcfri"], "lots": 1, "max_lots": 2, "until": "",
+ "fixed_address_set": false, "kill_switch": "ACTIVE", "orders_leave": "from this machine",
+ "limits": {"max_loss": 30000.0, "day_loss_stop": 25000.0, "total_loss_stop": 50000.0, "max_orders_day": 20},
+ "test": "",
+ "checks": {"opt_wcfri": [{"check": "on", "ok": false, "detail": "LIVE_PILOT_ENABLED"},
+                          {"check": "app_in_paper_mode", "ok": true, "detail": "the pilot runs beside the paper app only"}]},
+ "structures": [], "trades": [], "real_net_total": 0.0, "loss_room": 50000.0, "orders_today": 0, "tests": {},
+ "last_reconcile": {}, "events": [],
+ "note": "real money; the app itself stays in PAPER mode. Results are estimates: the broker's contract note is the truth."}
+```
+A structure (`structures[]`) carries its legs and orders and, when they apply: `status` (`opening`, `open`, `unwinding`,
+`needs_attention`, `settled`, `closed_outside`, `aborted`), `attention` (why it needs the owner), `hands_off` (true: the pilot
+never sends an order for it again), `unseen` (orders whose end the app never saw), `outside` (trades in its contracts that were
+not the app's own orders, taken from the broker's trade list and counted in the result), `agree_seen` / `agree_last` (since
+when, and when last, the broker's positions equalled the records), `diff_seen` (a difference seen at one look), `unequal` (one
+that a second look confirmed), `mismatch_day` (a difference that trades of an already ended session may be behind: the result
+will be booked as unknown), `broker_bare` / `bare_told` (a sold option the broker shows without its bought one, and the day it
+was last said), `gone_seen` (since when the broker shows none of its contracts), `unwatched` (stretches up to a session's end in which the
+app did not compare: hand trades then that left the positions unchanged are not in the result; also in the booked row). A row of `trades` has `kind` (`settled`,
+`closed_outside`, `aborted`), `gross`, `cost`, `net`, `estimate: true`, `outside_trades` (how many outside trades are in it)
+and, when the result could not be established, `unknown: true` with `net` 0 and `stop_as` = what the loss stops count for it.
 
 ### GET /api/v2/system
 Health and jobs.

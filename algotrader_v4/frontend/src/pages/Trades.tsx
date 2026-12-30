@@ -89,7 +89,8 @@ export function Trades() {
             <LoadState poll={trades}>
               <Table testid="stats-table" head={['Strategy', 'Trades', 'Win rate', 'Net P&L', 'Per trade', 'Profit factor', 'Max drawdown']}
                 rows={statRows.map((s) => [
-                  <span>{strategyTitle(String(s?.strategy || ''))}{s?.kept === false && <Badge tone="slate" className="ml-1">removed</Badge>}</span>,
+                  <span>{strategyTitle(String(s?.strategy || ''))}{s?.kept === false && <Badge tone="slate" className="ml-1">removed</Badge>}
+                    {Number(s?.trades_earlier) > 0 && <span className="ml-1 text-xs text-slate-500">(this version; its earlier version: {inr(s?.net_pnl_earlier, { signed: true })} in {plain(s?.trades_earlier)} trades)</span>}</span>,
                   plain(s?.trades), s?.win_rate === null || s?.win_rate === undefined ? '—' : `${fixed(s.win_rate, 1)} %`,
                   <span className={pnlClass(s?.net_pnl)}>{inr(s?.net_pnl, { signed: true })}</span>, inr(s?.avg_net_per_trade, { signed: true }), fixed(s?.profit_factor), inr(s?.max_drawdown),
                 ])} />

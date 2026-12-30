@@ -40,3 +40,8 @@ data/allocation.json
 data/replay_last.json
 data/gate_replay_last.json
 data/ai_replay_last.json
+
+# Real-money pilot (live_pilot.py): its state file holds real results - never commit
+data/live_pilot.json
+data/.live_pilot.*
+data/live_pilot.lock

@@ -102,6 +102,13 @@ class Settings(BaseSettings):
     validated_vrp_max_margin: float = 250_000.0
     validated_vrp_max_loss: float = 75_000.0
     validated_vrp_dd_kill: float = 195_000.0
+    # Loss limit of the hold-to-expiry option structures (30 Dec 2026, owner's request; stratlab/REGULAR_BATCH27.md): a NEW
+    # structure is closed once a completed 1-minute close puts its loss at this many times the credit received. 0 = off =
+    # held to expiry as before. Only the tested values 1, 2, 3 switch it on. Not proven to earn more; a guard in the data
+    # for the structures with wings (vrp_winged 2, opt_wcfri 3; opt_ic2510 1 missed the frozen guard rule by a point).
+    validated_vrp_stop_credit: float = 0.0
+    validated_ic2510_stop_credit: float = 0.0
+    validated_wcfri_stop_credit: float = 0.0
     # VIX brake (11 Dec 2026, the owner's request; entries only, never an exit): every strangle / condor agent
     # (vrp_winged, vrp_naked, opt_ic2510, opt_wcfri) skips a NEW structure when India VIX rose more than
     # VALIDATED_VIX_BRAKE_CHG5 over the 5 VIX sessions before the entry day (stratlab vix-brake study variant B3:
@@ -285,6 +292,18 @@ class Settings(BaseSettings):
     order_protection_band_pct: float = 0.5
     # LIVE prerequisite (Kite, from 1 Apr 2026): the static outbound IP registered in the Kite developer console
     kite_static_ip: str = ""
+    # REAL-MONEY PILOT (live_pilot.py; owner's request of 30 Dec 2026). The app stays in PAPER mode; the pilot repeats
+    # one paper structure with real orders. Everything is off / empty by default, and it needs KITE_STATIC_IP too.
+    live_pilot_enabled: bool = False
+    live_pilot_strategies: str = ""             # comma-separated agent keys; only live_pilot.SUPPORTED ones count
+    live_pilot_lots: int = 1                    # lots a structure (live_pilot.MAX_LOTS is the ceiling)
+    live_pilot_until: str = ""                  # YYYY-MM-DD: the last day a real entry may start; empty = never
+    live_pilot_max_loss: float = 30_000.0       # Rs: a structure whose worst loss is larger is not opened
+    live_pilot_day_loss_stop: float = 25_000.0  # Rs: no new real entry on a day whose booked real loss reached this
+    live_pilot_total_loss_stop: float = 50_000.0  # Rs: the most the pilot may lose in all - no entry whose worst loss
+    #                                             could take the real result so far below minus this
+    live_pilot_proxy: str = ""                  # optional relay for orders (the machine that owns the fixed address)
+    live_pilot_test: str = ""                   # "YYYY-MM-DD:cancel" / ":fill" (comma-separated): one-share tests
 
     # ── Server ──
     host: str = "0.0.0.0"
