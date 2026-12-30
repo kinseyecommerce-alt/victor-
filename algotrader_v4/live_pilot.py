@@ -1107,12 +1107,15 @@ def no_paper_entry(agent: str, out) -> Optional[str]:
             return None
         text = f"{agent}: no real entry today - the paper strategy opened nothing ({why or 'no reason given'})"
         with _LOCK:
-            if has_state() and _only_program():
-                st = _load()
-                _event(st, text)
-                _save(st)
-            else:
-                logger.info("[REAL] {}", _scrub(text))
+            try:
+                if has_state() and _only_program():
+                    st = _load()
+                    _event(st, text)
+                    _save(st)
+                else:
+                    logger.info("[REAL] {}", _scrub(text))
+            except (PilotError, OSError) as exc:       # said all the same
+                logger.error("[REAL] {} (not put on file: {})", _scrub(text), _err(exc))
         _tell_once((agent, "no_entry"), text)
         return _scrub(text)
     except Exception:
@@ -1624,7 +1627,8 @@ def _watch_margin(st: dict, s: dict, today: date, out: dict) -> bool:
     """False = the free balance could not be read: looked at again."""
     exp = _expiry_day(s)
     sold = [(leg["strike"], -_net(leg)) for leg in s["legs"] if _net(leg) < 0]
-    if not sold or exp not in (today, next_trading_day(today)) or s.get("margin_looked") == today.isoformat():
+    looked = f"{today.isoformat()} for {exp.isoformat()}"      # once a day, and again when the expiry on file changed
+    if not sold or exp not in (today, next_trading_day(today)) or s.get("margin_looked") == looked:
         return True
     extra = expiry_margin(sold)
     try:
@@ -1632,7 +1636,7 @@ def _watch_margin(st: dict, s: dict, today: date, out: dict) -> bool:
     except Exception as exc:
         logger.warning("[REAL] {}: the free balance is unavailable: {}", s["rid"], _err(exc))
         return False
-    s["margin_looked"] = today.isoformat()     # once a day, whatever the contract list did
+    s["margin_looked"] = looked                # whatever the contract list did
     tail = "Add money - otherwise the broker may charge a penalty or close the position itself."
     if exp == today and free < 0:
         _say(st, out, f"{s['rid']}: today is its expiry day, when the exchange asks about Rs {extra:,.0f} more margin "
