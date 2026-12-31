@@ -31,7 +31,7 @@ import os
 import sys
 import zipfile
 
-from . import costs
+import costs
 from . import regular_batch14 as B14
 from . import regular_batch2 as B2
 from . import regular_options as RO
