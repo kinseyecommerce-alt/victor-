@@ -7968,6 +7968,63 @@ def t_b34_borrowed():
 
 run("regular batch 33: the week after the expiry: list, split, verdict", t_b33_expiry_week)
 run("regular batch 34: borrowed buying: file, timing, measures, trades", t_b34_borrowed)
+
+
+def t_b35_accounts():
+    import datetime as _dt
+    import numpy as _np
+    from stratlab import regular_batch35 as S
+    tag = lambda k, v, c="FourD": f'<in-bse-fin:{k} contextRef="{c}" decimals="0" unitRef="INR">{v}</in-bse-fin:{k}>'
+    EPS = "BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations"
+
+    def doc(profit, shares=100.0, eps=None, reserves=0.0, cash=None):
+        return (tag("ProfitLossForPeriod", 1, "OneD") + tag("ProfitLossForPeriod", profit) + tag("PaidUpValueOfEquityShareCapital", shares * 10) +
+                tag("FaceValueOfEquityShareCapital", 10) + tag(EPS, profit / shares if eps is None else eps) +
+                tag("ReserveExcludingRevaluationReserves", reserves) + (tag("CashFlowsFromUsedInOperatingActivities", cash, "OneD") if cash else ""))
+    f = S.facts(doc(500, reserves=4000, cash=700))
+    assert (f["profit"], f["shares"], f["reserves"], f["cash"]) == (500, 100, 4000, 700)
+    assert S.facts(doc(500, eps=0.5)) is None and S.facts(doc(-500, eps=5)) is None and S.facts(doc(0, eps=0)) is None and S.facts("") is None
+    assert S.facts(doc(-500))["profit"] == -500
+    plan = [["A", 2020, True, 5, "x/c20.xml"], ["A", 2020, False, 4, "x/s20.xml"], ["A", 2019, False, 1, "x/s19.xml"],
+            ["A", 2021, True, 9, "x/c21.xml"], ["B", 2021, False, 9, "x/BANKING_1.xml"], ["C", 2021, False, 9, "x/none.xml"]]
+    text = {"c20.xml": doc(300), "s20.xml": doc(200), "s19.xml": doc(100), "c21.xml": doc(900)}
+    acc, cnt = S.accounts(plan, lambda x: text.get(x, ""))
+    assert [(r[0], r[1], r[2]["profit"], r[3] and r[3]["profit"]) for r in acc["A"]] == [(1, 2019, 100, None), (4, 2020, 200, 100), (9, 2021, 900, 300)]
+    assert set(acc) == {"A"} and cnt["used"] == 4 and cnt["no document"] == 1 and cnt["asked"] == 5
+    d0, days = _dt.date(2020, 1, 1), []
+    while len(days) < 700:
+        days += [d0.isoformat()] if d0.weekday() < 5 else []
+        d0 += _dt.timedelta(1)
+    n = 30
+    names = [f"S{i:02d}" for i in range(n)]
+    c = _np.full((n, 700), 50.0)                                                     # adjusted prices: half of the printed ones
+    A = {"o": c.copy(), "c": c, "h": c + 1, "l": c - 1, "v": _np.full((n, 700), 1e6)}
+    z = S.B25.day0(days)
+    j = next(j for j in S.firsts(days) if days[j][:7] == "2021-07")
+    assert days[j][:7] != days[j - 1][:7] and all(days[k][5:7] in ("01", "04", "07", "10") for k in S.firsts(days))
+    F = lambda p, res=1000.0, cash=None: {"profit": p, "capital": 1000.0, "face": 10.0, "eps": p / 100, "shares": 100.0, "reserves": res, **({"cash": cash} if cash else {})}
+    acc = {names[i]: [(int(z[j - 20]) + 600, 2021, F(100.0 * (i + 1), 1000.0 * (n - i), 5000.0), F(100.0 * (i + 1) + (50 if i % 2 else -50)))] for i in range(25)}
+    acc[names[24]] = [(int(z[j]), 2021, F(9e5), None)]                               # published on the day itself: not known yet
+    acc[names[23]] = [(int(z[j - 300]), 2019, F(9e5), None)]                         # too old
+    acc[names[0]] = [(int(z[j - 20]), 2021, F(-700.0), F(100.0))]
+    printed = lambda d: {i: 100.0 for i in range(n)}
+    x = S.measures(acc[names[4]], 4, j, z, c, days, printed)
+    assert _np.allclose(x, (500 / 1e4, 500 / 27000, 50 / 1e4, 4500 / 1e4))           # 100 shares x 100 printed
+    c2 = c.copy()
+    c2[4, j - 1] = 25.0                                                              # halved since the filing: so is the market value
+    assert abs(S.measures(acc[names[4]], 4, j, z, c2, days, printed)[0] - 0.1) < 1e-12
+    lists, fno = {d[:7]: _np.arange(n) for d in days}, [{0, 1, 2, 3}] * 700
+    ev, seen = S.events(days, names, A, lists, fno, acc, printed)
+    ids = lambda e: [i for i, _ in ev[e][j]]
+    assert seen[days[j]] == 23 and ids("value_hi") == list(range(22, 2, -1)) and ids("value_lo_fno") == [0, 1, 2, 3]
+    assert ids("roe_hi")[0] == 22 and 0 not in ids("roe_hi") and ids("magic")[0] == 22 and ids("growth_lo_fno") == [0, 1, 3]
+    assert ids("growth_hi") == list(range(2, 23, 2)) and ids("cash_hi")[0] == 1 and len(ids("cash_hi")) == 20
+    tr = S.trades(days, names, A, A["o"] * _np.nan, lists, ev, fno)
+    assert set(tr) == set(S.RULES) and len([t for t in tr["VALUE_HI"] if t["entry_date"] == days[j]]) == 20
+    assert tr["VALUE_HI"][0]["entry_date"] == days[j] and tr["VALUE_HI"][0]["exit_date"] == days[j + 55] and S.HOLD not in S.B25.SLOTS
+
+
+run("regular batch 35: company accounts: filings, timing, measures, trades", t_b35_accounts)
 run("regular batch 32: buy the share, sell its future: profit, first day, slots", t_b32_cash_carry)
 run("regular batch 31: first of its class, no results near, entry at the next open", t_b31_events_and_trades)
 run("regular batch 30: cheaper than the share and earning are two verdicts", t_b30_verdict)
