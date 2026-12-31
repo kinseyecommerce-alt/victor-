@@ -7935,7 +7935,8 @@ def t_b34_borrowed():
     with _tf.TemporaryDirectory() as d:
         f = _os.path.join(d, "a.zip")
         with _zf.ZipFile(f, "w") as z:
-            z.writestr("a.csv", "SEBI REPORT,,,\n1,Total,99,\nSymbol,Name,Qty,Amt\nAAA,A LTD,10,2.5\nBBB,B, CO LTD,10,3\n,,,\n * Figures are rounded. ,,,\n")
+            z.writestr("a/", "")                                                     # some archives begin with a folder
+            z.writestr("a/a.csv", "SEBI REPORT,,,\n1,Total,99,\nSymbol,Name,Qty,Amt\nAAA,A LTD,10,2.5\nBBB,B, CO LTD,10,3\n,,,\n * Figures are rounded. ,,,\n")
         assert S.read(f) == {"AAA": 2.5e5, "BBB": 3e5}
     W, n = S.P.WARM, 30
     T = W + 80

@@ -24,6 +24,8 @@ FILLS, LOCKS, COSTS, JUDGE, ADD, OPEN   batch 25's code: 0.15 % slippage a side 
           shorts on the cash price; held buys by their excess over the equal-weight LIST; DISCOVERY 70 % of the sessions since the first
           signal, one FINAL look, DSR at the global N; the opening-price check for every rule that passes the screen.
 PRE-REGISTERED: fixed in this file and committed before any result was computed; do not tune to results.
+REPAIR    after the first run (31 Dec 2026): 15 of the 260 archives begin with a folder and were read as empty. Only `read` was changed (it takes
+          the csv file of the archive) and the study was run again; the report shows both runs.
 KNOWN LIMITS  a few years only; the amounts are what brokers financed under the exchange's scheme, not borrowing elsewhere; the scheme grew six
           times over the period; a short needs a lot of Rs 5-10 lakh; dividends are not added.
 
@@ -58,7 +60,7 @@ A_WEEK, LAG, BACK, FALL = 10, 3, 4, 0.10
 def read(path):
     """{symbol: amount financed in Rs} of one report."""
     z, out, on = zipfile.ZipFile(path), {}, False
-    for line in z.read(z.namelist()[0]).decode("latin1").splitlines():
+    for line in z.read(next(n for n in z.namelist() if n.lower().endswith(".csv"))).decode("latin1").splitlines():
         x = line.strip().split(",")
         if x[0] == "Symbol":
             on = True
