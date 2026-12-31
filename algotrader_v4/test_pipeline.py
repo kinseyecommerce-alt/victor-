@@ -7912,7 +7912,23 @@ def t_b32_cash_carry():
 
 
 run("regular batch 31: the class of a filing is read from its kind and text", t_b31_classes)
+def t_b33_expiry_week():
+    from stratlab import regular_batch33 as S
+    day = lambda k: {f"S{i:03d}": (100.0 * (k if i < 50 else 9) * (2 if i == 3 and k > 1 else 1), 1e6 - i) for i in range(80)}
+    pairs = [("2006-01-25", "2006-02-02"), ("2006-02-23", "2006-03-02")]
+    book = {"2006-01-25": day(1), "2006-02-02": day(1), "2006-02-23": day(1), "2006-03-02": day(1.02)}
+    t = S.trades(pairs, book.get)
+    assert len(t) == 1 and t[0][:2] == pairs[1] and abs(t[0][2] - 0.02) < 1e-9 and t[0][3] == 49       # the split share is left out
+    days = [f"{y}-{m:02d}-20" for y in range(2005, 2012) for m in range(1, 13)]
+    r = lambda f: [(d, d, f(d, k), 50) for k, d in enumerate(days)]
+    assert S.verdict(r(lambda d, k: 0.012 + (k % 3 - 1) * .01))["passes"]
+    assert not S.verdict(r(lambda d, k: 0.0035 + (k % 3 - 1) * .001))["passes"]                      # only the drift and the costs
+    assert not S.verdict(r(lambda d, k: (0.03 if d < S.MIDDLE else 0.001) + (k % 3 - 1) * .001))["passes"]   # one half only
+    assert not S.verdict(r(lambda d, k: 0.006 + (k % 3 - 1) * .08))["passes"]                        # too noisy
+
+
 run("regular batch 32: the rollover signal, its months and its trades", t_b32_roll)
+run("regular batch 33: the week after the expiry: list, split, verdict", t_b33_expiry_week)
 run("regular batch 32: buy the share, sell its future: profit, first day, slots", t_b32_cash_carry)
 run("regular batch 31: first of its class, no results near, entry at the next open", t_b31_events_and_trades)
 run("regular batch 30: cheaper than the share and earning are two verdicts", t_b30_verdict)
