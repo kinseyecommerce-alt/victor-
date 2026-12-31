@@ -7753,6 +7753,62 @@ def t_b29_versions_add_up():
     assert 900 < costs.round_trip_cost(24900.0 * 75, 25000.0 * 75, "future") < 1200      # the sale's tax alone is Rs 938
 
 
+def t_b30_futures_carry():
+    """regular_batch30 on made-up prices: contract, scale, lots, size, basis, the reasons to skip, and both sides' money."""
+    import costs
+    from stratlab import regular_batch30 as S
+    row = lambda o, c, lot=100.0, n=5.0, oi=1000.0: {"open": o, "close": c, "settle": c + 1, "contracts": n, "oi": oi, "chg_oi": -300.0, "lot": lot}
+    d0, d1, near, far = 20260428, 20260429, "2026-04-29", "2026-05-26"
+    files = {d0: {"AAA": {near: row(99, 100), far: row(1000, 1010.0)}}, d1: {"AAA": {near: row(99, 100), far: row(1030.0, 1040.0)}}}
+    sig = (d0, 4.0, "AAA", d1, 200.0, 204.0, 203.0)                       # minute prices adjusted for a later 5-for-1 split
+    r, why = S.carry(sig, files, {}, 1000.0, 1020.0, [])
+    assert why is None and r["expiry"] == far and r["next_month"]          # the near one expires on the exit day
+    f0, q = 1000 * 1.01, 1900                                              # basis +1 %, 19 lots of 100 below Rs 20 lakh
+    assert r["q"] == q and abs(r["value"] - f0 * q) < 1e-6 and abs(r["basis"] - .01) < 1e-12
+    e, z = f0 * 1.0005, 1030 * .9995
+    assert abs(r["net"] - ((z - e) * q - costs.round_trip_cost(e * q, z * q, "future"))) < .01
+    e, z = 1000 * 1.0005, 1020 * .9995
+    assert abs(r["share"] - ((z - e) * q - costs.round_trip_cost(e * q, z * q, "equity_cnc"))) < .01
+    assert r["gain"] == r["net"] - r["share"] and r["n2"] > r["n5"] > r["n10"] > r["n15"] and r["opened"]
+    skip = lambda s=sig, f=files, c=1000.0, o=1020.0, b=(), **k: S.carry(s, f, {}, c, o, b, **k)[1]
+    assert skip(b=["AAA"]) == "ban" and skip(b=None) == "no_ban_list" and skip(ex={("AAA", d1)}) == "ex_date"
+    assert skip(c=1100.0) == skip(o=0) == skip(c=0) == "no_scale" and skip(f={}) == "no_contract"
+    def other(**k):
+        return {d0: {"AAA": {far: {**row(1000, 1010.0), **k.get("a", {})}}}, d1: {"AAA": {far: {**row(1030.0, 1040.0), **k.get("b", {})}}}}
+    assert skip(f=other(a={"contracts": 0.0})) == "no_trade" and skip(f=other(b={"lot": 500.0})) == "adjusted"
+    big = {"lot": 5000.0}
+    assert skip(f=other(a=big, b=big)) == "lot_too_big"
+    late, _ = S.carry(sig, other(b={"open": 0.0}), {}, 1000.0, 1020.0, [])   # no opening trade: the settlement price
+    assert not late["opened"] and abs(late["move_fut"] - (1041 / 1010 - 1)) < 1e-12
+    none = {"lot": 0.0}
+    old = other(a=none, b={**none, "oi": 1700.0, "chg_oi": 700.0})           # a file without lots: 1000, 300, 1700, 700 -> 100
+    assert S.lots(old)["AAA", far] == 100 and S.carry(sig, old, S.lots(old), 1000.0, 1020.0, [])[0]["q"] == q
+
+
+def t_b30_verdict():
+    from stratlab import regular_batch30 as S
+    sess = [f"2026-{m:02d}-{d:02d}" for m in range(1, 11) for d in range(1, 21)]
+    def rows(net, share, cost=10.0):
+        out = []
+        for i, s in enumerate(sess):
+            n = net + i % 7
+            out.append({"entry_date": s, "net": n, "share": share, "gain": n - share, "gain10": n - cost - share, "n2": n + 5, "n5": n,
+                        "n10": n - cost, "n15": n - 2 * cost, "value": 1e5, "next_month": i % 2 == 0, "opened": True, "basis": .003,
+                        "open_gap": .003, "move": .001, "move_fut": .001})
+        return out
+    v = S.judge(rows(100, 20), sess)
+    assert v["cheaper"] and v["earns"] and v["t"] > 2.5
+    v = S.judge(rows(-50, -200), sess)
+    assert v["cheaper"] and not v["earns"] and not v["proven"]                # loses less than the share, but loses
+    assert not S.judge(rows(100, 200), sess)["cheaper"] and not S.judge(rows(5, -200, 50), sess)["earns"]
+    late = [r if r["entry_date"] < sess[140] else {**r, "net": -300.0, "gain": -320.0} for r in rows(100, 20)]
+    assert not S.judge(late, sess)["cheaper"] and not S.judge(late, sess)["earns"]           # FINAL loses
+    rep = S.evaluate(rows(100, 20), sess)
+    assert rep["n_trials"] == 351151 and rep["parts"]["final"]["trades"] == 60 and rep["parts"]["next month"]["trades"] == 100
+
+
+run("regular batch 30: attn_on in the share's future: contract, scale, lots, money, skipped trades", t_b30_futures_carry)
+run("regular batch 30: cheaper than the share and earning are two verdicts", t_b30_verdict)
 run("regular batch 29: the futures cover follows the index and never looks ahead", t_b29_cover_follows_the_index)
 run("regular batch 29: every version = the option result + the cover's own money", t_b29_versions_add_up)
 run("regular batch 28: the signals are attn_on's rule on the minute sessions", t_b28_signals_are_attn_ons_rule)
