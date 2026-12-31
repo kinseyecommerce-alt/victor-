@@ -7928,7 +7928,45 @@ def t_b33_expiry_week():
 
 
 run("regular batch 32: the rollover signal, its months and its trades", t_b32_roll)
+def t_b34_borrowed():
+    import os as _os, tempfile as _tf, zipfile as _zf
+    import numpy as _np
+    from stratlab import regular_batch34 as S
+    with _tf.TemporaryDirectory() as d:
+        f = _os.path.join(d, "a.zip")
+        with _zf.ZipFile(f, "w") as z:
+            z.writestr("a.csv", "SEBI REPORT,,,\n1,Total,99,\nSymbol,Name,Qty,Amt\nAAA,A LTD,10,2.5\nBBB,B, CO LTD,10,3\n,,,\n * Figures are rounded. ,,,\n")
+        assert S.read(f) == {"AAA": 2.5e5, "BBB": 3e5}
+    W, n = S.P.WARM, 30
+    T = W + 80
+    days = [str(_np.datetime64("2020-01-01") + k) for k in range(T)]
+    names = [f"S{i:02d}" for i in range(n)]
+    sym = {s: i for i, s in enumerate(names)}
+    c = _np.full((n, T), 100.0)
+    w = [W + 5 * k for k in range(8)]
+    c[7, w[5] - 2:] = 80.0                                                           # 7 falls 20 % and its loans shrink; 8 only falls
+    c[8, w[5] - 2:] = 80.0
+    A = {"o": c.copy(), "c": c, "h": c + 1, "l": c - 1, "v": _np.full((n, T), 1e6)}
+    lists = {d[:7]: _np.arange(n - 1) for d in days}                               # 29 is not in the LIST
+    amt = _np.array([[1e6 * (i + 1)] * 8 for i in range(n)])
+    amt[3, 5:] = 9e6                                                                 # 3 borrows more, 4 less
+    amt[4, 5:] = 1e6
+    amt[7, 5:] *= 0.8 * 0.5
+    amt[8, 5:] *= 0.8
+    reps = [(days[e], {names[i]: amt[i, k] for i in range(n)}) for k, e in enumerate(w)]
+    ev = S.events(days, names, A, lists, [{3, 28}] * T, sym, reps)
+    j = w[5] + 3                                                                     # the third session after the report
+    assert min(ev["level_low"]) == w[0] + 3 and [i for i, _ in ev["level_low"][w[0] + 3]] == list(range(10))
+    assert [i for i, _ in ev["level_high_fno"][j]] == [28, 3]
+    assert [i for i, _ in ev["inflow_up"][j]] == [3] == [i for i, _ in ev["inflow_up_fno"][j]] and not ev["inflow_up"][w[4] + 3]
+    assert {i for i, _ in ev["inflow_dn"][j]} == {4, 7} and w[3] + 3 in ev["inflow_dn"] and not ev["inflow_dn"][w[3] + 3]
+    assert [i for i, _ in ev["forced"][j]] == [7] and not ev["forced"][w[6] + 3]
+    tr = S.trades(days, names, A, A["o"] * _np.nan, lists, ev, [{3, 28}] * T)
+    assert set(tr) == set(S.RULES) and tr["FORCED_5"][0]["entry_date"] == days[j] and tr["FORCED_5"][0]["exit_date"] == days[j + 5]
+
+
 run("regular batch 33: the week after the expiry: list, split, verdict", t_b33_expiry_week)
+run("regular batch 34: borrowed buying: file, timing, measures, trades", t_b34_borrowed)
 run("regular batch 32: buy the share, sell its future: profit, first day, slots", t_b32_cash_carry)
 run("regular batch 31: first of its class, no results near, entry at the next open", t_b31_events_and_trades)
 run("regular batch 30: cheaper than the share and earning are two verdicts", t_b30_verdict)
