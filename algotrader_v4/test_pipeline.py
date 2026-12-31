@@ -8025,6 +8025,26 @@ def t_b35_accounts():
 
 
 run("regular batch 35: company accounts: filings, timing, measures, trades", t_b35_accounts)
+
+
+def t_b36_pairs():
+    from stratlab import regular_batch36 as S
+    rows = {"d1": (1000, 1010, 1000), "d2": (1020, 1030, 1010), "d3": (104, 105, 103), "d4": None, "d5": (106, 107, 105)}
+    o = S.fund_opens(list(rows), rows.get)
+    assert [round(o[d], 6) for d in ("d1", "d2", "d3", "d5")] == [1000, 1020, 1040, 1060] and "d4" not in o
+    rows["d3"] = (103, 105, 1030)                                                    # the previous close printed without the split
+    assert round(S.fund_opens(list(rows), rows.get)["d3"], 6) == 1030
+    t = {"entry_date": "d1", "exit_date": "d2", "entry": 100.0, "qty": 1000, "net": -2500.0, "net_2x": -2600.0, "gross": -2200.0, "side": -1}
+    p = S.pair(t, o)
+    c = S.costs.round_trip_cost(100020.0, 102000 * 0.9998, "future")
+    assert abs(p["nifty"] - (102000 * 0.9998 - 100020.0 - c)) < 0.01 and abs(p["net"] - (-2500 + p["nifty"])) < 0.011 and t["net"] == -2500.0
+    assert p["net_2x"] < p["net"] and S.pair({**t, "exit_date": "d4"}, o) is None and c > 0
+    days = [str(k) for k in range(100)]
+    ts = [{"entry_date": str(5 * k), "net": 1.0 + k % 2} for k in range(20)]
+    assert S.cluster_t(ts, days, 1) == round(1.5 / (5 / 19) ** 0.5 * 20 ** 0.5, 2) and S.N_STUDY == 7
+
+
+run("regular batch 36: shorts paired with NIFTY: fund prices, second leg, weeks", t_b36_pairs)
 run("regular batch 32: buy the share, sell its future: profit, first day, slots", t_b32_cash_carry)
 run("regular batch 31: first of its class, no results near, entry at the next open", t_b31_events_and_trades)
 run("regular batch 30: cheaper than the share and earning are two verdicts", t_b30_verdict)
