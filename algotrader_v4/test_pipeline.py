@@ -7864,7 +7864,56 @@ def t_b31_events_and_trades():
 
 
 run("regular batch 30: attn_on in the share's future: contract, scale, lots, money, skipped trades", t_b30_futures_carry)
+def t_b32_roll():
+    import numpy as _np
+    from stratlab import regular_batch32 as S
+    T, n = S.P.WARM + 160, 60
+    days = [str(_np.datetime64("2020-01-01") + k) for k in range(T)]
+    names = [f"S{i:02d}" for i in range(n)]
+    sym = {s: i for i, s in enumerate(names)}
+    js = list(range(S.P.WARM + 1, S.P.WARM + 130, 21))
+    eves = [(days[j - 1], days[j]) for j in js]
+    o = _np.full((n, T), 100.0)
+    c = o.copy()
+    x = js[4]
+    c[:, x - 1] = 100 + _np.arange(n) - 30.0                                        # company 59 rose most, 0 fell most
+    o[59, x + 1:] = 110.0
+    hot = {0, 1, 30, 58, 59}
+    def oi(d):
+        k = [e for e, _ in eves].index(d)
+        if k == 6:
+            return {s: (1.0, 2.0) for s in names}, "2099-01-01"                       # the file's contract expires on another day
+        return {s: ((10.0 if k == 4 and i in hot else 50.0 + i / 100), 100.0) for s, i in sym.items()}, eves[k][1]
+    g = S.signals(eves, days, c, sym, oi)
+    assert min(g) == js[3] and js[6] not in g                                       # three expiries of history first
+    assert set(g[x]["up"]) >= {58, 59} and set(g[x]["dn"]) >= {0, 1} and 30 not in g[x]["up"] + g[x]["dn"]
+    assert max(len(v[k]) for v in g.values() for k in v) <= S.PER_MONTH
+    A = {"o": o, "c": c}
+    lists = {d[:7]: _np.arange(n) for d in days}
+    tr = S.trades(days, names, A, o * _np.nan, lists, {x: {"up": [59], "dn": [59]}})
+    u, d = tr["ROLL_UP_5"][0], tr["ROLL_DN_5_S"][0]
+    assert u["entry_date"] == days[x] and u["exit_date"] == days[x + 5] and u["net_raw"] > 9000 and d["net"] < -9000
+
+
+def t_b32_cash_carry():
+    from stratlab import regular_batch32 as S
+    p = S.carry_profit(1000.0, 1010.0)
+    assert 5.0 < p < 7.5 and S.carry_profit(1000.0, 1000.0) < -2.5                    # 1 % apart: 0.25-0.5 % goes to costs
+    r = lambda c, k=500: {"close": c, "contracts": k, "open": c, "settle": c, "oi": 1, "chg_oi": 0, "lot": 1}
+    files = {"20260601": {"A": {"2026-06-30": r(1010.0)}, "B": {"2026-06-30": r(1003.0)}, "C": {"2026-06-30": r(1010.0, 5)}},
+             "20260602": {"A": {"2026-06-30": r(1012.0)}}, "20260630": {"A": {"2026-06-30": r(1012.0)}}}
+    rows, best = S.cash_carry(files, lambda d: {"A": 1000.0, "B": 1000.0, "C": 1000.0})
+    assert not rows and len(best) == 2                       # 1 % apart is worth less than 12 % a year; the last day is the expiry
+    rows, best = S.cash_carry({k: {"A": {"2026-06-30": r(1020.0)}} for k in files}, lambda d: {"A": 1000.0})
+    assert [(x["day"], x["symbol"], x["days"]) for x in rows] == [("2026-06-01", "A", 29)] and len(best) == 2
+    many = [{"day": f"2026-0{m}-01", "symbol": str(k), "expiry": f"2026-0{m}-28", "yearly": .5, "pct": .02} for m in range(1, 7) for k in range(15)]
+    v = S.carry_verdict(many, [("2026-06-30", .2)])
+    assert v["taken"] == 60 and abs(v["pct_a_year"] - 4.0) < .01 and not v["passes"]
+
+
 run("regular batch 31: the class of a filing is read from its kind and text", t_b31_classes)
+run("regular batch 32: the rollover signal, its months and its trades", t_b32_roll)
+run("regular batch 32: buy the share, sell its future: profit, first day, slots", t_b32_cash_carry)
 run("regular batch 31: first of its class, no results near, entry at the next open", t_b31_events_and_trades)
 run("regular batch 30: cheaper than the share and earning are two verdicts", t_b30_verdict)
 run("regular batch 29: the futures cover follows the index and never looks ahead", t_b29_cover_follows_the_index)
