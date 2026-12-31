@@ -109,6 +109,7 @@ class Settings(BaseSettings):
     validated_vrp_stop_credit: float = 0.0
     validated_ic2510_stop_credit: float = 0.0
     validated_wcfri_stop_credit: float = 0.0
+    validated_close_structures: str = ""       # PAPER structures the owner wants closed now, by name (VRN-20261230,...)
     # VIX brake (11 Dec 2026, the owner's request; entries only, never an exit): every strangle / condor agent
     # (vrp_winged, vrp_naked, opt_ic2510, opt_wcfri) skips a NEW structure when India VIX rose more than
     # VALIDATED_VIX_BRAKE_CHG5 over the 5 VIX sessions before the entry day (stratlab vix-brake study variant B3:

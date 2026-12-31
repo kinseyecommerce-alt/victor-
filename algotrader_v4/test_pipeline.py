@@ -7599,6 +7599,38 @@ def t_vsl_live_path():
 
 
 run("loss limit: the trigger == regular_batch9.walk's stop (what regular_batch27 tested)", t_vsl_trigger_equals_the_study)
+def t_vsl_owner_close():
+    """VALIDATED_CLOSE_STRUCTURES: only the named structure is closed, from 09:20, sold options first, bought ones kept while
+    one is still sold; it goes on when the setting is emptied; status `closed`, never `stopped`; no name = nothing changes."""
+    import config as _cfg
+    assert _cfg.Settings.model_fields["validated_close_structures"].default == ""
+    try:
+        for x in (0.0, 2.0):
+            with _vsl_env(_vs_at(_VS_ENTRY, 10, 20, 0), x=x) as (a, clk, p, qfn, closes, syms):
+                gid = asyncio.run(a.decide_and_enter())["gid"]
+                st = a.structures[gid]
+                clk[0] = _vs_at(date(2026, 11, 16), 9, 19, 45)
+                settings.validated_close_structures = "VRN-20000101, " + gid[:-1]
+                assert asyncio.run(a.check_stops()) == [] and "closing" not in st and len(a.positions()) == 4
+                settings.validated_close_structures = f"other, {gid}"
+                assert a.stop_groups() == [gid] and asyncio.run(a.check_stops()) == [] and "closing" not in st
+                clk[0] = _vs_at(date(2026, 11, 16), 9, 20, 45)
+                full = {q.symbol: {"ltp": q.entry_px, "bid": q.entry_px, "ask": q.entry_px} for q in a.positions()}
+                part = {k: v for k, v in full.items() if k != syms["CE", -1]}
+                qfn[0] = lambda ins: {i.split(":", 1)[1]: part[i.split(":", 1)[1]] for i in ins if i.split(":", 1)[1] in part}
+                assert asyncio.run(a.check_stops()) == [syms["PE", -1]] and len(a.positions()) == 3 and st["closing"]
+                settings.validated_close_structures = ""
+                part.update(full)
+                hit = asyncio.run(a.check_stops())
+                assert hit[0] == syms["CE", -1] and len(hit) == 3 and a.positions() == []
+                assert st["status"] == "closed" and "closing" not in st and "stopping" not in st
+                assert all(r["note"] == "closed at the owner's request" for r in p.trades[-4:])
+                assert a.stop_groups() == [] and asyncio.run(a.check_stops()) == []
+    finally:
+        settings.validated_close_structures = ""
+
+
+run("loss limit: a structure the owner names is closed, no other one", t_vsl_owner_close)
 run("loss limit: off by default, only tested values, own version, an old structure is never touched",
     t_vsl_off_by_default_and_versions)
 run("loss limit LIVE PATH: below / at the limit, earlier day, owed leg keeps its cover, no bars, LIVE refused, no settlement",

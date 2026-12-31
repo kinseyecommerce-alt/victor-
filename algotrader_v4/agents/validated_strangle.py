@@ -157,6 +157,7 @@ def max_structure_loss(legs_entry: list[tuple[str, float, int, float]], qty: int
 # ── Kite I/O (module level: tests patch these) ────────────────────────────────
 STOP_TESTED = (1.0, 2.0, 3.0)                  # stratlab/regular_batch27.py STOPS: the only loss limits ever tested
 STOP_UNTIL = dtime(15, 15)                      # the study's last bar on the expiry day (regular_batch9.OUT)
+OWNER_CLOSE_FROM = dtime(9, 20)         # a requested close waits for the opening minutes' wide spreads to pass
 
 
 def loss_limit_trigger(closes: list[list[tuple[int, float]]], signs: list[int], refs: list[float], x: float,
@@ -539,7 +540,13 @@ class WingedStrangleAgent(ValidatedAgent):
         return done
     # ── the loss limit: every market minute, only for a structure opened while the setting was on ──
     def stop_groups(self) -> list[str]:
-        return [g for g in self.open_groups() if float((self.structures.get(g) or {}).get("stop_x") or 0) > 0]
+        return [g for g in self.open_groups() if float((self.structures.get(g) or {}).get("stop_x") or 0) > 0
+                or self._owner_close(g)]
+
+    def _owner_close(self, gid: str) -> bool:
+        """The owner asked for this open structure to be closed (VALIDATED_CLOSE_STRUCTURES), or that has begun."""
+        asked = {x.strip() for x in str(getattr(settings, "validated_close_structures", "") or "").split(",")}
+        return gid in asked or bool((self.structures.get(gid) or {}).get("closing"))
 
     @serialized
     async def check_stops(self, now: Optional[datetime] = None) -> list[str]:
@@ -547,7 +554,9 @@ class WingedStrangleAgent(ValidatedAgent):
         leg is closed at the touch (the study: the next bar's open): the sold options are bought back first, a bought
         one is sold only when no sold option of the structure is open any more. A leg without a quote stays owed and is
         retried every minute (`stopping`). The limit is the one in force when the structure was opened; a structure
-        opened without one is never touched. No limit works while the market is closed."""
+        opened without one is never touched. No limit works while the market is closed.
+        A structure the owner asked to close (`_owner_close`) leaves the same way from OWNER_CLOSE_FROM on, whatever its
+        loss; its status is `closed`, never `stopped`: the real-money pilot follows a limit, not such a request."""
         from agents.candidate_multistrangle import abs_minute, leg_closes
         now = now or self._now()
         today, t = now.date(), now.time().replace(tzinfo=None)
@@ -564,8 +573,15 @@ class WingedStrangleAgent(ValidatedAgent):
             if st.get("status") == "opening":
                 continue                                              # unwind_orphans owns a half-opened structure
             exp = date.fromisoformat(legs[0].meta["expiry"])
-            x = float(st["stop_x"])
-            if not st.get("stopping"):
+            x = float(st.get("stop_x") or 0)
+            owner = not st.get("stopping") and self._owner_close(gid)
+            if owner and not st.get("closing"):
+                if exp < today or (exp == today and t >= STOP_UNTIL) or t < OWNER_CLOSE_FROM:
+                    continue
+                st["closing"] = now.isoformat(timespec="seconds")
+                self._save_book(force=True)
+                logger.warning("[{}] {} closed at the owner's request: {} legs", self.name, gid, len(legs))
+            if not st.get("stopping") and not owner:
                 if exp < today or (exp == today and t >= STOP_UNTIL):
                     continue                                          # the settlement owns it
                 first = date.fromisoformat(str(st.get("entry") or legs[0].opened)[:10])
@@ -592,7 +608,7 @@ class WingedStrangleAgent(ValidatedAgent):
                 logger.warning("[{}] {} loss limit reached ({} x the credit {}): closing {} legs", self.name, gid, x,
                                st.get("real_credit"), len(legs))
             q = await asyncio.to_thread(VD.quotes, [f"NFO:{p.symbol}" for p in legs]) or {}
-            note = f"loss limit: loss >= {x:g} x the credit"
+            note = "closed at the owner's request" if owner else f"loss limit: loss >= {x:g} x the credit"
             for p in sorted(legs, key=lambda p: 0 if p.side == "SELL" else 1):
                 if not self._still_open(p):
                     continue
@@ -605,17 +621,18 @@ class WingedStrangleAgent(ValidatedAgent):
                     continue
                 back = "SELL" if p.side == "BUY" else "BUY"
                 try:
-                    _oid, fill = paper_marketable(p.symbol, "NFO", back, p.qty, "NRML", x_q, f"{self.TAG}-STOP")
+                    _oid, fill = paper_marketable(p.symbol, "NFO", back, p.qty, "NRML", x_q,
+                                                   f"{self.TAG}-{'OWN' if owner else 'STOP'}")
                 except Exception as exc:
                     self._error(f"stop {p.symbol}", exc)
                     continue
                 self._close(p, fill, note)
                 hit.append(p.symbol)
             if not self._legs_of(gid):
-                st.update({"status": "stopped", "stopped_at": now.isoformat(timespec="seconds")})
-                st.pop("stopping", None)
+                st.update({"status": "closed" if owner else "stopped", "stopped_at": now.isoformat(timespec="seconds")})
+                st.pop("closing" if owner else "stopping", None)
                 self._save_book(force=True)
-                logger.info("[{}] {} closed by its loss limit", self.name, gid)
+                logger.info("[{}] {} closed {}", self.name, gid, "at the owner's request" if owner else "by its loss limit")
         return hit
 
     # ── expiry settlement ──

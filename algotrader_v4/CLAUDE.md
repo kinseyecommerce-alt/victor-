@@ -373,6 +373,10 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   was OPENED under (`structures[gid]["version"]`, `_close`), whatever the setting says when they close. The structures are the agents' own (delta strikes
   from the model), the study's were its own 1 sd / fixed-width ones at real prices: the limit is the same rule on another
   structure, not a parity copy of the study's trades.
+- `VALIDATED_CLOSE_STRUCTURES` (31 Dec 2026, default empty; comma-separated structure names, e.g. `VRN-20261230`): the owner wants
+  these open PAPER structures of the strangle family closed now. The same job and way out as the loss limit, from 09:20 on, whatever
+  the loss; `closing` is on file first, status `closed` (never `stopped`, so the real-money pilot does not follow it), ledger note
+  "closed at the owner's request". A name works once (each day's structure has its own). Test `t_vsl_owner_close`.
 - The real-money pilot refuses an entry while `opt_wcfri`'s limit is on (`loss_limit`) unless `LIVE_PILOT_STOP` is true
   (default false; the owner's decision of 30 Dec 2026: "B" = wait a week while the stop loss is built into the real-money
   part). With it on the real structure carries the paper structure's `stop_x` and is closed when the paper one is stopped
