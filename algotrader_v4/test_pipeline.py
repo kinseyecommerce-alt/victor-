@@ -7807,7 +7807,65 @@ def t_b30_verdict():
     assert rep["n_trials"] == 351151 and rep["parts"]["final"]["trades"] == 60 and rep["parts"]["next month"]["trades"] == 100
 
 
+def t_b31_classes():
+    from stratlab.regular_batch31 import class_of as c
+    assert c("Buyback", "") == c("Public Announcement - Buyback of Shares", "x") == "buyback" and c("Closure of Buy Back", "") is None
+    assert c("Post Buyback Public Announcement", "") is None and c("Qualified Institutional  Placement", "") == "qip"
+    assert c("Preferential issue", "") == c("Preferential Issue", "") == "pref" and c("Rights Issue", "") is None
+    assert c("Resignation", "Resignation of Mr A as Chief Financial Officer of the company") == "exit"
+    assert c("Resignation", "Resignation of Mr A as Company Secretary and CFO") is None
+    assert c("Resignation", "Resignation of Ms B as Non- Executive Independent Director") is None
+    assert c("Change in Director(s)", "Change in Director(s) of the company") is None
+    assert c("Change in Director(s)", "Mr A has ceased to be Managing Director") == "exit"
+    assert c("Resignation of Statutory Auditor", "") == "exit" and c("Change in Auditors", "") is None
+    k = "Analysts/Institutional Investor Meet/Con. Call Updates"
+    assert c(k, "has informed the Exchange about Schedule of meet") == "meet" and c(k, "about Link of Recording") is None
+    assert c(k, "about Transcript") is None and c("Credit Rating", "CARE has upgraded the rating") == "rate_up"
+    assert c("Credit Rating", "Downgrade of Credit Rating") == "rate_dn" and c("Credit Rating", "about Credit Rating") is None
+    assert c("Credit Rating", "long term upgraded, short term downgraded") is None
+
+
+def t_b31_events_and_trades():
+    import datetime as _dt
+    import numpy as _np
+    from stratlab import regular_batch25 as B, regular_batch31 as S
+    W = S.P.WARM
+    T = W + 90
+    days, d = [], _dt.date(2020, 1, 1)
+    while len(days) < T:
+        if d.weekday() < 5:
+            days.append(d.isoformat())
+        d += _dt.timedelta(1)
+    n = 6
+    o = _np.full((n, T), 100.0)
+    o[0, W + 25:] = 110.0
+    A = {"o": o, "c": o.copy(), "h": o + 1, "l": o - 1, "v": _np.full((n, T), 1e7)}
+    names = [f"S{i}" for i in range(n)]
+    sym = {s: i for i, s in enumerate(names)}
+    lists = {x[:7]: _np.arange(5) for x in days}                                  # company 5 is not in the LIST
+    z = B.day0(days)
+    j = W + 21
+    at = lambda i, k, m, c: (names[i], "", int(z[k]) + m, c, False)
+    mine = B.Book([at(0, j - 1, 600, "qip"), at(0, j + 9, 600, "qip"),             # the second within 60 days does not count
+                   at(1, j, 539, "qip"), at(2, j, 540, "qip"),                     # 08:59 -> today, 09:00 -> tomorrow
+                   at(3, j - 1, 700, "qip"), at(5, j - 1, 700, "qip"),
+                   at(0, j - 1, 600, "meet"), at(1, j - 1, 600, "meet"), at(2, j - 1, 600, "meet")], sym, {})
+    book = B.Book([at(3, j - 1, 800, "R"), at(1, j - 6, 800, "R")], sym, {})       # 3: results the same day, 1: results a week ago
+    soon = {2: [(int(z[j - 3]), int(z[j + 5]))], 0: [(int(z[j + 2]), int(z[j + 5]))]}   # 0: called only later, unknown then
+    ev = S.events(days, names, A, lists, mine, book, soon)
+    assert {k: sorted(i for i, _ in v) for k, v in ev["qip"].items()} == {j: [0, 1], j + 1: [2]}
+    assert {k: [i for i, _ in v] for k, v in ev["meet"].items()} == {j: [0]}
+    tr = S.trades(days, names, A, o * _np.nan, lists, ev, [set()] * T)
+    assert set(tr) == set(S.RULES) and "NEWS_UP_5" in B.RULES and B.VARIANTS == tuple(B.RULES)      # batch 25 is left as it was
+    a = [t for t in tr["QIP_5"] if t["co"] == 0]
+    assert len(a) == 1 and a[0]["entry_date"] == days[j] and a[0]["exit_date"] == days[j + 5]
+    assert a[0]["net_raw"] > 9000 and a[0]["net"] < a[0]["net_raw"]                # the LIST's own rise is taken off
+    assert not tr["EXIT_5_S"]
+
+
 run("regular batch 30: attn_on in the share's future: contract, scale, lots, money, skipped trades", t_b30_futures_carry)
+run("regular batch 31: the class of a filing is read from its kind and text", t_b31_classes)
+run("regular batch 31: first of its class, no results near, entry at the next open", t_b31_events_and_trades)
 run("regular batch 30: cheaper than the share and earning are two verdicts", t_b30_verdict)
 run("regular batch 29: the futures cover follows the index and never looks ahead", t_b29_cover_follows_the_index)
 run("regular batch 29: every version = the option result + the cover's own money", t_b29_versions_add_up)
