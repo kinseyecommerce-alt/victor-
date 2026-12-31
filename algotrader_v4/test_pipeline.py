@@ -7670,6 +7670,59 @@ def t_b28_class_and_verdict():
     assert lost_rows == [] and dict(lost) == {"unknown": 1, "ex_date": 1}
 
 
+def t_b29_cover_follows_the_index():
+    """regular_batch29's futures cover on made-up prices: sold the minute after a close at the put's strike, bought back the
+    minute after a close 0.25 % above it, closed with the structure, never on the entry bar's own price."""
+    import numpy as np
+    from stratlab import regular_batch29 as S
+    nan = np.nan
+    c = np.array([100.5, 100.0, 99.0, 100.1, 100.3, 101.0, 99.5, 98.0, 97.0, 96.0])
+    o = np.array([101.0, 100.4, 99.8, 99.1, 100.2, 100.4, 100.9, 99.4, 97.9, 96.9])
+    assert S.cover_trades(o, c, 0, 9, 100.0) == [(99.8, 100.4), (99.4, 96.9)]
+    assert S.cover_trades(o, c, 0, 5, 100.0) == [(99.8, 100.4)]      # the structure ends in the bar the cover would leave in
+    assert S.cover_trades(o, c, 0, 2, 100.0) == []                   # no cover opened in the structure's last bar
+    assert S.cover_trades(o, c, 0, 9, 90.0) == []
+    o2 = o.copy(); o2[2] = nan
+    assert S.cover_trades(o2, c, 0, 9, 100.0)[0] == (99.1, 100.4)    # no price in that minute: the next one
+    o2 = o.copy(); o2[9] = nan
+    assert S.cover_trades(o2, c, 0, 9, 100.0)[-1] == (99.4, 97.0)    # nor at the end: the last close BEFORE it
+    rng = np.random.default_rng(29)
+    for _ in range(200):                                             # causal: later prices change nothing before them
+        c = 100 + np.cumsum(rng.normal(0, .15, 80)); o = c + rng.normal(0, .03, 80); k = int(rng.integers(20, 60))
+        c3, o3 = c.copy(), o.copy(); c3[k:] += 5; o3[k + 1:] += 5
+        a, b = (S.cover_trades(x, y, 0, 79, 99.7) for x, y in ((o, c), (o3, c3)))
+        for (s1, _b1), (s2, _b2) in zip(a, b):
+            if s1 in o[:k + 1]:
+                assert s1 == s2
+    assert S.cover_units(975, .5, 75) == 450 and S.cover_units(75, .5, 75) == 75 and S.cover_units(975, 1.0, 75) == 975
+
+
+def t_b29_versions_add_up():
+    """A fall through the put: the versions are the option result with / without the limit plus the futures' own money."""
+    from datetime import date as _d
+    import numpy as np
+    from stratlab import regular_batch24 as B24, regular_batch29 as S
+    legs = [(25500, "CE", -1), (24500, "PE", -1), (25800, "CE", 1), (24200, "PE", 1)]
+    side, n = np.array([-1., -1., 1., 1.]), 60
+    sp = np.linspace(25000, 24000, n)
+    P = np.array([np.linspace(40, 1, n), np.linspace(50, 520, n), np.linspace(10, 1, n), np.linspace(20, 260, n)])
+    g = S.trade(P, P, sp, sp, side, 0, n - 1, legs, 25000.0, _d(2026, 6, 1), 2.0)
+    assert g["now"]["stopped"] and not g["hold"]["stopped"] and g["hold"]["net"] < g["now"]["net"] < 0
+    for v, (share, lim) in S.VERSIONS.items():
+        base = g["now" if lim else "hold"]
+        assert abs(g[v]["net"] - base["net"] - g[v]["cover"]) < .02, v
+    assert g["SWAP_100"]["cover"] > g["SWAP_50"]["cover"] > 0 and g["SWAP_100"]["used"] == 1
+    assert g["SWAP_100"]["raw"] > g["SWAP_100"]["net"] > g["SWAP_100"]["worse"]
+    up = S.trade(P[[1, 0, 3, 2]], P[[1, 0, 3, 2]], sp[::-1] + 1000, sp[::-1] + 1000, side, 0, n - 1, legs, 25000.0, _d(2026, 6, 1), 2.0)
+    assert all(up[v]["used"] == 0 and up[v]["net"] == up["now" if S.VERSIONS[v][1] else "hold"]["net"] for v in S.VERSIONS)
+    assert S.N_LAB == 351138 and S.N_STUDY == 12
+    import costs
+    assert abs(S.cover_net([(25000.0, 24900.0)], 75, 0.0) - (7500 - costs.round_trip_cost(24900.0 * 75, 25000.0 * 75, "future"))) < .01
+    assert 900 < costs.round_trip_cost(24900.0 * 75, 25000.0 * 75, "future") < 1200      # the sale's tax alone is Rs 938
+
+
+run("regular batch 29: the futures cover follows the index and never looks ahead", t_b29_cover_follows_the_index)
+run("regular batch 29: every version = the option result + the cover's own money", t_b29_versions_add_up)
 run("regular batch 28: the signals are attn_on's rule on the minute sessions", t_b28_signals_are_attn_ons_rule)
 run("regular batch 28: the class of a signal, the versions and the dropped rows", t_b28_class_and_verdict)
 
