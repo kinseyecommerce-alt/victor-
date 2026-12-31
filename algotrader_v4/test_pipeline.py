@@ -8053,6 +8053,59 @@ def t_b36_pairs():
 
 
 run("regular batch 36: shorts paired with NIFTY: fund prices, second leg, weeks", t_b36_pairs)
+
+
+def t_b37_retest():
+    import numpy as _np
+    from stratlab import regular_batch37 as S
+    assert S.N_STUDY == 67 and len(S.JOBS) == 48 + 5 + 2
+    nan = _np.nan
+    # holes: the last close for signals, the next open for an exit; a vanished share is worth half; before the listing nothing
+    A = {k: _np.full((3, 60), nan) for k in "ohlcv"}
+    for k, x in zip("ohlcv", (10.0, 11.0, 9.0, 10.5, 100.0)):
+        A[k][0], A[k][1, 5:20], A[k][2] = x, x, x
+        A[k][0, 30:33] = nan
+    A["o"][0, 33] = 8.0
+    X = _np.full((3, 60), nan)
+    X[1, 22] = 7.0
+    F, real = S.fill(A, X)
+    assert list(F["o"][0, 30:34]) == [8.0] * 4 and list(F["c"][0, 30:33]) == [10.5] * 3 and F["v"][0, 31] == 0 and not real[0, 31]
+    assert _np.isnan(F["o"][1, 4]) and F["o"][1, 20] == 7.0 and F["c"][1, 22] == 7.0 and F["o"][1, 23] == 3.5 == F["l"][1, 59]
+    # the engines are the earlier studies' own: same trades as regular_swing on a full panel, none off the list
+    rng = _np.random.default_rng(3)
+    T, n = 700, 12
+    c = 100 * _np.exp(_np.cumsum(rng.normal(0.0004, 0.02, (n, T)), axis=1))
+    o = c * (1 + rng.normal(0, 0.004, (n, T)))
+    P = {"o": o, "c": c, "h": _np.maximum(o, c) * 1.006, "l": _np.minimum(o, c) * 0.994, "v": rng.uniform(1, 9, (n, T))}
+    from datetime import date as _d, timedelta as _td
+    days = [str(_d(2013, 1, 1) + _td(days=k)) for k in range(T)]
+    syms, N = [f"S{k:02d}" for k in range(n)], {"o": o[0], "c": c[0], "h": P["h"][0], "l": P["l"][0], "v": P["v"][0]}
+    ok = _np.ones((n, T), bool)
+    for job in ("TURTLE20", "RSI2_MKT", "NIFTYSHOP", "MOMROT", "MOMROT_MKT"):
+        got = S.fills(job, days, syms, P, N, ok)[job]
+        keep, S.RS.sma = S.RS.sma, S.B15.sma
+        try:
+            old = S.RS.run_rule(job.replace("_MKT", ""), days, syms, P, N, job.endswith("_MKT"))
+        finally:
+            S.RS.sma = keep
+        assert old and sorted((syms[i], a, b) for i, a, _p, b, _q in got) == sorted((t["symbol"], t["j0"], t["j1"]) for t in old), job
+    ok[:6] = False
+    for job in S.JOBS:
+        if job != "SHOCK":
+            for v, ts in S.fills(job, days, syms, P, N, ok).items():
+                assert all(t[0] >= 6 and t[1] <= t[3] for t in ts), v
+    assert S.RS.Book is not S.Raw
+    # money: every share up 10 % leaves only the costs
+    up = {k: _np.full((3, 60), 100.0) for k in "ohlcv"}
+    up["o"][:, 20:] = 110.0
+    t = S.money("RSI2", [(0, 10, 100.0, 20, 110.0)], days[:60], syms, up, {days[10][:7]: _np.arange(3)}, _np.ones((3, 60), bool))[0]
+    assert t["net_raw"] > 9000 and -1000 < t["net_2x"] < t["net"] < 0
+    # portfolio: twenty slots, one doubled, the rest of the money idle
+    x = {"j0": 1, "j1": 5, "symbol": "A", "net_raw": 1e5, "entry": 100.0, "qty": 1000}
+    assert abs(S.portfolio([x], 0, 9) - 1.05) < 1e-9 and S.portfolio([x], 2, 9) == 1.0
+
+
+run("regular batch 37: old share rules on the companies of the time: holes, engines, money, slots", t_b37_retest)
 run("regular batch 32: buy the share, sell its future: profit, first day, slots", t_b32_cash_carry)
 run("regular batch 31: first of its class, no results near, entry at the next open", t_b31_events_and_trades)
 run("regular batch 30: cheaper than the share and earning are two verdicts", t_b30_verdict)
