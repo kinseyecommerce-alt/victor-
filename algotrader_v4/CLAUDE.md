@@ -155,6 +155,27 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
   (`hands_off`, message "NEEDS YOU"); the pilot never sends an order for that structure again and never trades a complete
   condor at all, so after the entry day none of its orders can cross a hand trade; (8) at most `MAX_ORDERS_DAY` 20 real orders
   a day.
+- The loss limit (`LIVE_PILOT_STOP`, default false; 30 Dec 2026): the one case in which the pilot trades a complete condor,
+  and on a later day. A real structure opened while its paper structure had a limit carries it (`stop_x`); one opened
+  without is never closed by the pilot, whatever is switched on later. `tick` (every minute at :30, the paper job runs at
+  :45): the paper structure is `stopping` / `stopped` -> the owner is told ("LOSS LIMIT REACHED"), then the same way out as a
+  given-up entry (`_flatten`: a look at the broker before every order, the options sold bought back first and never above
+  `_buy_back_cap`, then the bought ones sold), status `stopped`, row kind `stopped`. Nothing is started for a structure
+  the owner changed by hand (`_taken_over`), one whose positions differ, or one handed over; a paper structure that cannot
+  be read stops nothing and is said once a day. What is not finished by 15:29 of the day the stop began (`_work_day`) is
+  handed over for good, covered. Review of 30 Dec 2026 (three faults, each with a test): (1) a stop never loses more than
+  the worst loss on file - `_buy_back_cap` keeps back what the REST can still lose, so of the two options sold the cheap
+  one is bought back first and the dear one only when no other is left sold; when the cheap one cannot be bought the condor
+  stays whole (before: the dear one bought back, then the market through the other side = both losses, Rs 34,900 against a
+  worst loss of Rs 25,800 in the test); (2) a stop starts only while `LIVE_PILOT_ENABLED` and `LIVE_PILOT_STOP` are on
+  (else the owner is told once a day that the real one is NOT closed); (3) `unwinding` is on file before the owner is told,
+  so a restart goes on with the stop. Also: no stop starts while a difference with the broker is unresolved; a missing
+  paper structure is said after 5 minutes in a row (a restart restores the paper book first). Known and accepted: a stop
+  day on which nothing could be sent (kill switch, broker out of reach) ends in the hand-over, the limit is then gone for
+  that structure. The trigger is the PAPER structure's (27 paper lots at paper fills, `loss_limit_trigger`),
+  not a measure of the real fills: the real loss at the stop differs from the paper one by the fills. With it on the
+  owner's rule below holds for as long as the structure is open: a stop can start in any market minute.
+  Tests: "the loss limit" block at the end of `test_live_pilot.py`.
 - THE OWNER'S RULE (the pilot's one known limit; `test_an_order_already_at_the_exchange_cannot_be_taken_back`): on the entry day
   from 15:00 until the pilot's last message about that entry the owner must not trade the four contracts by hand - an order
   already at the exchange cannot be taken back, and a hand trade in the same contract while it rests can leave an option sold
@@ -209,7 +230,7 @@ tick_engine: price feed only (newest Kite tick per symbol; the paper broker's to
   held to expiry, up to about Rs 215 in a week that ends in the full loss) and the cost of a way out in a fast market come on
   top. With the default total limit of Rs 50,000 one full loss of one lot leaves no room for a further entry until the owner
   raises it. A day loss stop cannot cut the loss of a structure held to expiry: it only stops new entries. The spread guard
-  rests on two days of the option recorder's log (28 / 29 Dec 2026). Not built: any strategy but `opt_wcfri`, any stop, more
+  rests on two days of the option recorder's log (28 / 29 Dec 2026). Not built: any strategy but `opt_wcfri`, a stop measured on the real fills, more
   than 2 lots.
 
 #### Validated agents (lab-protocol) — `agents/validated_*.py`
@@ -352,8 +373,14 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   was OPENED under (`structures[gid]["version"]`, `_close`), whatever the setting says when they close. The structures are the agents' own (delta strikes
   from the model), the study's were its own 1 sd / fixed-width ones at real prices: the limit is the same rule on another
   structure, not a parity copy of the study's trades.
-- The real-money pilot holds to expiry and has no loss limit: it refuses an entry while `opt_wcfri`'s limit is on
-  (`held_to_expiry`). A limit in the pilot is not built and would be a new decision of the owner's.
+- `VALIDATED_CLOSE_STRUCTURES` (31 Dec 2026, default empty; comma-separated structure names, e.g. `VRN-20261230`): the owner wants
+  these open PAPER structures of the strangle family closed now. The same job and way out as the loss limit, from 09:20 on, whatever
+  the loss; `closing` is on file first, status `closed` (never `stopped`, so the real-money pilot does not follow it), ledger note
+  "closed at the owner's request". A name works once (each day's structure has its own). Test `t_vsl_owner_close`.
+- The real-money pilot refuses an entry while `opt_wcfri`'s limit is on (`loss_limit`) unless `LIVE_PILOT_STOP` is true
+  (default false; the owner's decision of 30 Dec 2026: "B" = wait a week while the stop loss is built into the real-money
+  part). With it on the real structure carries the paper structure's `stop_x` and is closed when the paper one is stopped
+  (next section, "The loss limit").
 - Tests `t_vsl_*` in `test_pipeline.py`.
 
 #### Candidate agent: VRP-STRANGLE-016-NAKED (`agents/validated_strangle.NakedStrangleAgent`, key `vrp_naked`)

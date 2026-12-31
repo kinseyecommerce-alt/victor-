@@ -7599,10 +7599,165 @@ def t_vsl_live_path():
 
 
 run("loss limit: the trigger == regular_batch9.walk's stop (what regular_batch27 tested)", t_vsl_trigger_equals_the_study)
+def t_vsl_owner_close():
+    """VALIDATED_CLOSE_STRUCTURES: only the named structure is closed, from 09:20, sold options first, bought ones kept while
+    one is still sold; it goes on when the setting is emptied; status `closed`, never `stopped`; no name = nothing changes."""
+    import config as _cfg
+    assert _cfg.Settings.model_fields["validated_close_structures"].default == ""
+    try:
+        for x in (0.0, 2.0):
+            with _vsl_env(_vs_at(_VS_ENTRY, 10, 20, 0), x=x) as (a, clk, p, qfn, closes, syms):
+                gid = asyncio.run(a.decide_and_enter())["gid"]
+                st = a.structures[gid]
+                clk[0] = _vs_at(date(2026, 11, 16), 9, 19, 45)
+                settings.validated_close_structures = "VRN-20000101, " + gid[:-1]
+                assert asyncio.run(a.check_stops()) == [] and "closing" not in st and len(a.positions()) == 4
+                settings.validated_close_structures = f"other, {gid}"
+                assert a.stop_groups() == [gid] and asyncio.run(a.check_stops()) == [] and "closing" not in st
+                clk[0] = _vs_at(date(2026, 11, 16), 9, 20, 45)
+                full = {q.symbol: {"ltp": q.entry_px, "bid": q.entry_px, "ask": q.entry_px} for q in a.positions()}
+                part = {k: v for k, v in full.items() if k != syms["CE", -1]}
+                qfn[0] = lambda ins: {i.split(":", 1)[1]: part[i.split(":", 1)[1]] for i in ins if i.split(":", 1)[1] in part}
+                assert asyncio.run(a.check_stops()) == [syms["PE", -1]] and len(a.positions()) == 3 and st["closing"]
+                settings.validated_close_structures = ""
+                part.update(full)
+                hit = asyncio.run(a.check_stops())
+                assert hit[0] == syms["CE", -1] and len(hit) == 3 and a.positions() == []
+                assert st["status"] == "closed" and "closing" not in st and "stopping" not in st
+                assert all(r["note"] == "closed at the owner's request" for r in p.trades[-4:])
+                assert a.stop_groups() == [] and asyncio.run(a.check_stops()) == []
+    finally:
+        settings.validated_close_structures = ""
+
+
+run("loss limit: a structure the owner names is closed, no other one", t_vsl_owner_close)
 run("loss limit: off by default, only tested values, own version, an old structure is never touched",
     t_vsl_off_by_default_and_versions)
 run("loss limit LIVE PATH: below / at the limit, earlier day, owed leg keeps its cover, no bars, LIVE refused, no settlement",
     t_vsl_live_path)
+
+# ── regular batch 28: attn_on's signals split by company news (research only) ──
+def _b28_session(days, vol, last_px, up_day):
+    """Made-up minute sessions of one share: flat prices, `vol` a minute; the last day trades 5 x the volume and ends up or down."""
+    import numpy as np
+    from stratlab import regular_batch24 as B24
+    n = len(days)
+    b = {k: np.full((n, B24.NM), 100.0) for k in "ohlc"}
+    b["v"] = np.full((n, B24.NM), float(vol))
+    b["v"][-2] *= 5
+    b["c"][-2, :] = b["o"][-2, :] = last_px if up_day else 99.0
+    b["o"][-1, 0], b["o"][-1, 1] = 103.0, 104.0
+    return days, np.full(n, B24.NM), b["c"][:, -1].copy(), b
+
+
+def t_b28_signals_are_attn_ons_rule():
+    from stratlab import attention as AT, regular_batch28 as B28
+    days = [20260100 + i for i in range(1, 25)]
+    prev = dict(zip(days[1:], days[:-1]))
+    got = B28.signals("AAA", _b28_session(days, 10, 101.0, True), prev)
+    assert len(got) == 1, got
+    day, ratio, sym, out, p0, p1, p2 = got[0]
+    assert (day, out, sym) == (days[-2], days[-1], "AAA") and (p0, p1, p2) == (101.0, 103.0, 104.0)
+    assert abs(ratio - 5 * 366 / 375) < 1e-9 and ratio == AT.attention_rule(5 * 10 * 366, [3750.0] * 20, 101.0, 100.0)
+    assert B28.signals("AAA", _b28_session(days, 10, 101.0, False), prev) == []          # price down: no signal
+    assert B28.signals("AAA", _b28_session(days, 10, 101.0, True), {}) == []             # the next session is not the next market day
+    s = _b28_session(days, 10, 101.0, True)
+    s[3]["o"][-2, B28.DECIDE + 1] = float("nan")                                         # no bar after the decision bar
+    assert B28.signals("AAA", s, prev) == []
+    rows = [(1, 4.0, "B", 2, 1, 1, 1), (1, 9.0, "A", 2, 1, 1, 1), (1, 4.0, "A", 2, 1, 1, 1), (2, 3.5, "C", 3, 1, 1, 1)]
+    assert [r[1:3] for r in B28.top_a_day(rows, 2)] == [(9.0, "A"), (4.0, "A"), (3.5, "C")]
+    t = B28.trade((20260123, 4.2, "AAA", 20260124, 100.0, 101.0, 100.5))
+    assert t["entry_date"] == "2026-01-23" and t["free"] > t["net"] > t["late"] and t["future"] > t["net"] and abs(t["move"] - 0.01) < 1e-12
+    assert B28.trade((1, 4.0, "X", 2, 2e5, 2e5, 2e5)) is None                            # the size buys no share
+    assert B28.N_STUDY == 3 and B28.N_LAB == 351135
+
+
+def t_b28_class_and_verdict():
+    from stratlab import regular_batch25 as B25, regular_batch26 as B26, regular_batch28 as B28
+    d0, d1 = B26.midnight("2026-01-22"), B26.midnight("2026-01-23")
+    def book(*rows):
+        return B25.Book([("AAA", "I", t, g, False) for t, g in rows], {"AAA": 0}, {})
+    at = lambda day, h, m: day + h * 60 + m
+    old = (at(d1, 0, 0) - 30 * B25.DAY_T, "S")
+    assert B28.signal_class(book((at(d0, 16, 0), "R")), 0, d0, d1) == "results"
+    assert B28.signal_class(book((at(d1, 15, 19), "N")), 0, d0, d1) == "news"
+    assert B28.signal_class(book((at(d1, 15, 20), "N"), old), 0, d0, d1) == "none"        # published at the decision minute: not known yet
+    assert B28.signal_class(book((at(d0, 15, 29), "R"), old), 0, d0, d1) == "none"        # before the previous close: old news
+    assert B28.signal_class(book((at(d1, 10, 0), "S"), old), 0, d0, d1) == "unclear"
+    assert B28.signal_class(book(), 0, d0, d1) == "unclear"                               # a company that does not file
+    sess = [f"2026-{m:02d}-{d:02d}" for m in range(1, 11) for d in range(1, 21)]
+    rows = [{"symbol": "AAA", "entry_date": s, "exit_date": s, "rs": B28.RS, "cls": c, "net": n, "free": n + 10, "future": n,
+             "move": n / B28.RS, "late": n, "ratio": 4.0}
+            for i, s in enumerate(sess) for c, n in (("results", 300.0 + i % 7), ("none", -200.0 - i % 5))]
+    rep = B28.evaluate(rows, sess)
+    v = rep["versions"]
+    assert v["NO_SILENT"]["passes"] and v["NO_SILENT"]["left_out"] == len(sess) and v["NO_SILENT"]["gain"] > 0
+    assert v["NEWS_ONLY"]["passes"] and v["RESULTS_ONLY"]["passes"]                    # nothing but "none" is left out here
+    assert rep["take"] in ("NO_SILENT", "NEWS_ONLY", "RESULTS_ONLY") and rep["n_trials"] == 351138
+    assert rep["describe"]["none"]["net"] < 0 < rep["describe"]["results"]["net"]
+    lost_rows, lost = B28.classify([{"symbol": "ZZZ", "entry_date": "2026-01-23", "exit_date": "2026-01-24"},
+                                    {"symbol": "AAA", "entry_date": "2026-01-23", "exit_date": "2026-01-24"}],
+                                   ["2026-01-22", "2026-01-23", "2026-01-24"], book(), {"AAA": 0},
+                                   {(0, B26.midnight("2026-01-24") // B25.DAY_T)})
+    assert lost_rows == [] and dict(lost) == {"unknown": 1, "ex_date": 1}
+
+
+def t_b29_cover_follows_the_index():
+    """regular_batch29's futures cover on made-up prices: sold the minute after a close at the put's strike, bought back the
+    minute after a close 0.25 % above it, closed with the structure, never on the entry bar's own price."""
+    import numpy as np
+    from stratlab import regular_batch29 as S
+    nan = np.nan
+    c = np.array([100.5, 100.0, 99.0, 100.1, 100.3, 101.0, 99.5, 98.0, 97.0, 96.0])
+    o = np.array([101.0, 100.4, 99.8, 99.1, 100.2, 100.4, 100.9, 99.4, 97.9, 96.9])
+    assert S.cover_trades(o, c, 0, 9, 100.0) == [(99.8, 100.4), (99.4, 96.9)]
+    assert S.cover_trades(o, c, 0, 5, 100.0) == [(99.8, 100.4)]      # the structure ends in the bar the cover would leave in
+    assert S.cover_trades(o, c, 0, 2, 100.0) == []                   # no cover opened in the structure's last bar
+    assert S.cover_trades(o, c, 0, 9, 90.0) == []
+    o2 = o.copy(); o2[2] = nan
+    assert S.cover_trades(o2, c, 0, 9, 100.0)[0] == (99.1, 100.4)    # no price in that minute: the next one
+    o2 = o.copy(); o2[9] = nan
+    assert S.cover_trades(o2, c, 0, 9, 100.0)[-1] == (99.4, 97.0)    # nor at the end: the last close BEFORE it
+    rng = np.random.default_rng(29)
+    for _ in range(200):                                             # causal: later prices change nothing before them
+        c = 100 + np.cumsum(rng.normal(0, .15, 80)); o = c + rng.normal(0, .03, 80); k = int(rng.integers(20, 60))
+        c3, o3 = c.copy(), o.copy(); c3[k:] += 5; o3[k + 1:] += 5
+        a, b = (S.cover_trades(x, y, 0, 79, 99.7) for x, y in ((o, c), (o3, c3)))
+        for (s1, _b1), (s2, _b2) in zip(a, b):
+            if s1 in o[:k + 1]:
+                assert s1 == s2
+    assert S.cover_units(975, .5, 75) == 450 and S.cover_units(75, .5, 75) == 75 and S.cover_units(975, 1.0, 75) == 975
+
+
+def t_b29_versions_add_up():
+    """A fall through the put: the versions are the option result with / without the limit plus the futures' own money."""
+    from datetime import date as _d
+    import numpy as np
+    from stratlab import regular_batch24 as B24, regular_batch29 as S
+    legs = [(25500, "CE", -1), (24500, "PE", -1), (25800, "CE", 1), (24200, "PE", 1)]
+    side, n = np.array([-1., -1., 1., 1.]), 60
+    sp = np.linspace(25000, 24000, n)
+    P = np.array([np.linspace(40, 1, n), np.linspace(50, 520, n), np.linspace(10, 1, n), np.linspace(20, 260, n)])
+    g = S.trade(P, P, sp, sp, side, 0, n - 1, legs, 25000.0, _d(2026, 6, 1), 2.0)
+    assert g["now"]["stopped"] and not g["hold"]["stopped"] and g["hold"]["net"] < g["now"]["net"] < 0
+    for v, (share, lim) in S.VERSIONS.items():
+        base = g["now" if lim else "hold"]
+        assert abs(g[v]["net"] - base["net"] - g[v]["cover"]) < .02, v
+    assert g["SWAP_100"]["cover"] > g["SWAP_50"]["cover"] > 0 and g["SWAP_100"]["used"] == 1
+    assert g["SWAP_100"]["raw"] > g["SWAP_100"]["net"] > g["SWAP_100"]["worse"]
+    up = S.trade(P[[1, 0, 3, 2]], P[[1, 0, 3, 2]], sp[::-1] + 1000, sp[::-1] + 1000, side, 0, n - 1, legs, 25000.0, _d(2026, 6, 1), 2.0)
+    assert all(up[v]["used"] == 0 and up[v]["net"] == up["now" if S.VERSIONS[v][1] else "hold"]["net"] for v in S.VERSIONS)
+    assert S.N_LAB == 351138 and S.N_STUDY == 12
+    import costs
+    assert abs(S.cover_net([(25000.0, 24900.0)], 75, 0.0) - (7500 - costs.round_trip_cost(24900.0 * 75, 25000.0 * 75, "future"))) < .01
+    assert 900 < costs.round_trip_cost(24900.0 * 75, 25000.0 * 75, "future") < 1200      # the sale's tax alone is Rs 938
+
+
+run("regular batch 29: the futures cover follows the index and never looks ahead", t_b29_cover_follows_the_index)
+run("regular batch 29: every version = the option result + the cover's own money", t_b29_versions_add_up)
+run("regular batch 28: the signals are attn_on's rule on the minute sessions", t_b28_signals_are_attn_ons_rule)
+run("regular batch 28: the class of a signal, the versions and the dropped rows", t_b28_class_and_verdict)
+
 
 
 import agents.candidate_supertrend as _STT

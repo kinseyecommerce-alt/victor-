@@ -109,6 +109,7 @@ class Settings(BaseSettings):
     validated_vrp_stop_credit: float = 0.0
     validated_ic2510_stop_credit: float = 0.0
     validated_wcfri_stop_credit: float = 0.0
+    validated_close_structures: str = ""       # PAPER structures the owner wants closed now, by name (VRN-20261230,...)
     # VIX brake (11 Dec 2026, the owner's request; entries only, never an exit): every strangle / condor agent
     # (vrp_winged, vrp_naked, opt_ic2510, opt_wcfri) skips a NEW structure when India VIX rose more than
     # VALIDATED_VIX_BRAKE_CHG5 over the 5 VIX sessions before the entry day (stratlab vix-brake study variant B3:
@@ -302,6 +303,8 @@ class Settings(BaseSettings):
     live_pilot_day_loss_stop: float = 25_000.0  # Rs: no new real entry on a day whose booked real loss reached this
     live_pilot_total_loss_stop: float = 50_000.0  # Rs: the most the pilot may lose in all - no entry whose worst loss
     #                                             could take the real result so far below minus this
+    live_pilot_stop: bool = False               # true: a real structure is closed when its paper structure's loss limit
+                                                # is reached (else the pilot refuses an entry while that limit is on)
     live_pilot_proxy: str = ""                  # optional relay for orders (the machine that owns the fixed address)
     live_pilot_test: str = ""                   # "YYYY-MM-DD:cancel" / ":fill" (comma-separated): one-share tests
 
