@@ -8095,6 +8095,21 @@ def t_b37_retest():
             for v, ts in S.fills(job, days, syms, P, N, ok).items():
                 assert all(t[0] >= 6 and t[1] <= t[3] for t in ts), v
     assert S.RS.Book is not S.Raw
+    # V20: up 25 % in green sessions, back to the start, never up again: the loser is booked after 250 sessions
+    q = {k: _np.full((1, 700), 100.0) for k in "ohlc"}
+    for z in range(5):
+        q["o"][0, 300 + z], q["c"][0, 300 + z] = 100 + 5 * z, 105 + 5 * z
+    q["c"][0, 305:320] = q["o"][0, 305:320] = 124.0
+    for k in "ohlc":
+        q[k][0, 330:] = 80.0
+    q["h"][0, 300:320] = 125.0
+    q["h"][0, 305:320], q["l"][0, 300:320] = 124.0, 124.0
+    q["l"][0, 320:330] = q["h"][0, 320:330] = q["o"][0, 320:330] = q["c"][0, 320:330] = 101.0
+    keep, S.RS.sma = S.RS.sma, S.B15.sma
+    try:
+        assert S.v20(days, q, _np.ones((1, 700), bool), _np.ones(700, bool)) == [(0, 330, 80.0, 580, 80.0)]
+    finally:
+        S.RS.sma = keep
     # money: every share up 10 % leaves only the costs
     up = {k: _np.full((3, 60), 100.0) for k in "ohlcv"}
     up["o"][:, 20:] = 110.0

@@ -23,6 +23,10 @@ ADD     as batch 14 (FINAL > 0, PF >= 1.10, half the years, doubled slippage, wi
 SEEN    the same years with other shares (above). FINAL is not unseen: a pass is a reason for a paper trial, never a proof.
 NOT RUN batch 21's held rules (their ban files are gone) and the one-day, pair, ETF and option rules (no market held, or a fair comparison).
 PRE-REGISTERED: fixed in this file and committed before any result was computed; do not tune to results.
+REPAIR  after the first run (31 Dec 2026): V20 / V20_MKT showed PF 19. regular_swing's V20 never books a position that misses its target (its
+        loop ends 250 sessions after the green run, so "250 sessions after the entry" is never reached): every loser was left out, in the first
+        study too. v20() below is the registered rule with that exit; `--only V20` ran it once, 2 more trials (N_LAB 351255). The other 65
+        results are the first run's.
 
     cd algotrader_v4
     python -m stratlab.regular_batch37 <bhavcopy zips> [--out report.json] [--jobs 3]
@@ -145,6 +149,33 @@ def ranked(rule, days, F, ok, mkt):
     return out
 
 
+def v20(days, F, ok, mkt):
+    """regular_swing's V20 with the exit it forgot: the open 250 sessions after the entry when the target was never touched."""
+    o, h, l, c, T, out = F["o"], F["h"], F["l"], F["c"], len(days), []
+    with np.errstate(invalid="ignore"):
+        green, high = c > o, c > RS.sma(c, 200)
+    for i in np.nonzero(ok.any(axis=1))[0]:
+        j = P.WARM
+        while j < T - 1:
+            if not green[i, j]:
+                j += 1
+                continue
+            k = j
+            while k + 1 < T and green[i, k + 1]:
+                k += 1
+            O, C = float(o[i, j]), float(c[i, k])
+            m = next((m for m in range(k + 1, min(T, k + 251)) if l[i, m] <= O and mkt[m]), None) if C / O >= 1.20 and high[i, k] else None
+            if m is None or h[i, m] >= C:                                # no dip, or dip and target on one day: no trade, as in the first study
+                j = k + 1 if m is None else m + 1
+                continue
+            x = next((x for x in range(m + 1, min(T, m + 251)) if h[i, x] >= C), None)
+            b = x if x is not None else m + 250
+            if b < T and ok[i, m]:
+                out.append((int(i), m, min(float(o[i, m]), O), b, max(float(o[i, b]), C) if x is not None else float(o[i, b])))
+            j = b + 1
+    return out
+
+
 def period(rule, days, syms, F, ok):
     cc = B6.day_parts(F)[2]
     rb, out = [j for j in B6.rebalances(days, B6.PERIOD[rule]) if j >= P.WARM], []
@@ -164,6 +195,8 @@ def fills(job, days, syms, F, N, ok):
     RS.sma, RS.Book = B15.sma, Raw
     try:
         rule, mkt = (job[:-4], True) if job.endswith("_MKT") else (job, False)
+        if rule == "V20":
+            return {job: v20(days, F, ok, B2.market_ok(N, len(days), mkt))}
         if rule in RANKED:
             return {job: ranked(rule, days, F, ok, B2.market_ok(N, len(days), mkt))}
         if rule in PERIOD:
@@ -269,7 +302,7 @@ def index(days, folder):
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     opt = {}
-    for k in ("--out", "--jobs"):
+    for k in ("--out", "--jobs", "--only"):
         if k in argv:
             i = argv.index(k)
             opt[k] = argv[i + 1]
@@ -288,10 +321,10 @@ def main(argv=None) -> int:
     G.update(folder=folder, days=days, syms=[names[k] for k in rows], F=F, real=real, ok=ok, lists=lists, N=index(days, folder))
     tr = {}
     with mp.get_context("fork").Pool(int(opt.get("--jobs", 3))) as pool:
-        for got in pool.imap_unordered(work, sorted(JOBS, key=lambda v: v not in ("SHOCK", "PCAR_W", "SHORT")), chunksize=1):
+        for got in pool.imap_unordered(work, sorted((j for j in JOBS if opt.get("--only", j) == j.replace("_MKT", "")), key=lambda v: v not in ("SHOCK", "PCAR_W", "SHORT")), chunksize=1):
             tr.update(got)
             print(*[f"{v} {len(ts)}" for v, ts in got.items()], file=sys.stderr, flush=True)
-    assert len(tr) == N_STUDY
+    assert len(tr) == (2 if "--only" in opt else N_STUDY)
     sess = days[P.WARM:]
     cut = sess[int(len(sess) * RO.P.DISCOVERY_FRAC)]
     RO.N_LAB, RO.N_STUDY, keep = N_LAB, N_STUDY, RO.P.SCREEN_MIN_TRADES
