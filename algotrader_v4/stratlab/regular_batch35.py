@@ -25,6 +25,9 @@ RULES     20 shares each, Rs 1 lakh a trade, in at the opening of that session, 
 FILLS, LOCKS, COSTS, JUDGE, ADD, OPEN   batches 25 and 34: 0.15 % slippage a side for buys, 0.10 % for shorts; delivery or futures costs; buys by
           their excess over the equal-weight LIST; DISCOVERY 70 % of the sessions since the first signal, one FINAL look, DSR at the global N.
 PRE-REGISTERED: fixed in this file and committed before any result was computed; do not tune to results.
+YARDSTICK changed on 31 Dec 2026 after the freeze and before the first run (the documents were still being downloaded), see REGULAR_BATCH36.md:
+          a buy is compared with really holding the LIST's shares from the same opening to the same opening (the old daily index was 0.25 % too
+          high over 55 sessions), and a short is judged with NIFTY futures bought for the same money (regular_batch36.pair), not alone.
 KNOWN LIMITS  about eight years, one new set of accounts a year; companies whose symbol changed and is unknown to the price panel are missing;
           a restated filing is ignored (the first one counts); a split between 31 March and the filing gives a wrong M; dividends not added.
 
@@ -46,6 +49,7 @@ import numpy as np
 from . import regular_batch17 as B17
 from . import regular_batch25 as B25
 from . import regular_batch34 as B34
+from . import regular_batch36 as B36
 from . import regular_momrot_pit as P
 
 N_LAB = 351174
@@ -169,6 +173,34 @@ def trades(days, names, A, X, lists, ev, fno):
         B25.RULES, B25.VARIANTS, B25.SLOTS = old
 
 
+def fair(tr, days, A, X, lists, opens):
+    """The YARDSTICK paragraph: buys by their excess over holding the LIST, shorts as a pair with NIFTY."""
+    O, at, memo = A["o"], {d: j for j, d in enumerate(days)}, {}
+    Z = np.where(np.isfinite(O), O, X)
+    for j in range(1, Z.shape[1]):
+        Z[:, j] = np.where(np.isfinite(Z[:, j]), Z[:, j], Z[:, j - 1])
+
+    def held(a, b):
+        if (a, b) not in memo:
+            m = lists[days[a][:7]]
+            m = m[np.isfinite(O[m, a])]
+            memo[a, b] = float(np.mean(Z[m, b] / O[m, a] - 1))
+        return memo[a, b]
+    out = {}
+    for v, ts in tr.items():
+        out[v] = []
+        for t in ts:
+            if t["side"] < 0:
+                p = B36.pair(t, opens)
+                if p:
+                    out[v].append(p)
+                continue
+            a, b = at[t["entry_date"]], at[t["exit_date"]]
+            k = held(a, b) * O[t["co"], a] * t["qty"]
+            out[v].append({**t, "net": round(t["net_raw"] - k, 2), "net_2x": round(t["net_2x"] + t["net_raw"] - t["net"] - k, 2)})
+    return out
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     out = None
@@ -197,7 +229,8 @@ def main(argv=None) -> int:
         print(json.dumps(counts))
         return 0
     sess = days[min(j for by in ev.values() for j, x in by.items() if x):]
-    tr = trades(days, names, A, X, lists, ev, fno)
+    opens = B36.fund_opens(days, lambda d: B36.fund_row(os.path.join(prices, d + ".zip")))
+    tr = fair(trades(days, names, A, X, lists, ev, fno), days, A, X, lists, opens)
     old = B34.N_LAB, B34.N_STUDY
     B34.N_LAB, B34.N_STUDY = N_LAB, N_STUDY
     try:

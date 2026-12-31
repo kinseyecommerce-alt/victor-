@@ -8022,6 +8022,14 @@ def t_b35_accounts():
     tr = S.trades(days, names, A, A["o"] * _np.nan, lists, ev, fno)
     assert set(tr) == set(S.RULES) and len([t for t in tr["VALUE_HI"] if t["entry_date"] == days[j]]) == 20
     assert tr["VALUE_HI"][0]["entry_date"] == days[j] and tr["VALUE_HI"][0]["exit_date"] == days[j + 55] and S.HOLD not in S.B25.SLOTS
+    A2 = {**A, "o": A["o"].copy()}
+    A2["o"][:, j + 55] = 55.0                                                        # every share gains 10 %: no excess but the costs
+    raw = S.trades(days, names, A2, A["o"] * _np.nan, lists, ev, fno)
+    fair = S.fair(raw, days, A2, A["o"] * _np.nan, lists, {d: 1.0 + 0.2 * (d >= days[j + 55]) for d in days})
+    f, r = fair["VALUE_HI"][0], raw["VALUE_HI"][0]
+    assert abs(f["net"] - (r["net_raw"] - 0.1 * 50 * r["qty"])) < 0.01 and -1000 < f["net_2x"] < f["net"] < 0
+    s, q = fair["VALUE_LO_S"][0], raw["VALUE_LO_S"][0]
+    assert s["net"] > 9000 > 0 > q["net"] and q["side"] == -1                        # the share rose 10 %, NIFTY 20 %
 
 
 run("regular batch 35: company accounts: filings, timing, measures, trades", t_b35_accounts)
