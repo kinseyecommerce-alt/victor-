@@ -22,6 +22,9 @@ plain market drift). `_MKT` = new entries only when NIFTY's previous close > its
 | MOMROT / _MKT | 1,660 / 1,220 | +26.0 L / +21.7 L | -0.6 L / +3.3 L | 0.99 / 1.08 | _MKT yes, FINAL -1.28 L (PF 0.89) |
 | NIFTYABS (1 NIFTY future lot) | 112 | +2.2 L | (raw) | 1.22 | no (too few trades) |
 
+> Correction 31 Dec 2026: the V20 row is wrong. The code never booked a position that missed its target, so every loser is left out. With them the
+> rule fails (`REGULAR_BATCH37.md`).
+
 - Most rules make money in raw terms only because 2013-2026 was a bull market in stocks that are still in the
   NIFTY 100: holding all 97 equally over the same days made as much or more. After that, every rule except V20 is at
   or below zero. Nothing is proven (DSR 0).
