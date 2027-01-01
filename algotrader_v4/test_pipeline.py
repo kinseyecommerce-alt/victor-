@@ -8395,6 +8395,42 @@ def t_b41_pullback():
     assert S.signals(bars([("09:15", 100), ("15:29", 250)]), spot, "SENSEX") == {}
 
 
+def t_b42_constructions():
+    import numpy as _np
+    from stratlab import regular_batch42 as S
+    E, M = S.E, S.B38.M
+    assert S.N_STUDY == 12 and S.N_LAB == 351308
+    def bars(pts):
+        x = _np.interp(_np.arange(376), [M(t) for t, _p in pts], [p for _t, p in pts])
+        return {"o": x[:-1].copy(), "h": _np.maximum(x[:-1], x[1:]), "l": _np.minimum(x[:-1], x[1:]), "c": x[1:].copy()}
+    call = bars([("09:15", 100), ("12:30", 92), ("13:00", 312), ("13:15", 605), ("13:45", 310), ("14:00", 338), ("15:15", 595), ("15:29", 600)])
+    far = {k: v * 0.4 for k, v in call.items()}
+    spot = bars([("09:15", 81000), ("12:30", 81000), ("13:15", 81700), ("13:45", 81300), ("14:00", 81350), ("15:15", 81900), ("15:29", 81900)])
+    itm = {k: v + 100 for k, v in call.items()}
+    d = E.Day("SENSEX", "2026-01-01", "2026-01-01", 0, spot, {(81500, "CE"): call, (81900, "CE"): far, (81100, "CE"): itm, (81200, "CE"): itm})
+    d.chain.pop((81200, "CE"))
+    s = S.option_signals(d)
+    assert s["T"] == s["TRD"] and s["T"][:3] == (M("13:59"), 81500, "CE"), s
+    assert S.wing(d, s["T"][0], 81500, "CE") == 81900 and S.wing(d, s["T"][0], 81500, "PE") == 81100
+    i = S.index_signal(d)
+    assert i[:2] == (M("13:59"), 1) and abs(i[3] - 81700) < 1 and i[2] < 81300, i
+    p = S.plans(d)
+    assert set(p) == {"SPR_H", "TRD_H", "TRD_S", "IDX_H", "IDX_S", "FAD_H"} and p["IDX_H"].legs[0].strike == 81100   # 81,350 less 0.25 %
+    r = {v: E.simulate(d, x) for v, x in p.items()}
+    assert r["TRD_H"]["net"] > r["SPR_H"]["net"] > 0 > r["FAD_H"]["net"] >= -115_000, r
+    assert r["SPR_H"]["qty"] == r["TRD_H"]["qty"] and r["TRD_S"]["reason"] == "time" and r["IDX_H"]["net"] > 0
+    down = {**d.spot, "o": d.spot["o"].copy()}
+    down["o"][0] = 82000.0                                                       # the index is below its open: a call is against the day
+    assert "TRD" not in S.option_signals(E.Day("SENSEX", d.day, d.day, 0, down, d.chain))
+    cut = {k: v.copy() for k, v in spot.items()}
+    for k in "ohlc":
+        cut[k][i[0] + 1:] = _np.nan
+    assert S.index_signal(E.Day("SENSEX", d.day, d.day, 0, cut, {})) == i        # nothing later is read
+    flat = {k: _np.full(375, 81000.0) for k in "ohlc"}
+    assert S.index_signal(E.Day("SENSEX", d.day, d.day, 0, flat, {})) is None
+
+
+run("regular batch 42: the pullback built as a spread, with the trend, on the index, the other way", t_b42_constructions)
 run("regular batch 41: the pullback after the first jump: signals, no look-ahead, fills", t_b41_pullback)
 run("regular batch 40: after the ex-date: wording, sessions, fills, yardstick", t_b40_after_the_ex_date)
 run("regular batch 39: news during the session: classes, minutes, no look-ahead, fills", t_b39_news_minutes)
