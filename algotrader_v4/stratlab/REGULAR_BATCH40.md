@@ -20,7 +20,7 @@ N = 351,296. **None of the six passes. RIGHTS_S comes close: it passes everythin
 (The two RUN rows: excess over holding the 500 most traded shares meanwhile.)
 
 RIGHTS_S: 120 events; FINAL 339 trades, +0.94 L, PF 1.29, without its three best +0.70 L, but -0.07 L at doubled slippage and with entries
-0.3 % worse. 12 of 14 years are positive, 2026 is not. 14 % of the trades, those whose open was the day's best price, hold 87 % of the
+0.3 % worse. 11 of 14 years are positive, 2026 is not. 14 % of the trades, those whose open was the day's best price, hold 87 % of the
 profit: it depends on a fill very near the opening price. DSR 0.
 
 Reading: the fall after an ex-date belongs to events that give NEW CHEAP SHARES (splits, bonuses, rights, perhaps demergers), not to cash
