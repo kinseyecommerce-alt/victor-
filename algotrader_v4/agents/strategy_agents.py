@@ -64,11 +64,11 @@ ALL_AGENTS: dict[str, BaseAgent] = {
     "opt_sensex_1030": Sensex1030Agent(),          # VALIDATED_SENSEX_1030_ENABLED (default off)
     "opt_sensex_1200": Sensex1200Agent(),          # VALIDATED_SENSEX_1200_ENABLED (default off)
     "opt_sensex_move": SensexMoveAgent(),          # VALIDATED_SENSEX_MOVE_ENABLED (default off)
+    "fut_expiry_week": ExpiryWeekAgent(),          # VALIDATED_EXPIRY_WEEK_ENABLED (default off)
     "split_short": SplitShortAgent(),              # VALIDATED_SPLIT_SHORT_ENABLED (default off)
     "rights_short": RightsShortAgent(),            # VALIDATED_RIGHTS_SHORT_ENABLED (default off)
     "ipo_short": IpoShortAgent(),                  # VALIDATED_IPO_SHORT_ENABLED (default off)
     "ban_short": BanShortAgent(),                  # VALIDATED_BAN_SHORT_ENABLED (default off)
-    "fut_expiry_week": ExpiryWeekAgent(),          # VALIDATED_EXPIRY_WEEK_ENABLED (default off)
 }
 
 # ONE definition of "proven" (22 Nov 2026), used by the app, the API and the dashboard. A strategy is proven only if

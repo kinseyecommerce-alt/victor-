@@ -1401,7 +1401,7 @@ def test_v2_read_endpoints_respond_and_are_json():
                                               "opt_prem10", "gap_close", "gap_half",
                                               "opt_strangle_k2", "opt_strangle_k3",
                                               "opt_sensex_1030", "opt_sensex_1200", "opt_sensex_move",
-                                              "split_short", "rights_short", "ipo_short", "ban_short", "fut_expiry_week"]
+                                              "fut_expiry_week", "split_short", "rights_short", "ipo_short", "ban_short"]
         assert {x["name"]: x["status"] for x in cards} == {n: "candidate" for n in ALL_AGENTS}, \
             "one strict definition of proven (22 Nov 2026): none of the four qualifies"
         assert all(x["why_not_proven"] for x in cards)
