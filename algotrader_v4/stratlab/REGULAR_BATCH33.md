@@ -42,6 +42,22 @@ Both halves are positive as asked; the t value misses the bar, so the verdict is
 
 Opening prices of shares, not of the NIFTY future; the basket is a stand-in; no opening auction before October 2010.
 
+## Checked later on the real NIFTY future (1 Jan 2027)
+
+Same rule, no new trial: the next month's NIFTY future from the exchange's daily F&O files, opening to opening, futures costs and 5 bps
+slippage a side. Done while building the paper agent `fut_expiry_week`; these are the years that gave the idea.
+
+| | Trades | Up (after costs) | Average after costs | t | Worst |
+|---|---|---|---|---|---|
+| 2012-2026 | 176 | 100 | +0.36 % | 2.35 | -6.05 % |
+| 2012-2016 | 57 | 31 | +0.24 % | 0.88 | -3.84 % |
+| 2017-2021 | 60 | 33 | +0.44 % | 1.54 | -6.05 % |
+| 2022-2026 | 59 | 36 | +0.40 % | 1.65 | -5.39 % |
+| since Sep 2025 | 15 | 8 | -0.06 % | -0.10 | -5.39 % |
+
+**The future earned less than half of what the basket showed (+0.87 %)**, and an ordinary week's rise (about 0.2 %) is not yet taken off.
+At Rs 17 lakh a lot: about Rs 74,000 a year, deepest fall Rs 3.0 lakh. The basket of 50 heavily traded shares flattered the rule.
+
 ## Do not re-test
 
 Other entry days, holding times, baskets, filters or stops for this trade on 2005-2026.

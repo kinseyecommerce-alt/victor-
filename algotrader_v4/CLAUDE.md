@@ -565,6 +565,7 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
 
 - Added 1 Jan 2027 (owner: "Build nifty future ideas also"; PAPER, 1 lot): EXPIRY_WEEK of `stratlab/regular_batch33.py`
   (`stratlab/REGULAR_BATCH33.md`). Its study did NOT pass (2005-2011: 83 trades, +0.75 % over costs and an ordinary week, t 1.62).
+  On the real NIFTY future 2012-2026 only +0.36 % a trade after costs (176 trades), below zero since Sep 2025: weaker than the study's basket.
 - Buys the NEXT month's future at 09:15:05 (ask) on the day the near future expires (instrument master, so holidays are right), sells at
   09:15:05 seven calendar days later or the next session (bid). NRML, held overnight, no stop, no filter. No entry after 09:25.
 - Job `validated_exw` (09:15, 09:26, 09:40); `settle_due` with the option settle job makes up a missed exit (`late_exit`) or settles a
