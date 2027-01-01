@@ -313,7 +313,7 @@ def test_on_is_another_rule_with_its_own_record():
 
 def test_the_agents_built_on_it_never_trail():
     kids = [a for a in ALL_AGENTS.values() if isinstance(a, VA.AuctionFadeAgent) and a is not A]
-    assert sorted(a.name for a in kids) == ["ban_short", "gap_close", "gap_half", "split_short"]
+    assert sorted(a.name for a in kids) == ["ban_short", "gap_close", "gap_half", "rights_short", "split_short"]
     with world({SYMS[0]: path({0: 100})}, {SYMS[0]: 4.0}):
         for a in kids:
             ids = (a.LAB_ID, a.VERSION, a.LAB_FINGERPRINT)

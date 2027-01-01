@@ -121,6 +121,8 @@ class SplitShortAgent(GapCloseAgent):
     SETTING = "split_short"
     LAB_FINGERPRINT = LAB_FINGERPRINT
     EXIT_TAG = "VAL-SPS-OUT"
+    IN_TAG = ENTRY_TAG
+    DAY_KEY = "day_after_split"                    # a position's meta: which session after the event
 
     @property
     def variant(self) -> str:
@@ -143,6 +145,9 @@ class SplitShortAgent(GapCloseAgent):
 
     def dd_limit(self) -> float:
         return float(settings.validated_split_short_dd_kill) * self._scale()
+
+    def max_gross(self) -> float:
+        return float(settings.validated_split_short_max_gross) * self._scale()
 
     def _exit_quote_ok(self, p, qs: dict) -> bool:
         return float(qs.get("ask") or 0) > 0       # a buy needs a seller: no fill at the last price of a locked share
@@ -219,7 +224,7 @@ class SplitShortAgent(GapCloseAgent):
                 self._note("entry", s, "skip", why)
                 continue
             plan.append(PlannedTrade(s, -1, int(size // bid), op, "09:15", "15:15", float(ev[s]["day"])))
-        plan, f = apply_gross_cap(plan, float(settings.validated_split_short_max_gross) * self._scale())
+        plan, f = apply_gross_cap(plan, self.max_gross())
         if f is not None:
             self._note("entry", "*", "info", f"cap_scaled x{f:.3f}")
         ds["planned"] = [[p.symbol, p.side, p.qty] for p in plan]
@@ -234,10 +239,10 @@ class SplitShortAgent(GapCloseAgent):
                 if not ok:
                     self._note("entry", p.symbol, "skip", f"sebi: {why}")
                     continue
-                oid, fill = paper_marketable(p.symbol, "NSE", "SELL", p.qty, "MIS", q[p.symbol], ENTRY_TAG)
+                oid, fill = paper_marketable(p.symbol, "NSE", "SELL", p.qty, "MIS", q[p.symbol], self.IN_TAG)
                 sebi_compliance.record_order_id(self.name, p.symbol, oid)
                 self._open(p, "MIS", "NSE", fill, oid, overnight=True,          # out of the square-off: own 15:15 exit
-                           meta={"day_after_split": int(p.key), "ratio": ev[p.symbol]["ratio"],
+                           meta={self.DAY_KEY: int(p.key), **{k: ev[p.symbol][k] for k in ("ratio", "ex_date") if k in ev[p.symbol]},
                                  "open_px": p.entry_ref, "fill_vs_open_bps": round((fill / p.entry_ref - 1) * 1e4, 1)})
                 self._note("entry", p.symbol, "entered", f"SELL x{p.qty} @ {fill} (open {p.entry_ref}), day {int(p.key)}")
                 n += 1

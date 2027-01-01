@@ -561,6 +561,21 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
 - Settings `VALIDATED_SPLIT_SHORT_ENABLED` (default false), `_NOTIONAL_SCALE`, `_MAX_GROSS` 10 L, `_DAILY_LOSS_STOP` 40,000,
   `_DD_KILL` 80,000. PAPER only. Tests `t_sps_*`.
 
+#### Candidate agent: RIGHTS_S intraday short after a rights issue (`agents/candidate_rightsshort.py`, key `rights_short`)
+
+- Added 1 Jan 2027 (owner: yes to building it for paper trading, switched off, Rs 1 lakh a trade): RIGHTS_S of
+  `stratlab/regular_batch40.py` (`stratlab/REGULAR_BATCH40.md`; 2013-2026: 594 trades of 120 rights issues, +Rs 2.32 L, PF 1.46).
+  It did NOT pass its study: FINAL is slightly negative at doubled slippage or with entries 0.3 % worse than the open; 87 % of the
+  profit sits in trades whose open was the day's best price; DSR 0. The paper run (`fill_vs_open_bps`) measures the real entry.
+- On each of the five sessions after the share's first session on or after the ex-date (Rs 5 crore traded that session; no split
+  or bonus in the 5 sessions before, no demerger or buyback the same session): short, MIS, no stop, out 15:15.
+- Ex-dates: the data layer's stored feed (`flow/raw/ca`), worded by the study's own `kind_of`; prices `nse/delivery.csv.gz`.
+  `no_data:nse_stale` / `no_data:ca_stale` (feed older than 5 days) = no trades. Pure `rights_events` = the study's trades
+  (parity test, fingerprint pinned; on the real files all 594 and no other).
+- Subclass of `SplitShortAgent` (same 08:55 list, 09:15:05 bid entry, 15:15 ask exit, skips); own tags `VAL-RTS-*`.
+- Settings `VALIDATED_RIGHTS_SHORT_ENABLED` (default false), `_NOTIONAL_SCALE`, `_MAX_GROSS` 10 L, `_DAILY_LOSS_STOP` 28,000,
+  `_DD_KILL` 95,000. PAPER only. Tests `t_rts_*`; drift reference `RIGHTS_S` in `lab_drift.json`.
+
 #### Candidate agent: BANIN_S intraday short on the first F&O ban day (`agents/candidate_banshort.py`, key `ban_short`)
 
 - Added 27 Dec 2026 (owner: "Yes build both agents and merge and deploy"): BANIN_S of `stratlab/regular_batch21.py`

@@ -3903,6 +3903,156 @@ run("SP_D1_5: reads the stored NSE file; a stale file means no trades",         
 run("SP_D1_5: registered (candidate, master flag off), 08:55 / 09:15 / 15:15 jobs",    t_sps_registered_and_scheduled)
 
 
+# ── RIGHTS_S intraday short after a rights issue (agents/candidate_rightsshort.py, REGULAR_BATCH40.md) ──
+import agents.candidate_rightsshort as _rts
+
+
+def t_rts_picks_equal_the_study():
+    """Random prices, missing sessions and company dates of every kind: the agent's shares of every session = the study's
+    RIGHTS_S trades, from the agent's 18 sessions alone."""
+    S, n = _rts.RB40, 0
+    for seed in range(4):
+        rng = np.random.default_rng(seed)
+        T, K = S.P.WARM + 70, 14
+        days = [d for d in ((date(2019, 1, 1) + timedelta(days=i)) for i in range(2 * T)) if d.weekday() < 5][:T]
+        iso = [d.isoformat() for d in days]
+        O = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, (K, T)), 1))
+        V = rng.choice([2e7, 9e7], (K, T), p=[0.2, 0.8])
+        O[rng.random((K, T)) < 0.08] = np.nan
+        for k in range(3):                                       # a share that does not trade for more than a week
+            O[k, S.P.WARM + 20 + 12 * k:S.P.WARM + 28 + 12 * k] = np.nan
+        text = ["Rights 1:5 @ Premium Rs 90/-", "Rights 2:3 @ Premium Rs 5/-", "Buyback", "Demerger", "Bonus 1:1", "Dividend - Rs 9 Per Share"]
+        rows = [{"symbol": f"S{rng.integers(K):02d}", "subject": str(rng.choice(text, p=[.4, .2, .1, .1, .1, .1])),
+                 "exDate": (days[S.P.WARM - 20] + timedelta(days=int(rng.integers(0, 125)))).strftime("%d-%b-%Y")} for _ in range(90)]
+        A = {"o": O, "h": O * 1.01, "l": O * 0.99, "c": O.copy(), "v": V}
+        sym = {f"S{k:02d}": k for k in range(K)}
+        raw = [{k: float(O[k, j]) for k in range(K) if np.isfinite(O[k, j])} for j in range(T)]
+        acts, cut = S.actions(rows, sym, {})
+        lists = {x[:7]: np.arange(K) for x in iso}
+        lab = {(t["symbol"], t["j0"]) for t in S.run(iso, sorted(sym), A, lists, S.events(iso, A, raw, acts, cut))["RIGHTS_S"]}
+        sess = [{s: (float(O[k, j]), float(O[k, j]), float(V[k, j])) for s, k in sym.items() if np.isfinite(O[k, j])} for j in range(T)]
+        got = {(s, j) for j in range(S.P.WARM + 6, T) for s in _rts.rights_events(days[j - _rts.SESSIONS:j], sess[j - _rts.SESSIONS:j], rows)
+               if s in sess[j]}
+        lab = {x for x in lab if x[1] >= S.P.WARM + 6}
+        assert got == lab, (seed, sorted(got - lab)[:5], sorted(lab - got)[:5])
+        n += len(got)
+    assert n > 150, n
+    assert _rts.LAB_FINGERPRINT == "d7b7cdf35ca872479eeffe4c6e4b4e1f40fb0f6d", f"the study changed ({_rts.LAB_FINGERPRINT}): bump VERSION, re-pin"
+
+
+def t_rts_short_at_the_bid_cover_at_the_ask():
+    """Off = nothing is read; its own tags, limits and ledger name; a share split_short holds is left alone; stale data = no trades."""
+    day = {"AAA": {"day": 2, "ex_date": "2026-11-11", "value": 1}, "BBB": {"day": 1, "ex_date": "2026-11-12", "value": 1},
+           "CCC": {"day": 1, "ex_date": "2026-11-12", "value": 1}, "DDD": {"day": 1, "ex_date": "2026-11-12", "value": 1}}
+    q = {"AAA": _va_q(49.0, 48.9, 49.1, open_=50.0), "BBB": _va_q(50.0, 49.8, 50.2), "CCC": _va_q(55.0, 55.0, 0.0)}
+    out = {"AAA": _va_q(47.0, 46.9, 47.1)}
+    calls, ref = [], []
+    ag = _rts.RightsShortAgent()
+    with _va_env(_va_at(_D_va, 9, 15, 5), _VA_PC, lambda ins: {s: (q if ref[0].t.hour < 15 else out)[s] for s in ins
+                                                              if s in (q if ref[0].t.hour < 15 else out)}, agent=ag) as (a, clock):
+        ref.append(clock)
+        was = settings.validated_rights_short_enabled
+        _bs_va.set_agent_enabled("rights_short", True)
+        _te_kite_client.paper_fill_at("BBB", "NSE", "SELL", 10, "MIS", 50.0, "VAL-SPS-IN", "AUCTION")
+        with _patch.object(_rts, "now_ist", clock), _patch.object(_rts, "rights_events", lambda *_a: day),                 _patch.object(_rts, "load_day", lambda d: calls.append("day") or ([], [], [])),                 _patch.object(_sps, "mis_list", lambda: {"AAA", "BBB", "CCC"}):
+            try:
+                settings.validated_rights_short_enabled = False
+                assert asyncio.run(a.prepare())["skipped"] == "off" and asyncio.run(a.enter())["skipped"] == "kill_switch" and not calls
+                settings.validated_rights_short_enabled = True
+                got = asyncio.run(a.prepare()), asyncio.run(a.enter())
+                assert got == ({"prepared": 3}, {"entered": 1, "planned": 1}), (got, list(a.day_log), a.state.errors)
+                assert calls == ["day"] and not _va_orders("VAL-SPS-OUT")
+                o = [(x["tradingsymbol"], x["transaction_type"], x["quantity"], x["price"], x["product"]) for x in _va_orders("VAL-RTS-IN")]
+                assert o == [("AAA", "SELL", int(1e5 // 48.9), 48.9, "MIS")], o
+                why = {e["symbol"]: e["reason"] for e in a.day_log if e["outcome"] == "skip"}
+                assert {k: why[k] for k in ("BBB", "CCC", "DDD")} == {"BBB": "held_by_other_agent", "CCC": "locked_upper", "DDD": "not_mis"}, why
+                m = a.positions()[0].meta
+                assert (m["day_after_ex"], m["ex_date"], m["open_px"], m["fill_vs_open_bps"]) == (2, "2026-11-11", 50.0, -220.0), m
+                import agents.strategy_agents as _sa_r
+                with _patch.dict(_sa_r.ALL_AGENTS, {"rights_short": a}):
+                    assert "AAA" in _sa_r.ALL_AGENTS["bld_promoted"]._held_syms(), "the builder leaves it alone"
+                clock.t = _va_at(_D_va, 15, 15, 0)
+                assert asyncio.run(a.exit()) == {"closed": 1, "open": 0} and _va_row("AAA")["quantity"] == 0
+                r = [t for t in _perf_va.trades if t["strategy"] == "rights_short"]
+                assert len(r) == 1 and (r[0]["entry"], r[0]["exit"]) == (48.9, 47.1) and r[0]["net"] > 0
+                for bad in ("no_data:nse_stale", "no_data:ca_stale"):
+                    clock.t, a._day = _va_at(_D_va, 9, 15, 5), {}
+                    with _patch.object(_rts, "load_day", lambda d: bad):
+                        assert asyncio.run(a.enter()) == {"entered": 0, "skipped": bad}
+                settings.trading_mode, a._day = "LIVE", {}
+                assert asyncio.run(a.enter())["skipped"] == "live_mode_refused"
+            finally:
+                settings.trading_mode = "PAPER"
+                settings.validated_rights_short_enabled = was
+    k = settings.validated_rights_short_notional_scale
+    assert (ag.max_gross(), ag.daily_loss_limit(), ag.dd_limit()) == (1_000_000 * k, 28_000 * k, 95_000 * k)
+
+
+def t_rts_reads_the_stored_files():
+    import gzip
+    import json
+    import tempfile
+    import builder_data as BD
+    import pandas as pd
+    today, ds_ = date(2026, 11, 13), []
+    x = today
+    while len(ds_) < _rts.SESSIONS:
+        x = _vd.previous_trading_day(x)
+        ds_.append(x)
+    ds_.reverse()
+    with tempfile.TemporaryDirectory() as d, _patch.object(BD, "default_root", lambda: Path(d)):
+        b = BD.Builder()
+        f = BD.DeliveryFile(b.root / "nse")
+        f.path.parent.mkdir(parents=True, exist_ok=True)
+
+        def add(x):
+            f.append(BD.ymd(x), pd.DataFrame([{**dict.fromkeys(BD.DELIVERY_COLS, 1), "date": BD.ymd(x), "symbol": "AAA",
+                                               "open": 100.0, "close": 101.0, "turnover_lacs": 600.0}]))
+        for x in ds_[:-1]:
+            add(x)
+        assert _rts.load_day(today) == "no_data:nse_stale"
+        add(ds_[-1])
+        assert _rts.load_day(today) == "no_data:ca_stale"            # no feed at all
+        (b.flow / "raw" / "ca").mkdir(parents=True, exist_ok=True)
+        row = {"symbol": "AAA", "subject": "Rights 1:5 @ Premium Rs 90/-", "exDate": ds_[-2].strftime("%d-%b-%Y")}
+        (b.flow / "raw" / "ca" / "2026Q4.json.gz").write_bytes(gzip.compress(json.dumps([row]).encode()))
+
+        def state(at, status="ok"):
+            b.state_path.write_text(json.dumps({"windows": {"ca:2026Q4": {"status": status, "at": BD.ymd(at)}}}))
+        state(today - timedelta(days=6))
+        assert _rts.load_day(today) == "no_data:ca_stale"
+        state(today, "error:403")
+        assert _rts.load_day(today) == "no_data:ca_stale"
+        state(today - timedelta(days=1))
+        if ds_[0] < date(2026, 10, 1):
+            (b.flow / "raw" / "ca" / "2026Q3.json.gz").write_bytes(gzip.compress(b"[]"))
+        got = _rts.load_day(today)
+    assert _rts.rights_events(*got) == {"AAA": {"day": 2, "ex_date": ds_[-2].isoformat(), "value": 60_000_000}}
+
+
+def t_rts_registered_and_scheduled():
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WNP
+    import agents.validated_base as _vb_r
+    import config as _cfg
+    import platform_scheduler as _ps_r
+    import sebi_compliance as _sc_r
+    a = _ALL["rights_short"]
+    assert isinstance(a, _rts.RightsShortAgent) and _PR["rights_short"] is False and _WNP["rights_short"]
+    assert "rights_short" in _bs_va.VALIDATED_AGENTS and _cfg.Settings.model_fields["validated_rights_short_enabled"].default is False
+    assert _vb_r._agent_of("VAL-RTS-OUT") == "rights_short" and "ALGO-RTS-035" in Path(_sc_r.__file__).read_text()
+    src = Path(_ps_r.__file__).read_text()
+    assert all(f'"rights_short", "{m}"' in src for m in ("prepare", "enter", "exit"))
+    assert src.index('"split_short", "enter"') < src.index('"rights_short", "enter"') < src.index('"ban_short", "enter"')
+    st = a.get_status()
+    assert st["lab_id"] == "RIGHTS_S" and st["live_readiness"]["ready"] is False and a.trail == 0.0
+
+
+run("RIGHTS_S: the day's shares = the study's trades (random dates of every kind), pinned", t_rts_picks_equal_the_study)
+run("RIGHTS_S: off by default; bid entry, guards, ask exit, own tags and limits",       t_rts_short_at_the_bid_cover_at_the_ask)
+run("RIGHTS_S: reads the stored NSE and company-date files; stale = no trades",         t_rts_reads_the_stored_files)
+run("RIGHTS_S: registered (candidate, master flag off), 08:55 / 09:15 / 15:15 jobs",   t_rts_registered_and_scheduled)
+
+
 # ── BANIN_S short on a share's first day on the F&O ban list (agents/candidate_banshort.py, REGULAR_BATCH21.md) ──
 import agents.candidate_banshort as _ban
 import stratlab.regular_batch21 as _RB21

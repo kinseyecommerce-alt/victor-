@@ -191,6 +191,12 @@ class Settings(BaseSettings):
     validated_split_short_max_gross: float = 1_000_000.0    # Rs 1 L a trade; the study never had more than 6 a day
     validated_split_short_daily_loss_stop: float = 40_000.0  # ~2 x the study's worst day (-Rs 20 k)
     validated_split_short_dd_kill: float = 80_000.0          # ~2 x the study's worst drawdown (Rs 39 k)
+    # RIGHTS_S intraday short after a rights issue (agents/candidate_rightsshort.py, REGULAR_BATCH40.md), off by default
+    validated_rights_short_enabled: bool = False
+    validated_rights_short_notional_scale: float = 1.0
+    validated_rights_short_max_gross: float = 1_000_000.0    # Rs 1 L a trade; the study never had more than 4 a day
+    validated_rights_short_daily_loss_stop: float = 28_000.0  # ~2 x the study's worst day (-Rs 13.8 k)
+    validated_rights_short_dd_kill: float = 95_000.0          # ~2 x the study's worst drawdown (Rs 47.6 k)
     # BANIN_S short on a share's first day on the F&O ban list (agents/candidate_banshort.py, REGULAR_BATCH21.md), off by default
     validated_ban_short_enabled: bool = False
     validated_ban_short_notional_scale: float = 1.0

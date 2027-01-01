@@ -60,7 +60,7 @@ def test_every_agent_with_one_tested_rule_has_a_reference():
                                                    "opt_sensex_move"]         # its study failed: no result to hold it to
     assert sorted(n for n, s in src.items() if s == "lab_risk") == sorted(
         ["auc_fade", "attn_on", "vrp_winged", "pead_h60", "vrp_naked", "opt_ic2510", "opt_wcfri"])
-    assert len(NEW_AGENTS) == 19 and all(src[n] == "lab_drift" for n in NEW_AGENTS)
+    assert len(NEW_AGENTS) == 20 and all(src[n] == "lab_drift" for n in NEW_AGENTS)
     assert set(REFS) == {str(ALL_AGENTS[n].LAB_ID) for n in NEW_AGENTS} | SWITCHED        # no entry without an agent
     assert not set(REFS) & set(OLD)                                            # one reference per rule, in one file
 
@@ -88,6 +88,8 @@ def test_the_reference_file_is_consistent():
         "NK_K2": "group", "NK_K3": "group", "GF3_8": "row", "SP_D1_5": "row", "AF2_HALF": "row", "BANIN_S": "row"}
     b = REFS["BANIN_S"]                                  # stratlab/REGULAR_BATCH21.md: 1,919 trades in 3,429 sessions
     assert (b["trades"], b["sessions"], round(b["net_total"]), b["ref_slippage_bps"]) == (1919, 3429, 994095, 10.0)
+    k = REFS["RIGHTS_S"]                                 # stratlab/REGULAR_BATCH40.md: 594 trades in 3,455 sessions
+    assert (k["trades"], k["sessions"], round(k["net_total"]), k["ref_slippage_bps"]) == (594, 3455, 232099, 15.0)
     assert not b["fixed_size"] and b["worst_day"] == -58034.23 and b["first"] == "2013-01-17"
     assert all(REFS[k]["bet"] == "day" for k in opt if not k.startswith("NK_"))
     t = REFS["AUC-FADE-2PCT-RUN_2"]                      # stratlab/REGULAR_BATCH24.md at Rs 1 lakh a trade (the study: Rs 50 lakh)
@@ -219,7 +221,7 @@ def _files(n_days=60, trades_ok=True):
     nk = {k: opt(i, "exit_date") for i, k in enumerate(("NK_K2", "NK_K3"))}
     sx = {k: opt(i)[5:20] for i, k in enumerate(("A_1030", "A_1200"))}
     stock = lambda k: [{"j0": 260 + i // 3, "symbol": f"S{i % 3}", "net": 50.0 * ((i + k) % 5 - 1.5)} for i in range(90)]
-    gf, sp, bn = stock(0), stock(1), stock(2)
+    gf, sp, bn, rt = stock(0), stock(1), stock(2), stock(3)
     tr = [["auc_fade", f"S{i % 3}", cal[i // 3], {"now": {"net": -1.0}, "RUN_2": {"net": 2500.0 * (i % 5 - 1.5)}}] for i in range(90)]
     row = lambda i, rows, off=0: {"id": i, **rep(rows, off)}
     return {
@@ -234,6 +236,8 @@ def _files(n_days=60, trades_ok=True):
                                                         "results": [row("SP_D1_5", sp)]}},
         "b21": {"trades": {"BANIN_S": bn}, "report": {"sessions": [cal[0], cal[29], 30, cal[20]],
                                                       "results": [row("BANIN_S", bn)]}},
+        "b40": {"trades": {"RIGHTS_S": rt}, "report": {"sessions": [cal[0], cal[29], 30, cal[20]],
+                                                       "results": [row("RIGHTS_S", rt)]}},
         "b24": {"rows": tr + [["gap_half", "S0", cal[0], {"RUN_2": {"net": 9e9}}]], "days": [int(d.replace("-", "")) for d in cal[:30]],
                 "report": {"sessions": {"auc_fade": [cal[0], cal[20], cal[29], 30]}, "strategies": {"auc_fade": {"versions": {
                     "RUN_2": {"trades": 90, "net": sum(t[3]["RUN_2"]["net"] for t in tr)}}}}}},

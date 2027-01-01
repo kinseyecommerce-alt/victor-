@@ -65,6 +65,7 @@ APPROVED_ALGO_IDS: dict[str, str] = {
     "opt_sensex_1200": "ALGO-X12-031",
     "split_short": "ALGO-SPS-032",
     "ban_short": "ALGO-BAN-033",
+    "rights_short": "ALGO-RTS-035",
     "opt_sensex_move": "ALGO-XMV-034",
 }
 

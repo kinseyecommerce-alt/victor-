@@ -547,6 +547,7 @@ class PlatformScheduler:
                 block = a.entry_block_reason_readonly()
             logger.info("[validated] {} preflight: entries {}", name, block or "allowed")
         await self._validated_call("split_short", "prepare")      # today's list of split / bonus shares
+        await self._validated_call("rights_short", "prepare")     # today's list of shares after a rights issue
         await self._validated_call("ban_short", "prepare")        # today's new names on the F&O ban list
 
     async def _validated_open(self) -> None:
@@ -561,6 +562,7 @@ class PlatformScheduler:
         await self._validated_call("gap_half", "enter")           # AF2_HALF: the builder store's universe (own quotes)
         await self._validated_call("bld_promoted", "enter")       # the builder's promoted gap fades (own quotes)
         await self._validated_call("split_short", "enter")        # SP_D1_5: at the bid, own quotes
+        await self._validated_call("rights_short", "enter")       # RIGHTS_S: at the bid, own quotes
         await self._validated_call("ban_short", "enter")          # BANIN_S: at the bid, own quotes
 
     async def _validated_auc_exit(self) -> None:
@@ -586,6 +588,7 @@ class PlatformScheduler:
             # side by side: a gap_close share without a quote is retried for minutes and must not hold up the shorts' cover
             await asyncio.gather(self._validated_call("gap_close", "exit"),
                                  self._validated_call("split_short", "exit"),
+                                 self._validated_call("rights_short", "exit"),
                                  self._validated_call("ban_short", "exit"))
 
     async def _validated_gfh_check(self) -> None:

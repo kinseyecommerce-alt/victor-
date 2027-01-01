@@ -4,7 +4,7 @@ came from the REGULAR studies (10-25 Dec 2026). Research-data step, run by hand;
 
     python lab_drift_build.py --b20 <regular_batch20 result> --b9 <regular_batch9 result> --sensex <regular_sensex result>
                               --b5 <regular_batch5 result> --split <regular_split_short result>
-                              --b21 <regular_batch21 result>
+                              --b21 <regular_batch21 result> --b40 <regular_batch40 result>
                               --b24 <regular_batch24 result> --b24-days <its work directory's rows.json> [--out lab_drift.json]
     A result file that is not given keeps its strategies' present entries (--sensex needs --b20 for the calendar).
 
@@ -23,6 +23,7 @@ Each result file is the study's own `--out` (trades at the study's size and cost
   --b5      stratlab/regular_batch5.py: GF3_8, one row a stock and day
   --split   stratlab/regular_split_short.py: SP_D1_5, one row a stock and day
   --b21     stratlab/regular_batch21.py: BANIN_S, one row a stock and day
+  --b40     stratlab/regular_batch40.py: RIGHTS_S, one row a stock and day
   --b24     stratlab/regular_batch24.py: auc_fade with its trailing stop (RUN_2), one row a stock and day at the study's
             Rs 50 lakh a trade, here divided by 50 = the agent's Rs 1 lakh at scale 1.0; --b24-days = the study's sessions.
             Used only while VALIDATED_AUCTION_TRAIL_PCT is on (the agent's LAB_ID is then AUC-FADE-2PCT-RUN_2); the
@@ -66,7 +67,7 @@ from stratlab import regular_swing as RS
 from stratlab import robustness as R
 
 HORIZON, MEAN_BLOCK, WINDOW = 726, 10.0, 20
-FILES = ("b20", "b9", "sensex", "b5", "split", "b21", "b24")     # the result files, one argument each
+FILES = ("b20", "b9", "sensex", "b5", "split", "b21", "b40", "b24")     # the result files, one argument each
 OPT_FILL = ("sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; "
             "a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)")
 OPT = {"cal": "nifty", "bet": "day", "fixed_size": True, "slip": 100.0, "floor": 0.05, "fill": OPT_FILL}
@@ -101,6 +102,10 @@ SOURCES = {
     "BANIN_S": {"src": "b21", "table": ("trades", "BANIN_S"), "cal": "j", "warm": P.WARM, "bet": "row",
                 "fixed_size": False, "slip": 10.0, "study": "stratlab/REGULAR_BATCH21.md",
                 "fill": "short at the official open, cover at the official close, 10 bps slippage a side (live: the bid "
+                        "at 09:15:05, out at 15:15)"},
+    "RIGHTS_S": {"src": "b40", "table": ("trades", "RIGHTS_S"), "cal": "j", "warm": P.WARM, "bet": "row",
+                "fixed_size": False, "slip": 15.0, "study": "stratlab/REGULAR_BATCH40.md",
+                "fill": "short at the official open, cover at the official close, 15 bps slippage a side (live: the bid "
                         "at 09:15:05, out at 15:15)"},
     "AUC-FADE-2PCT-RUN_2": {"src": "b24", "table": ("auc_fade", "RUN_2"), "cal": "b24", "size": 50.0, "bet": "row",
                             "fixed_size": False, "slip": 5.0, "study": "stratlab/REGULAR_BATCH24.md",
@@ -243,6 +248,8 @@ def main(argv=None) -> int:
         if getattr(a, k):
             with open(getattr(a, k)) as fh:
                 files[k] = json.load(fh)
+    if "b40" in files:                                       # this study writes its report at the top level
+        files["b40"]["report"] = {k: files["b40"][k] for k in ("sessions", "results")}
     if "b24" in files:
         with open(a.b24_days) as fh:
             files["b24"]["days"] = json.load(fh)["cal"]

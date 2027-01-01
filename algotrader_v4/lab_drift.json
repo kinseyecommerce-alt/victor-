@@ -1,5 +1,5 @@
 {
- "built": "2026-12-29",
+ "built": "2027-01-01",
  "horizon": 726,
  "source": "the regular studies' own result files, study size and costs (lab_drift_build.py)",
  "strategies": {
@@ -318,6 +318,43 @@
    "trades_per_session": 0.2065,
    "win_pct": 45.6,
    "worst_day": -2888.15
+  },
+  "RIGHTS_S": {
+   "bet": "row",
+   "block_dd": {
+    "p5": 9772.97,
+    "p50": 22992.76,
+    "p95": 45598.48,
+    "p99": 59159.12
+   },
+   "block_total": {
+    "p5": -5993.2,
+    "p50": 48160.4,
+    "p95": 107114.65,
+    "p99": 135681.85
+   },
+   "fill_model": "short at the official open, cover at the official close, 15 bps slippage a side (live: the bid at 09:15:05, out at 15:15)",
+   "first": "2013-01-14",
+   "fixed_size": false,
+   "horizon": 726,
+   "last": "2026-12-28",
+   "mean20_band": {
+    "p5": -805.31,
+    "p50": 377.62,
+    "p95": 1567.55,
+    "p99": 2097.33
+   },
+   "net_mean": 390.74,
+   "net_std": 2816.68,
+   "net_total": 232099.11,
+   "observed_max_dd": 47579.82,
+   "ref_slippage_bps": 15.0,
+   "sessions": 3455,
+   "study": "stratlab/REGULAR_BATCH40.md",
+   "trades": 594,
+   "trades_per_session": 0.1719,
+   "win_pct": 59.6,
+   "worst_day": -13815.17
   },
   "SELL_ST_30": {
    "bet": "day",

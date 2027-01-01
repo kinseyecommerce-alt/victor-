@@ -187,7 +187,7 @@ def test_agent_enables_with_legacy_keys_load_and_survive_a_save():
                                             "gap_close": True, "gap_half": True,
                                             "opt_strangle_k2": True, "opt_strangle_k3": True,
                                             "opt_sensex_1030": True, "opt_sensex_1200": True,
-                                            "split_short": True, "ban_short": True,
+                                            "split_short": True, "rights_short": True, "ban_short": True,
                                             "opt_sensex_move": True}
         assert not bot_state.is_agent_enabled("auc_fade")
         bot_state.set_agent_enabled("vrp_winged", False)
@@ -1401,7 +1401,7 @@ def test_v2_read_endpoints_respond_and_are_json():
                                               "opt_prem10", "gap_close", "gap_half",
                                               "opt_strangle_k2", "opt_strangle_k3",
                                               "opt_sensex_1030", "opt_sensex_1200", "opt_sensex_move",
-                                              "split_short", "ban_short"]
+                                              "split_short", "rights_short", "ban_short"]
         assert {x["name"]: x["status"] for x in cards} == {n: "candidate" for n in ALL_AGENTS}, \
             "one strict definition of proven (22 Nov 2026): none of the four qualifies"
         assert all(x["why_not_proven"] for x in cards)
