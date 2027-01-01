@@ -174,6 +174,11 @@ class Settings(BaseSettings):
     validated_sensex_1030_dd_kill: float = 50_000.0     # ~2 x the study's worst drawdown (Rs 24 k)
     validated_sensex_1200_enabled: bool = False         # A_1200 (12:00, 40 % leg stops, out 15:15)
     validated_sensex_1200_dd_kill: float = 50_000.0     # ~9 x the study's worst day (-Rs 5.5 k)
+    # SENSEX expiry-day option bought after a sudden index move (agents/candidate_sensexmove.py, REGULAR_BATCH38.md): PAPER
+    # only, off by default; its study FAILED, built at the owner's request to be measured
+    validated_sensex_move_enabled: bool = False
+    validated_sensex_move_premium: float = 10_000.0     # rupees of premium a trade = the most one trade can lose
+    validated_sensex_move_dd_kill: float = 100_000.0    # ~10 lost trades in a row (study's worst drawdown at this size: Rs 86 k)
     # GF3_8 gap fade to the close (agents/candidate_gapclose.py, REGULAR_BATCH5.md), off by default; Rs 1 L a trade
     validated_gap_close_enabled: bool = False
     validated_gap_close_notional_scale: float = 1.0
@@ -186,6 +191,23 @@ class Settings(BaseSettings):
     validated_split_short_max_gross: float = 1_000_000.0    # Rs 1 L a trade; the study never had more than 6 a day
     validated_split_short_daily_loss_stop: float = 40_000.0  # ~2 x the study's worst day (-Rs 20 k)
     validated_split_short_dd_kill: float = 80_000.0          # ~2 x the study's worst drawdown (Rs 39 k)
+    # RIGHTS_S intraday short after a rights issue (agents/candidate_rightsshort.py, REGULAR_BATCH40.md), off by default
+    validated_rights_short_enabled: bool = False
+    validated_rights_short_notional_scale: float = 1.0
+    validated_rights_short_max_gross: float = 1_000_000.0    # Rs 1 L a trade; the study never had more than 4 a day
+    validated_rights_short_daily_loss_stop: float = 28_000.0  # ~2 x the study's worst day (-Rs 13.8 k)
+    validated_rights_short_dd_kill: float = 95_000.0          # ~2 x the study's worst drawdown (Rs 47.6 k)
+    # A90_S intraday short around the end of the anchors' 90-day lock-in (agents/candidate_iposhort.py, REGULAR_BATCH44.md), off by default
+    validated_ipo_short_enabled: bool = False
+    validated_ipo_short_notional_scale: float = 1.0
+    validated_ipo_short_max_gross: float = 1_000_000.0    # Rs 1 L a trade; the study never had more than 7 a day
+    validated_ipo_short_daily_loss_stop: float = 62_000.0  # ~2 x the study's worst day (-Rs 30.9 k)
+    validated_ipo_short_dd_kill: float = 90_000.0          # ~2 x the study's worst drawdown (Rs 45.1 k)
+    # EXPIRY_WEEK: one NIFTY future held for the week after the monthly expiry (agents/candidate_expiryweek.py, REGULAR_BATCH33.md): PAPER
+    # only, off by default; its study did not pass (t 1.62)
+    validated_expiry_week_enabled: bool = False
+    validated_expiry_week_lots: int = 1                 # one lot = about Rs 16-17 lakh of NIFTY; an order above Rs 25 lakh is refused
+    validated_expiry_week_dd_kill: float = 200_000.0    # per lot: about one 12 % week, the worst of the study
     # BANIN_S short on a share's first day on the F&O ban list (agents/candidate_banshort.py, REGULAR_BATCH21.md), off by default
     validated_ban_short_enabled: bool = False
     validated_ban_short_notional_scale: float = 1.0

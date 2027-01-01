@@ -516,6 +516,20 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   `VALIDATED_SENSEX_1030_ENABLED` / `VALIDATED_SENSEX_1200_ENABLED` (default false), `_DD_KILL` 50,000 each. PAPER only.
   Tests `t_sensex_*`.
 
+#### Candidate agent: SENSEX expiry-day option after a sudden move (`agents/candidate_sensexmove.py`, key `opt_sensex_move`)
+
+- Added 1 Jan 2027 at the owner's request ("Create a new rule for this type of moving and trade"). THE ONE AGENT WHOSE STUDY
+  FAILED: rule I_H of `stratlab/regular_batch38.py` on SENSEX (`stratlab/REGULAR_BATCH38.md`: 66 trades at Rs 1 L +Rs 7.8 L, PF
+  1.23, but -Rs 11.2 L without its 3 best, 27 % winners, 13 losses in a row, negative on NIFTY). Never read its existence as a
+  pass; it is a small paper measurement.
+- On a SENSEX expiry day the first completed 1-minute index bar 11:30-14:45 that is >= 0.25 % away from the close 15 bars before
+  (the study's own `sig_i`, fingerprint pinned): buy the call / put 0.25 % out of the money at the ask, once a day, out 15:15 at
+  the bid, no stop. Job `validated_xmv_entry` (:05 and :25 of every minute 11:00-14:59; no request while the flag is off); a
+  signal more than 3 minutes old is not traded (`signal_missed`); exit with `validated_stc_str_exit`.
+- Settings `VALIDATED_SENSEX_MOVE_ENABLED` (default false), `_PREMIUM` 10,000 (rupees paid a trade = its largest loss before
+  charges; one lot dearer = no trade), `_DD_KILL` 100,000. PAPER only. Tests `t_xmv_*`.
+- `ExpiryStraddleAgent._buy_back` / `settle_due` now close a position against its own side (shorts exactly as before).
+
 #### Candidate agent: GF3_8 gap fade to the close (`agents/candidate_gapclose.py`, key `gap_close`)
 
 - Added 23 Dec 2026 at the owner's request ("find like auc fade more" -> "Yes build both and deploy"): GF3_8 of
@@ -546,6 +560,49 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   price as a `late_exit` deviation (a real short would be settled in the auction). Subclass of `GapCloseAgent`.
 - Settings `VALIDATED_SPLIT_SHORT_ENABLED` (default false), `_NOTIONAL_SCALE`, `_MAX_GROSS` 10 L, `_DAILY_LOSS_STOP` 40,000,
   `_DD_KILL` 80,000. PAPER only. Tests `t_sps_*`.
+
+#### Candidate agent: EXPIRY_WEEK, one NIFTY future for the week after the monthly expiry (`agents/candidate_expiryweek.py`, key `fut_expiry_week`)
+
+- Added 1 Jan 2027 (owner: "Build nifty future ideas also"; PAPER, 1 lot): EXPIRY_WEEK of `stratlab/regular_batch33.py`
+  (`stratlab/REGULAR_BATCH33.md`). Its study did NOT pass (2005-2011: 83 trades, +0.75 % over costs and an ordinary week, t 1.62).
+  On the real NIFTY future 2012-2026 only +0.36 % a trade after costs (176 trades), below zero since Sep 2025: weaker than the study's basket.
+- Buys the NEXT month's future at 09:15:05 (ask) on the day the near future expires (instrument master, so holidays are right), sells at
+  09:15:05 seven calendar days later or the next session (bid). NRML, held overnight, no stop, no filter. No entry after 09:25.
+- Job `validated_exw` (09:15, 09:26, 09:40); `settle_due` with the option settle job makes up a missed exit (`late_exit`) or settles a
+  future past its own expiry (`missed_exit`). Tags `VAL-EXW-*`; costs "future"; orders checked against `MAX_FUTURES_ORDER_VALUE`
+  (Rs 25 lakh: one lot fits, two do not).
+- Settings `VALIDATED_EXPIRY_WEEK_ENABLED` (default false), `_LOTS` 1, `_DD_KILL` 200,000 a lot. Tests `t_exw_*`. No drift reference:
+  the study is in percent on a basket of shares.
+
+#### Candidate agent: A90_S intraday short at the end of an IPO's 90-day lock-in (`agents/candidate_iposhort.py`, key `ipo_short`)
+
+- Added 1 Jan 2027 (owner: yes to building it for paper trading, Rs 1 lakh a trade): A90_S of `stratlab/regular_batch44.py`
+  (`stratlab/REGULAR_BATCH44.md`; 744 trades of 259 listings, +Rs 3.02 L, PF 1.44, FINAL 1.35). It passed its frozen tests, DSR 0.06:
+  not proven. The edge needs the opening price (one minute later it is nearly gone).
+- **It is not expected to trade:** on 1 Jan 2027 none of the 89 listings younger than 200 days was on Zerodha's intraday list, so every pick
+  ends as `not_mis`. Never drop that guard to make it trade: the paper profit would be one a real account cannot earn.
+- Short, MIS, no stop, out 15:15, on the sessions before, of and after allotment + 90 days; allotment = 2 sessions before the listing (3
+  before Dec 2023). First day in EQ with Rs 50 crore traded, last five sessions' mean Rs 5 crore or more.
+- Listing dates: EQUITY_L.csv, one request at 08:55 while switched on (`no_data:listings`); values `nse/delivery.csv.gz`
+  (`no_data:nse_stale`). Pure `lock_offset` / `listing_dates`, `load_day`; fingerprint pinned.
+- Subclass of `SplitShortAgent` (bid entry, ask exit, skips; `not_mis` is a result here); own tags `VAL-IPO-*`.
+- Settings `VALIDATED_IPO_SHORT_ENABLED` (default false), `_NOTIONAL_SCALE`, `_MAX_GROSS` 10 L, `_DAILY_LOSS_STOP` 62,000,
+  `_DD_KILL` 90,000. PAPER only. Tests `t_ips_*`; drift reference `A90_S` in `lab_drift.json`.
+
+#### Candidate agent: RIGHTS_S intraday short after a rights issue (`agents/candidate_rightsshort.py`, key `rights_short`)
+
+- Added 1 Jan 2027 (owner: yes to building it for paper trading, switched off, Rs 1 lakh a trade): RIGHTS_S of
+  `stratlab/regular_batch40.py` (`stratlab/REGULAR_BATCH40.md`; 2013-2026: 594 trades of 120 rights issues, +Rs 2.32 L, PF 1.46).
+  It did NOT pass its study: FINAL is slightly negative at doubled slippage or with entries 0.3 % worse than the open; 87 % of the
+  profit sits in trades whose open was the day's best price; DSR 0. The paper run (`fill_vs_open_bps`) measures the real entry.
+- On each of the five sessions after the share's first session on or after the ex-date (Rs 5 crore traded that session; no split
+  or bonus in the 5 sessions before, no demerger or buyback the same session): short, MIS, no stop, out 15:15.
+- Ex-dates: the data layer's stored feed (`flow/raw/ca`), worded by the study's own `kind_of`; prices `nse/delivery.csv.gz`.
+  `no_data:nse_stale` / `no_data:ca_stale` (feed older than 5 days) = no trades. Pure `rights_events` = the study's trades
+  (parity test, fingerprint pinned; on the real files all 594 and no other).
+- Subclass of `SplitShortAgent` (same 08:55 list, 09:15:05 bid entry, 15:15 ask exit, skips); own tags `VAL-RTS-*`.
+- Settings `VALIDATED_RIGHTS_SHORT_ENABLED` (default false), `_NOTIONAL_SCALE`, `_MAX_GROSS` 10 L, `_DAILY_LOSS_STOP` 28,000,
+  `_DD_KILL` 95,000. PAPER only. Tests `t_rts_*`; drift reference `RIGHTS_S` in `lab_drift.json`.
 
 #### Candidate agent: BANIN_S intraday short on the first F&O ban day (`agents/candidate_banshort.py`, key `ban_short`)
 

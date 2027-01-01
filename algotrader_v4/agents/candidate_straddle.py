@@ -367,7 +367,8 @@ class ExpiryStraddleAgent(ValidatedAgent):
         if not self._still_open(pos):
             return None
         try:
-            _oid, fill = paper_marketable(pos.symbol, self.EXCHANGE, "BUY", pos.qty, "NRML", quote or {}, f"{self.TAG}-X")
+            _oid, fill = paper_marketable(pos.symbol, self.EXCHANGE, "BUY" if pos.side == "SELL" else "SELL", pos.qty,
+                                          "NRML", quote or {}, f"{self.TAG}-X")
         except Exception as exc:
             self._error(f"exit {pos.symbol}", exc)
             return None
@@ -537,8 +538,8 @@ class ExpiryStraddleAgent(ValidatedAgent):
             intrinsic = max(0.0, s - k) if p.meta.get("opt") == "CE" else max(0.0, k - s)
             if not self._still_open(p):
                 continue
-            kite_client.paper_fill_at(p.symbol, self.EXCHANGE, "BUY", p.qty, "NRML", intrinsic, tag=f"{self.TAG}-SET",
-                                      fill_kind="SETTLEMENT")
+            kite_client.paper_fill_at(p.symbol, self.EXCHANGE, "BUY" if p.side == "SELL" else "SELL", p.qty, "NRML",
+                                      intrinsic, tag=f"{self.TAG}-SET", fill_kind="SETTLEMENT")
             self._deviation("missed_exit", p.symbol, f"settled at intrinsic {intrinsic:.2f}")
             self._close(p, intrinsic, f"settled at intrinsic ({self.UNDERLYING} {s:.2f})", kind="missed_exit")
             self._mark_closed(p.group)

@@ -741,12 +741,12 @@ class BuilderPromotedAgent(ValidatedAgent):
     def _held_syms(self, product: Optional[str] = None) -> set:
         """Stocks with an open builder position (any rule, tier or side): no second position opens in them.
         Index futures (NIFTY / BANKNIFTY at the index level) and option legs are not stocks and are left out.
-        A stock split_short or ban_short is short in counts as held whatever the switch says.
+        A stock split_short, ban_short, rights_short or ipo_short is short in counts as held whatever the switch says.
         product: the product row the new entry would use; under the scope "product" (one_per_symbol_scope) only the
         builder's positions in that row count. Under the default scope "all" it is ignored."""
         from agents.strategy_agents import ALL_AGENTS
         shorts = set()                                   # their shorts share the broker's one MIS row per stock: never netted
-        for k in ("split_short", "ban_short"):
+        for k in ("split_short", "ban_short", "rights_short", "ipo_short"):
             if ALL_AGENTS.get(k) is not None:
                 shorts |= {p.symbol for p in ALL_AGENTS[k].positions()}
         if not one_per_symbol():

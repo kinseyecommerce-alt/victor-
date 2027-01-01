@@ -185,7 +185,11 @@ class AgentEnablesRequest(BaseModel):
     opt_strangle_k3: bool | None = None    # VALIDATED_STRANGLE_K3_ENABLED
     opt_sensex_1030: bool | None = None    # VALIDATED_SENSEX_1030_ENABLED
     opt_sensex_1200: bool | None = None    # VALIDATED_SENSEX_1200_ENABLED
+    opt_sensex_move: bool | None = None    # VALIDATED_SENSEX_MOVE_ENABLED
     split_short: bool | None = None        # VALIDATED_SPLIT_SHORT_ENABLED
+    rights_short: bool | None = None       # VALIDATED_RIGHTS_SHORT_ENABLED
+    ipo_short: bool | None = None          # VALIDATED_IPO_SHORT_ENABLED
+    fut_expiry_week: bool | None = None    # VALIDATED_EXPIRY_WEEK_ENABLED
     ban_short: bool | None = None          # VALIDATED_BAN_SHORT_ENABLED
     pead_h60: bool | None = None      # VALIDATED_PEAD_ENABLED stays the master flag
 

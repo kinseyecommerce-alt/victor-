@@ -27,10 +27,14 @@ from agents.candidate_supertrend import SupertrendSellAgent
 from agents.candidate_structures import JadeLizardAgent, WideCondorAgent
 from agents.candidate_gapclose import GapCloseAgent
 from agents.candidate_gaphalf import GapHalfAgent
+from agents.candidate_rightsshort import RightsShortAgent
+from agents.candidate_iposhort import IpoShortAgent
 from agents.candidate_splitshort import SplitShortAgent
 from agents.candidate_banshort import BanShortAgent
 from agents.candidate_multistrangle import StrangleK2Agent, StrangleK3Agent
 from agents.candidate_sensex import Sensex1030Agent, Sensex1200Agent
+from agents.candidate_sensexmove import SensexMoveAgent
+from agents.candidate_expiryweek import ExpiryWeekAgent
 from agents.validated_pead import PeadCandidateAgent
 
 ALL_AGENTS: dict[str, BaseAgent] = {
@@ -59,7 +63,11 @@ ALL_AGENTS: dict[str, BaseAgent] = {
     "opt_strangle_k3": StrangleK3Agent(),          # VALIDATED_STRANGLE_K3_ENABLED (default off)
     "opt_sensex_1030": Sensex1030Agent(),          # VALIDATED_SENSEX_1030_ENABLED (default off)
     "opt_sensex_1200": Sensex1200Agent(),          # VALIDATED_SENSEX_1200_ENABLED (default off)
+    "opt_sensex_move": SensexMoveAgent(),          # VALIDATED_SENSEX_MOVE_ENABLED (default off)
+    "fut_expiry_week": ExpiryWeekAgent(),          # VALIDATED_EXPIRY_WEEK_ENABLED (default off)
     "split_short": SplitShortAgent(),              # VALIDATED_SPLIT_SHORT_ENABLED (default off)
+    "rights_short": RightsShortAgent(),            # VALIDATED_RIGHTS_SHORT_ENABLED (default off)
+    "ipo_short": IpoShortAgent(),                  # VALIDATED_IPO_SHORT_ENABLED (default off)
     "ban_short": BanShortAgent(),                  # VALIDATED_BAN_SHORT_ENABLED (default off)
 }
 
@@ -80,7 +88,7 @@ PROVEN = {"auc_fade": False, "attn_on": False, "vrp_winged": False, "pead_h60": 
           "gap_close": False, "gap_half": False,
           "opt_strangle_k2": False, "opt_strangle_k3": False,
           "opt_sensex_1030": False, "opt_sensex_1200": False,
-          "split_short": False, "ban_short": False}
+          "split_short": False, "rights_short": False, "ipo_short": False, "ban_short": False, "opt_sensex_move": False, "fut_expiry_week": False}
 WHY_NOT_PROVEN = {
     "auc_fade": "signal and entry use the final 09:15 auction price, which is not known while pre-open orders can "
                 "be placed (not executable as tested); DSR below 0.95 at the current N. Its optional trailing stop "
@@ -153,10 +161,21 @@ WHY_NOT_PROVEN = {
     "opt_sensex_1200": "expiry-day SENSEX ATM straddle sold at 12:00 (40 % leg stops, out 15:15): passed the screen, FINAL "
                        "(PF 2.02) and the year rule on real 1-minute option prices, but on 144 expiry days only and DSR 0 "
                        "at the lab's N (stratlab/REGULAR_SENSEX.md): not separable from luck",
+    "fut_expiry_week": "holds one NIFTY future for the week after the monthly expiry (EXPIRY_WEEK, stratlab/REGULAR_BATCH33.md): did not "
+                       "pass, t 1.62 on the unseen years 2005-2011 (2.0 needed); one trade a month, full market risk, no stop",
+    "opt_sensex_move": "buys one SENSEX option on expiry day after the index moved 0.25 % in 15 minutes (I_H, "
+                       "stratlab/REGULAR_BATCH38.md): FAILED its study's first screen - 66 trades, PF 1.23, a large loss without "
+                       "its 3 best trades, and the same rule loses on NIFTY; built at the owner's request to be measured",
     "split_short": "shorts a share intraday on each of the five sessions after a split or bonus (SP_D1_5, "
                    "stratlab/REGULAR_BATCH17.md: 2,273 trades 2013-2026 on daily bars, PF 1.68, FINAL PF 1.84) but DSR 0 at the "
                    "lab's N, the idea was found in the same data it was tested on, and the profit sits in small companies "
                    "whose real fills are unknown: not separable from luck",
+    "ipo_short": "shorts a young listing intraday on the three sessions around the end of the anchors' 90-day lock-in (A90_S, "
+                 "stratlab/REGULAR_BATCH44.md): 744 trades, PF 1.44, FINAL 1.35, but DSR 0.06 and most of the profit came from opens that were "
+                 "the day's best price. The paper run measures the real entry price and whether the broker allows the shares",
+    "rights_short": "shorts a share intraday on each of the five sessions after a rights issue's ex-date (RIGHTS_S, "
+                    "stratlab/REGULAR_BATCH40.md): 594 trades, PF 1.46, but it failed its own study at doubled slippage, 87 % of the "
+                    "profit came from opens that were the day's best price, DSR 0. The paper run measures the real entry price",
     "ban_short": "shorts a share intraday on its first day on the exchange's F&O ban list (BANIN_S, "
                  "stratlab/REGULAR_BATCH21.md: 1,919 trades 2013-2026 on daily bars, PF 1.52, FINAL PF 1.56) but DSR 0 at the "
                  "lab's N, 2025 and 2026 slightly negative, and the study sells at the opening price: its FINAL profit is "

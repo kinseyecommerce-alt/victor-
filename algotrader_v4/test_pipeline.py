@@ -3903,6 +3903,279 @@ run("SP_D1_5: reads the stored NSE file; a stale file means no trades",         
 run("SP_D1_5: registered (candidate, master flag off), 08:55 / 09:15 / 15:15 jobs",    t_sps_registered_and_scheduled)
 
 
+# ── RIGHTS_S intraday short after a rights issue (agents/candidate_rightsshort.py, REGULAR_BATCH40.md) ──
+import agents.candidate_rightsshort as _rts
+
+
+def t_rts_picks_equal_the_study():
+    """Random prices, missing sessions and company dates of every kind: the agent's shares of every session = the study's
+    RIGHTS_S trades, from the agent's 18 sessions alone."""
+    S, n = _rts.RB40, 0
+    for seed in range(4):
+        rng = np.random.default_rng(seed)
+        T, K = S.P.WARM + 70, 14
+        days = [d for d in ((date(2019, 1, 1) + timedelta(days=i)) for i in range(2 * T)) if d.weekday() < 5][:T]
+        iso = [d.isoformat() for d in days]
+        O = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, (K, T)), 1))
+        V = rng.choice([2e7, 9e7], (K, T), p=[0.2, 0.8])
+        O[rng.random((K, T)) < 0.08] = np.nan
+        for k in range(3):                                       # a share that does not trade for more than a week
+            O[k, S.P.WARM + 20 + 12 * k:S.P.WARM + 28 + 12 * k] = np.nan
+        text = ["Rights 1:5 @ Premium Rs 90/-", "Rights 2:3 @ Premium Rs 5/-", "Buyback", "Demerger", "Bonus 1:1", "Dividend - Rs 9 Per Share"]
+        rows = [{"symbol": f"S{rng.integers(K):02d}", "subject": str(rng.choice(text, p=[.4, .2, .1, .1, .1, .1])),
+                 "exDate": (days[S.P.WARM - 20] + timedelta(days=int(rng.integers(0, 125)))).strftime("%d-%b-%Y")} for _ in range(90)]
+        A = {"o": O, "h": O * 1.01, "l": O * 0.99, "c": O.copy(), "v": V}
+        sym = {f"S{k:02d}": k for k in range(K)}
+        raw = [{k: float(O[k, j]) for k in range(K) if np.isfinite(O[k, j])} for j in range(T)]
+        acts, cut = S.actions(rows, sym, {})
+        lists = {x[:7]: np.arange(K) for x in iso}
+        lab = {(t["symbol"], t["j0"]) for t in S.run(iso, sorted(sym), A, lists, S.events(iso, A, raw, acts, cut))["RIGHTS_S"]}
+        sess = [{s: (float(O[k, j]), float(O[k, j]), float(V[k, j])) for s, k in sym.items() if np.isfinite(O[k, j])} for j in range(T)]
+        got = {(s, j) for j in range(S.P.WARM + 6, T) for s in _rts.rights_events(days[j - _rts.SESSIONS:j], sess[j - _rts.SESSIONS:j], rows)
+               if s in sess[j]}
+        lab = {x for x in lab if x[1] >= S.P.WARM + 6}
+        assert got == lab, (seed, sorted(got - lab)[:5], sorted(lab - got)[:5])
+        n += len(got)
+    assert n > 150, n
+    assert _rts.LAB_FINGERPRINT == "d7b7cdf35ca872479eeffe4c6e4b4e1f40fb0f6d", f"the study changed ({_rts.LAB_FINGERPRINT}): bump VERSION, re-pin"
+
+
+def t_rts_short_at_the_bid_cover_at_the_ask():
+    """Off = nothing is read; its own tags, limits and ledger name; a share split_short holds is left alone; stale data = no trades."""
+    day = {"AAA": {"day": 2, "ex_date": "2026-11-11", "value": 1}, "BBB": {"day": 1, "ex_date": "2026-11-12", "value": 1},
+           "CCC": {"day": 1, "ex_date": "2026-11-12", "value": 1}, "DDD": {"day": 1, "ex_date": "2026-11-12", "value": 1}}
+    q = {"AAA": _va_q(49.0, 48.9, 49.1, open_=50.0), "BBB": _va_q(50.0, 49.8, 50.2), "CCC": _va_q(55.0, 55.0, 0.0)}
+    out = {"AAA": _va_q(47.0, 46.9, 47.1)}
+    calls, ref = [], []
+    ag = _rts.RightsShortAgent()
+    with _va_env(_va_at(_D_va, 9, 15, 5), _VA_PC, lambda ins: {s: (q if ref[0].t.hour < 15 else out)[s] for s in ins
+                                                              if s in (q if ref[0].t.hour < 15 else out)}, agent=ag) as (a, clock):
+        ref.append(clock)
+        was = settings.validated_rights_short_enabled
+        _bs_va.set_agent_enabled("rights_short", True)
+        _te_kite_client.paper_fill_at("BBB", "NSE", "SELL", 10, "MIS", 50.0, "VAL-SPS-IN", "AUCTION")
+        with _patch.object(_rts, "now_ist", clock), _patch.object(_rts, "rights_events", lambda *_a: day),                 _patch.object(_rts, "load_day", lambda d: calls.append("day") or ([], [], [])),                 _patch.object(_sps, "mis_list", lambda: {"AAA", "BBB", "CCC"}):
+            try:
+                settings.validated_rights_short_enabled = False
+                assert asyncio.run(a.prepare())["skipped"] == "off" and asyncio.run(a.enter())["skipped"] == "kill_switch" and not calls
+                settings.validated_rights_short_enabled = True
+                got = asyncio.run(a.prepare()), asyncio.run(a.enter())
+                assert got == ({"prepared": 3}, {"entered": 1, "planned": 1}), (got, list(a.day_log), a.state.errors)
+                assert calls == ["day"] and not _va_orders("VAL-SPS-OUT")
+                o = [(x["tradingsymbol"], x["transaction_type"], x["quantity"], x["price"], x["product"]) for x in _va_orders("VAL-RTS-IN")]
+                assert o == [("AAA", "SELL", int(1e5 // 48.9), 48.9, "MIS")], o
+                why = {e["symbol"]: e["reason"] for e in a.day_log if e["outcome"] == "skip"}
+                assert {k: why[k] for k in ("BBB", "CCC", "DDD")} == {"BBB": "held_by_other_agent", "CCC": "locked_upper", "DDD": "not_mis"}, why
+                m = a.positions()[0].meta
+                assert (m["day_after_ex"], m["ex_date"], m["open_px"], m["fill_vs_open_bps"]) == (2, "2026-11-11", 50.0, -220.0), m
+                import agents.strategy_agents as _sa_r
+                with _patch.dict(_sa_r.ALL_AGENTS, {"rights_short": a}):
+                    assert "AAA" in _sa_r.ALL_AGENTS["bld_promoted"]._held_syms(), "the builder leaves it alone"
+                clock.t = _va_at(_D_va, 15, 15, 0)
+                assert asyncio.run(a.exit()) == {"closed": 1, "open": 0} and _va_row("AAA")["quantity"] == 0
+                r = [t for t in _perf_va.trades if t["strategy"] == "rights_short"]
+                assert len(r) == 1 and (r[0]["entry"], r[0]["exit"]) == (48.9, 47.1) and r[0]["net"] > 0
+                for bad in ("no_data:nse_stale", "no_data:ca_stale"):
+                    clock.t, a._day = _va_at(_D_va, 9, 15, 5), {}
+                    with _patch.object(_rts, "load_day", lambda d: bad):
+                        assert asyncio.run(a.enter()) == {"entered": 0, "skipped": bad}
+                settings.trading_mode, a._day = "LIVE", {}
+                assert asyncio.run(a.enter())["skipped"] == "live_mode_refused"
+            finally:
+                settings.trading_mode = "PAPER"
+                settings.validated_rights_short_enabled = was
+    k = settings.validated_rights_short_notional_scale
+    assert (ag.max_gross(), ag.daily_loss_limit(), ag.dd_limit()) == (1_000_000 * k, 28_000 * k, 95_000 * k)
+
+
+def t_rts_reads_the_stored_files():
+    import gzip
+    import json
+    import tempfile
+    import builder_data as BD
+    import pandas as pd
+    today, ds_ = date(2026, 11, 13), []
+    x = today
+    while len(ds_) < _rts.SESSIONS:
+        x = _vd.previous_trading_day(x)
+        ds_.append(x)
+    ds_.reverse()
+    with tempfile.TemporaryDirectory() as d, _patch.object(BD, "default_root", lambda: Path(d)):
+        b = BD.Builder()
+        f = BD.DeliveryFile(b.root / "nse")
+        f.path.parent.mkdir(parents=True, exist_ok=True)
+
+        def add(x):
+            f.append(BD.ymd(x), pd.DataFrame([{**dict.fromkeys(BD.DELIVERY_COLS, 1), "date": BD.ymd(x), "symbol": "AAA",
+                                               "open": 100.0, "close": 101.0, "turnover_lacs": 600.0}]))
+        for x in ds_[:-1]:
+            add(x)
+        assert _rts.load_day(today) == "no_data:nse_stale"
+        add(ds_[-1])
+        assert _rts.load_day(today) == "no_data:ca_stale"            # no feed at all
+        (b.flow / "raw" / "ca").mkdir(parents=True, exist_ok=True)
+        row = {"symbol": "AAA", "subject": "Rights 1:5 @ Premium Rs 90/-", "exDate": ds_[-2].strftime("%d-%b-%Y")}
+        (b.flow / "raw" / "ca" / "2026Q4.json.gz").write_bytes(gzip.compress(json.dumps([row]).encode()))
+
+        def state(at, status="ok"):
+            b.state_path.write_text(json.dumps({"windows": {"ca:2026Q4": {"status": status, "at": BD.ymd(at)}}}))
+        state(today - timedelta(days=6))
+        assert _rts.load_day(today) == "no_data:ca_stale"
+        state(today, "error:403")
+        assert _rts.load_day(today) == "no_data:ca_stale"
+        state(today - timedelta(days=1))
+        if ds_[0] < date(2026, 10, 1):
+            (b.flow / "raw" / "ca" / "2026Q3.json.gz").write_bytes(gzip.compress(b"[]"))
+        got = _rts.load_day(today)
+    assert _rts.rights_events(*got) == {"AAA": {"day": 2, "ex_date": ds_[-2].isoformat(), "value": 60_000_000}}
+
+
+def t_rts_registered_and_scheduled():
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WNP
+    import agents.validated_base as _vb_r
+    import config as _cfg
+    import platform_scheduler as _ps_r
+    import sebi_compliance as _sc_r
+    a = _ALL["rights_short"]
+    assert isinstance(a, _rts.RightsShortAgent) and _PR["rights_short"] is False and _WNP["rights_short"]
+    assert "rights_short" in _bs_va.VALIDATED_AGENTS and _cfg.Settings.model_fields["validated_rights_short_enabled"].default is False
+    assert _vb_r._agent_of("VAL-RTS-OUT") == "rights_short" and "ALGO-RTS-035" in Path(_sc_r.__file__).read_text()
+    src = Path(_ps_r.__file__).read_text()
+    assert all(f'"rights_short", "{m}"' in src for m in ("prepare", "enter", "exit"))
+    assert src.index('"split_short", "enter"') < src.index('"rights_short", "enter"') < src.index('"ban_short", "enter"')
+    st = a.get_status()
+    assert st["lab_id"] == "RIGHTS_S" and st["live_readiness"]["ready"] is False and a.trail == 0.0
+
+
+run("RIGHTS_S: the day's shares = the study's trades (random dates of every kind), pinned", t_rts_picks_equal_the_study)
+run("RIGHTS_S: off by default; bid entry, guards, ask exit, own tags and limits",       t_rts_short_at_the_bid_cover_at_the_ask)
+run("RIGHTS_S: reads the stored NSE and company-date files; stale = no trades",         t_rts_reads_the_stored_files)
+run("RIGHTS_S: registered (candidate, master flag off), 08:55 / 09:15 / 15:15 jobs",   t_rts_registered_and_scheduled)
+
+
+# ── A90_S intraday short at the end of an IPO's 90-day lock-in (agents/candidate_iposhort.py, REGULAR_BATCH44.md) ──
+import agents.candidate_iposhort as _ips
+
+
+def t_ips_days_equal_the_study():
+    """lock_offset on a calendar with holidays = the study's R-1, R, R+1 for every listing day."""
+    S, rng = _ips.RB44, np.random.default_rng(3)
+    days = [d for d in (date(2022, 1, 3) + timedelta(days=i) for i in range(1500)) if d.weekday() < 5 and rng.random() > 0.05]
+    iso, at, n = [d.isoformat() for d in days], {d: i for i, d in enumerate(days)}, 0
+    prev, nxt = (lambda d: days[at[d] - 1]), (lambda d: days[at[d] + 1])
+    for j in range(60, len(days) - 130):
+        r = S.ends(iso, j).get("A90")
+        got = {i - r: k for i in range(j, j + 110) for k in (_ips.lock_offset(days[j], days[i], prev, nxt),) if k is not None} if r else {}
+        assert got == ({-1: -1, 0: 0, 1: 1} if r else {}), (iso[j], got)
+        n += bool(r)
+        if not r:
+            assert days[j] < _ips.SINCE and all(_ips.lock_offset(days[j], days[i], prev, nxt) is None for i in range(j, j + 110))
+    assert n > 700 and _ips.LAB_FINGERPRINT == "d59f7cb53822aa78198c0959e2f0ad97a6ffc84a", f"the study changed ({_ips.LAB_FINGERPRINT}): bump VERSION, re-pin"
+
+
+def t_ips_reads_the_list_and_the_stored_prices():
+    import tempfile
+    import builder_data as BD
+    import pandas as pd
+    import pead_data as PD
+    today = date(2026, 11, 12)
+    near = next(x for x in (today - timedelta(days=k) for k in range(80, 125)) if _ips.is_trading_day(x)
+                and _ips.lock_offset(x, today, _vd.previous_trading_day, _ips.next_trading_day) == 0)
+    rows = [f"S{i},Some Company,EQ,03-MAY-1995,10,1,INE{i:06d},10" for i in range(1100)]
+    rows += [f"{s},New Company,EQ,{near.strftime('%d-%b-%Y').upper()},10,1,INE9{s},10" for s in ("NEWCO", "SMALLCO", "THINCO", "OTHERCO", "OLDCO")]
+    raw = ("SYMBOL,NAME OF COMPANY, SERIES, DATE OF LISTING, PAID UP VALUE, MARKET LOT, ISIN NUMBER, FACE VALUE\n" + "\n".join(rows)).encode()
+    got = _ips.listing_dates(raw)
+    assert len(got) == 1105 and got["NEWCO"] == near and got["S5"] == date(1995, 5, 3)
+    asked = []
+    with tempfile.TemporaryDirectory() as d, _patch.object(BD, "default_root", lambda: Path(d)), \
+            _patch.object(PD, "_http_get", lambda u: asked.append(u) or ("ok", raw)):
+        f = BD.DeliveryFile(BD.Builder().root / "nse")
+        f.path.parent.mkdir(parents=True, exist_ok=True)
+        add = lambda x, v: f.append(BD.ymd(x), pd.DataFrame([{**dict.fromkeys(BD.DELIVERY_COLS, 1), "date": BD.ymd(x), "symbol": s,
+                                                             "open": 100.0, "close": 99.0, "turnover_lacs": t} for s, t in v.items()]))
+        add(_vd.previous_trading_day(near), {"OLDCO": 9000.0})                         # traded before its "listing": not a new share
+        add(near, {"NEWCO": 6000.0, "SMALLCO": 4000.0, "THINCO": 9000.0, "OLDCO": 9000.0})            # lakh: 60, 40 and 90 crore; OTHERCO not in EQ
+        last, x = [], today
+        for _ in range(5):
+            x = _vd.previous_trading_day(x)
+            last.append(x)
+        for x in last[:0:-1]:
+            add(x, {"NEWCO": 700.0, "SMALLCO": 700.0, "THINCO": 100.0, "OTHERCO": 900.0, "OLDCO": 900.0})
+        assert _ips.load_day(today) == "no_data:nse_stale" and not asked             # no request for nothing
+        add(last[0], {"NEWCO": 300.0, "SMALLCO": 700.0, "THINCO": 100.0, "OTHERCO": 900.0, "OLDCO": 900.0})
+        assert _ips.load_day(today) == {"NEWCO": {"day": 0, "ex_date": near.isoformat(), "value": 62_000_000}} and len(asked) == 1
+        for bad in (("error", b"HTTP 403"), ("ok", b"<html>"), ("missing", b"")):
+            with _patch.object(PD, "_http_get", lambda u: bad):
+                assert _ips.load_day(today) == "no_data:listings", bad
+
+
+def t_ips_short_at_the_bid_cover_at_the_ask():
+    """Off = nothing is read; own tags and ledger name; a share the broker refuses is logged; missing data = no trades; LIVE refused."""
+    day = {"AAA": {"day": 0, "ex_date": "2026-08-17", "value": 1}, "DDD": {"day": -1, "ex_date": "2026-08-18", "value": 1}}
+    calls, ref = [], []
+    q, out = {"AAA": _va_q(49.0, 48.9, 49.1, open_=50.0)}, {"AAA": _va_q(47.0, 46.9, 47.1)}
+    ag = _ips.IpoShortAgent()
+    with _va_env(_va_at(_D_va, 9, 15, 5), _VA_PC, lambda ins: {s: (q if ref[0].t.hour < 15 else out)[s] for s in ins if s in q},
+                 agent=ag) as (a, clock):
+        ref.append(clock)
+        was = settings.validated_ipo_short_enabled
+        _bs_va.set_agent_enabled("ipo_short", True)
+        with _patch.object(_ips, "now_ist", clock), _patch.object(_ips, "load_day", lambda d: calls.append("day") or day), \
+                _patch.object(_sps, "mis_list", lambda: {"AAA"}):
+            try:
+                settings.validated_ipo_short_enabled = False
+                assert asyncio.run(a.prepare())["skipped"] == "off" and asyncio.run(a.enter())["skipped"] == "kill_switch" and not calls
+                settings.validated_ipo_short_enabled = True
+                got = asyncio.run(a.prepare()), asyncio.run(a.enter())
+                assert got == ({"prepared": 1}, {"entered": 1, "planned": 1}) and calls == ["day"], (got, list(a.day_log), a.state.errors)
+                o = [(x["tradingsymbol"], x["transaction_type"], x["quantity"], x["price"], x["product"]) for x in _va_orders("VAL-IPO-IN")]
+                assert o == [("AAA", "SELL", int(1e5 // 48.9), 48.9, "MIS")], o
+                assert {e["symbol"]: e["reason"] for e in a.day_log if e["outcome"] == "skip"}["DDD"] == "not_mis"
+                m = a.positions()[0].meta
+                assert (m["day_from_lock_end"], m["ex_date"], m["fill_vs_open_bps"]) == (0, "2026-08-17", -220.0), m
+                import agents.strategy_agents as _sa_i
+                with _patch.dict(_sa_i.ALL_AGENTS, {"ipo_short": a}):
+                    assert "AAA" in _sa_i.ALL_AGENTS["bld_promoted"]._held_syms(), "the builder leaves it alone"
+                clock.t = _va_at(_D_va, 15, 15, 0)
+                assert asyncio.run(a.exit()) == {"closed": 1, "open": 0} and _va_row("AAA")["quantity"] == 0
+                r = [t for t in _perf_va.trades if t["strategy"] == "ipo_short"]
+                assert len(r) == 1 and (r[0]["entry"], r[0]["exit"]) == (48.9, 47.1) and r[0]["net"] > 0
+                for bad in ("no_data:nse_stale", "no_data:listings"):
+                    clock.t, a._day = _va_at(_D_va, 9, 15, 5), {}
+                    with _patch.object(_ips, "load_day", lambda d: bad):
+                        assert asyncio.run(a.enter()) == {"entered": 0, "skipped": bad}
+                settings.trading_mode, a._day = "LIVE", {}
+                assert asyncio.run(a.enter())["skipped"] == "live_mode_refused"
+            finally:
+                settings.trading_mode = "PAPER"
+                settings.validated_ipo_short_enabled = was
+    k = settings.validated_ipo_short_notional_scale
+    assert (ag.max_gross(), ag.daily_loss_limit(), ag.dd_limit()) == (1_000_000 * k, 62_000 * k, 90_000 * k)
+
+
+def t_ips_registered_and_scheduled():
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WNP
+    import agents.validated_base as _vb_i
+    import config as _cfg
+    import platform_scheduler as _ps_i
+    import sebi_compliance as _sc_i
+    a = _ALL["ipo_short"]
+    assert isinstance(a, _ips.IpoShortAgent) and _PR["ipo_short"] is False and _WNP["ipo_short"]
+    assert "ipo_short" in _bs_va.VALIDATED_AGENTS and _cfg.Settings.model_fields["validated_ipo_short_enabled"].default is False
+    assert _vb_i._agent_of("VAL-IPO-OUT") == "ipo_short" and "ALGO-IPO-036" in Path(_sc_i.__file__).read_text()
+    src = Path(_ps_i.__file__).read_text()
+    assert all(f'"ipo_short", "{m}"' in src for m in ("prepare", "enter", "exit"))
+    assert src.index('"rights_short", "enter"') < src.index('"ipo_short", "enter"') < src.index('"ban_short", "enter"')
+    st = a.get_status()
+    assert st["lab_id"] == "A90_S" and st["live_readiness"]["ready"] is False and a.trail == 0.0
+
+
+run("A90_S: the three days = the study's, on a calendar with holidays; pinned",          t_ips_days_equal_the_study)
+run("A90_S: the exchange's listing dates and the stored prices; missing = no trades",   t_ips_reads_the_list_and_the_stored_prices)
+run("A90_S: off by default; bid entry, guards, ask exit, own tags and limits",          t_ips_short_at_the_bid_cover_at_the_ask)
+run("A90_S: registered (candidate, master flag off), 08:55 / 09:15 / 15:15 jobs",       t_ips_registered_and_scheduled)
+
+
 # ── BANIN_S short on a share's first day on the F&O ban list (agents/candidate_banshort.py, REGULAR_BATCH21.md) ──
 import agents.candidate_banshort as _ban
 import stratlab.regular_batch21 as _RB21
@@ -7230,11 +7503,246 @@ def t_sensex_registered_and_off():
             pass
 
 
+import agents.candidate_sensexmove as _XMV
+
+
+def t_xmv_signal_is_the_study_and_causal():
+    """Seen minute by minute, the live signal appears with its bar and equals the study's on the whole day; the size."""
+    import random as _rnd
+    import numpy as _np
+    assert _XMV.LAB_FINGERPRINT == "7dd94ca9c370516a", _XMV.LAB_FINGERPRINT
+    B, r, hits = _XMV.B38, _rnd.Random(38), 0
+    for _ in range(60):
+        px, c = 82_000.0, []
+        for _m in range(375):
+            px *= 1 + r.gauss(0, 0.00035)
+            c.append(px)
+        full = B.sig_i(B.E.Day("SENSEX", "", "", 0, {"c": _np.array(c)}, {}))
+        first = None
+        for m in range(B.FIRST, B.LAST + 1):
+            first = _XMV.signal({j: c[j] for j in range(105, m + 1)})
+            if first:
+                assert first[0] == m
+                break
+        assert first == full, (first, full)
+        hits += bool(full)
+    assert 20 < hits, hits
+    assert [_XMV.buy_qty(a, 20, 10_000) for a in (51, 100, 500, 501, 5)] == [180, 100, 20, 0, 1000]
+    a = _XMV.SensexMoveAgent()
+    assert (a.ENTRY_T, a.EXIT_T) == (_ortime(11, 31), _ortime(15, 15)) and B.FIRST + 555 == 690 and B.OUT + 555 == 915
+
+
+@_ctx_va.contextmanager
+def _xmv_env(now, closes, px, opt="CE"):
+    sym = _sx_sym(opt, 82_700 if opt == "CE" else 81_300)
+    with _stx_env(now, quotes=_sx_quotes(0.0, {sym: px}, []), cls=_XMV.SensexMoveAgent) as (a, clk, p, qfn), \
+            _patch.object(_XMV, "now_ist", side_effect=lambda: clk[0]), \
+            _patch.object(_ORS_vs, "_instruments", side_effect=lambda ex="NFO": _sx_instruments()), \
+            _patch.object(a, "_index_closes", side_effect=lambda n: {m: x for m, x in closes.items() if m < n.hour * 60 + n.minute - 555}):
+        yield a, clk, p, qfn, sym
+
+
+def t_xmv_live_path():
+    """A 0.6 % rise at 12:40: one call bought for at most Rs 10,000 at the ask, never again that day, sold at the bid at 15:15."""
+    up = {m: 82_000.0 if m < 205 else 82_492.0 for m in range(105, 375)}
+    with _xmv_env(_vs_at(_SX_DAY, 11, 30, 5), up, 50.0) as (a, clk, p, qfn, sym):
+        go = lambda: asyncio.run(a.decide_and_enter())
+        assert go()["reason"] == "too_early"
+        for hm in ((11, 31), (12, 0), (12, 40)):                     # 12:40: its bar is still forming
+            clk[0] = _vs_at(_SX_DAY, *hm, 5)
+            assert go()["reason"] == "waiting" and not a.positions()
+        clk[0] = _vs_at(_SX_DAY, 12, 41, 5)
+        assert go()["opened"] == [sym]
+        pos = a.positions()[0]
+        assert (pos.side, pos.qty, pos.entry_px, pos.exchange, pos.meta["signal_at"]) == ("BUY", 180, 51.0, "BFO", "12:40")
+        assert pos.qty * pos.entry_px <= 10_000 and not a.deviations
+        assert go()["reason"] == "already_entered" and asyncio.run(a.check_stops()) == [] and asyncio.run(a.exit_due()) == []
+        clk[0] = _vs_at(_SX_DAY, 15, 15, 0)
+        qfn[0] = _sx_quotes(0.0, {sym: 500.0}, [])
+        assert asyncio.run(a.exit_due()) == [sym] and not a.positions()
+        t = [x for x in p.trades if x["strategy"] == "opt_sensex_move"]
+        assert len(t) == 1 and t[0]["side"] == "BUY" and t[0]["exit"] == 499.0 and 79_000 < t[0]["net"] < 80_640, t
+        assert [o["transaction_type"] for o in _vs_orders("VAL-XMV-B", "VAL-XMV-X")] == ["BUY", "SELL"]
+    # a fall, sold by nobody at 15:15: settled worthless, the loss is the premium and the charges
+    down = {m: 82_000.0 if m < 205 else 81_508.0 for m in range(105, 375)}
+    with _xmv_env(_vs_at(_SX_DAY, 12, 42, 5), down, 50.0, "PE") as (a, clk, p, qfn, sym):
+        assert asyncio.run(a.decide_and_enter())["opened"] == [sym] and a.deviations == {"late_entry": 1}
+        clk[0] = _vs_at(_SX_DAY, 15, 31, 0)
+        with _patch.object(_STX, "nifty_settle_close", side_effect=lambda d, tok=0: 82_000.0):
+            assert asyncio.run(a.settle_due()) == [sym] and not a.positions()
+        assert p.trades[-1]["exit"] == 0.0 and -9_400 < p.trades[-1]["net"] < -9_180, p.trades[-1]
+
+
+def t_xmv_when_nothing_is_bought():
+    up = {m: 82_000.0 if m < 205 else 82_492.0 for m in range(105, 375)}
+    flat = {m: 82_000.0 for m in range(105, 375)}
+    for now, closes, px, want in ((_vs_at(_SX_DAY, 12, 45, 5), up, 50.0, "signal_missed: 12:40"),
+                                  (_vs_at(_SX_DAY, 14, 50, 5), flat, 50.0, "no_signal"),
+                                  (_vs_at(_SX_DAY, 12, 41, 5), up, 600.0, "too_dear"),
+                                  (_vs_at(_SX_DAY, 12, 41, 5), {}, 50.0, "no_data:index_bars"),
+                                  (_vs_at(date(2026, 12, 30), 12, 41, 5), up, 50.0, "not_sensex_expiry_day")):
+        with _xmv_env(now, closes, px) as (a, clk, p, qfn, sym):
+            assert asyncio.run(a.decide_and_enter())["reason"] == want and not a.positions()
+    with _xmv_env(_vs_at(_SX_DAY, 12, 41, 5), up, 50.0) as (a, clk, p, qfn, sym):
+        with _patch.object(settings, "validated_sensex_move_enabled", False):
+            assert asyncio.run(a.decide_and_enter())["reason"] == "kill_switch"
+            a._index_closes.assert_not_called()
+        with _patch.object(settings, "trading_mode", "LIVE"):
+            assert asyncio.run(a.decide_and_enter())["reason"] == "live_mode_refused" and not a.positions()
+
+
+def t_xmv_index_bars_and_registration():
+    """Only completed bars of today are read; the agent is registered, off by default, a candidate, and has its jobs."""
+    import platform_scheduler as _ps
+    import agents.validated_base as _vb
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WHY
+    from kite_client import kite_client as _kc
+    rows = [{"date": datetime(2026, 12, 31, 12, m), "close": 82_000.0 + m} for m in (38, 39, 40)] + \
+           [{"date": datetime(2026, 12, 30, 12, 38), "close": 1.0}]
+    with _patch.object(_kc, "get_instrument_tokens", return_value={}), _patch.object(_kc, "historical_data", return_value=rows) as h:
+        got = _XMV.SensexMoveAgent()._index_closes(_vs_at(_SX_DAY, 12, 40, 5))
+    assert got == {203: 82_038.0, 204: 82_039.0} and h.call_args[0][0] == 265
+    n = "opt_sensex_move"
+    assert n in _ps.OPTION_AGENTS and n in _ps.REG_STRADDLES and _PR[n] is False and "FAILED" in _WHY[n]
+    f = type(settings).model_fields
+    assert f["validated_sensex_move_enabled"].default is False and f["validated_sensex_move_premium"].default == 10_000
+    assert _ALL[n].SETTING == "sensex_move" and _vb._agent_of("VAL-XMV-B") == n and n in _bs_va.VALIDATED_AGENTS
+
+
+run("SENSEX move buyer: the live signal == the study's, minute by minute, and the size", t_xmv_signal_is_the_study_and_causal)
+run("SENSEX move buyer LIVE PATH: one option for Rs 10,000, out 15:15, a worthless one settles", t_xmv_live_path)
+run("SENSEX move buyer: late, no signal, too dear, no data, other days, off, LIVE = nothing bought", t_xmv_when_nothing_is_bought)
+run("SENSEX move buyer: completed bars only; registered and off by default", t_xmv_index_bars_and_registration)
 run("SENSEX straddles (A_1030 / A_1200): live decisions, strike and size == regular_sensex's engine, 300 days",
     t_sensex_equals_the_study)
 run("SENSEX straddles LIVE PATH: BSE quote, BFO legs, stop, 15:15 exit, SENSEX settlement, missing BFO master",
     t_sensex_live_path)
 run("SENSEX straddles: registered, scheduled, default off, PAPER only", t_sensex_registered_and_off)
+
+
+# ── regular batch 33: EXPIRY_WEEK, one NIFTY future held for the week after the monthly expiry (agents/candidate_expiryweek.py) ──
+import agents.candidate_expiryweek as _EXW
+
+_EXW_DAY = date(2027, 1, 25)                    # the monthly expiry: Tuesday the 26th is a holiday
+_EXW_FUT = "NIFTY27FEBFUT"
+
+
+def _exw_master(ex="NFO"):
+    f = lambda s, n, d: {"tradingsymbol": s, "name": n, "instrument_type": "FUT", "segment": "NFO-FUT", "expiry": d, "lot_size": 65}
+    return [f("NIFTY27MARFUT", "NIFTY", date(2027, 3, 30)), f(_EXW_FUT, "NIFTY", date(2027, 2, 23)), f("NIFTY27JANFUT", "NIFTY", _EXW_DAY),
+            f("BANKNIFTY27JANFUT", "BANKNIFTY", _EXW_DAY)]
+
+
+def _exw_quote(px, **kw):
+    return lambda ins: {i.split(":", 1)[1]: {"ltp": px, "open": px, "prev_close": px, "bid": px - 2, "ask": px + 2, "volume": 1000, **kw}
+                        for i in ins if i == "NFO:" + _EXW_FUT}
+
+
+@_ctx_va.contextmanager
+def _exw_env(now, px=25_000.0):
+    async def nap(s):
+        clk[0] += timedelta(seconds=s)
+    with _stx_env(now, quotes=_exw_quote(px), cls=_EXW.ExpiryWeekAgent) as (a, clk, p, qfn), \
+            _patch.object(_EXW, "now_ist", side_effect=lambda: clk[0]), _patch.object(_EXW.asyncio, "sleep", side_effect=nap), \
+            _patch.object(_ORS_vs, "_instruments", side_effect=_exw_master):
+        yield a, clk, p, qfn
+
+
+def t_exw_days_and_contract():
+    """The study's days: in on the day the near future expires (here moved by a holiday), out 7 calendar days later or the next session."""
+    assert _EXW.LAB_FINGERPRINT == "ac9d09dab1f22eae", _EXW.LAB_FINGERPRINT
+    assert _EXW.exit_day(_EXW_DAY) == date(2027, 2, 1) and _EXW.exit_day(date(2026, 12, 29)) == date(2027, 1, 5)
+    assert _EXW.exit_day(date(2027, 1, 19)) == date(2027, 1, 27), "a holiday: the next session"
+    with _patch.object(_ORS_vs, "_instruments", side_effect=_exw_master):
+        yes, c = _EXW.contracts(_EXW_DAY)
+        assert yes and c["tradingsymbol"] == _EXW_FUT
+        assert [_EXW.contracts(d)[0] for d in (date(2027, 1, 22), date(2027, 1, 27), date(2027, 2, 23))] == [False, False, True]
+
+
+def t_exw_live_path():
+    """Bought at the ask on the expiry morning, kept overnight and through a restart, sold at the bid a week later; futures costs."""
+    import costs as _costs
+    with _exw_env(_vs_at(_EXW_DAY, 9, 14, 50)) as (a, clk, p, qfn):
+        go = lambda: asyncio.run(a.enter())
+        assert go()["reason"] == "too_early" and not a.positions()
+        clk[0] = _vs_at(_EXW_DAY, 9, 15, 5)
+        assert go()["opened"] == [_EXW_FUT] and go()["reason"] == "already_entered"
+        pos = a.positions()[0]
+        assert (pos.side, pos.qty, pos.entry_px, pos.exchange, pos.product, pos.overnight) == ("BUY", 65, 25_002.0, "NFO", "NRML", True)
+        assert pos.meta == {"entry_day": "2027-01-25", "exit_due": "2027-02-01", "expiry": "2027-02-23", "lot": 65} and not a.deviations
+        assert a.overnight_holdings() == {(_EXW_FUT, "NRML"): 65}, "the 15:15 square-off must leave it alone"
+        for d in (_EXW_DAY, date(2027, 1, 27), date(2027, 1, 29)):
+            clk[0] = _vs_at(d, 15, 1, 0)
+            assert asyncio.run(a.settle_due()) == [] and asyncio.run(a.exit_due()) == []
+        b = _EXW.ExpiryWeekAgent()
+        b.import_book(a.export_book(), set(), stale=True)
+        assert [x.oid for x in b.positions()] == [pos.oid]
+        clk[0], qfn[0] = _vs_at(date(2027, 2, 1), 9, 15, 5), _exw_quote(25_300.0)
+        assert asyncio.run(a.exit_due()) == [_EXW_FUT] and not a.positions() and not a.deviations
+        t = p.trades[-1]
+        cost = _costs.round_trip_cost(25_002.0 * 65, 25_298.0 * 65, "future")
+        assert t["exit"] == 25_298.0 and abs(t["net"] - (296.0 * 65 - cost)) < 1.0 and 500 < cost < 2_000, (t, cost)
+        assert [o["transaction_type"] for o in _vs_orders("VAL-EXW-IN", "VAL-EXW-OUT")] == ["BUY", "SELL"]
+
+
+def t_exw_missed_and_late():
+    """No price = no trade or a later exit; a future that reached its own expiry settles; a restart buys late only until 09:25."""
+    with _exw_env(_vs_at(_EXW_DAY, 9, 15, 5)) as (a, clk, p, qfn):
+        good, qfn[0] = qfn[0], lambda ins: {}
+        assert asyncio.run(a.enter())["reason"] == "no_data:future_quote" and not a.positions()
+        assert clk[0] < _vs_at(_EXW_DAY, 9, 25, 0)
+    with _exw_env(_vs_at(_EXW_DAY, 9, 20, 0)) as (a, clk, p, qfn):
+        assert asyncio.run(a.catch_up(clk[0]))["entry"]["opened"] == [_EXW_FUT] and a.deviations == {"late_entry": 1}
+        good, qfn[0] = qfn[0], lambda ins: {}
+        clk[0] = _vs_at(date(2027, 2, 1), 9, 15, 5)
+        assert asyncio.run(a.exit_due()) == [] and a.positions()
+        clk[0], qfn[0] = _vs_at(date(2027, 2, 2), 15, 1, 0), good
+        assert asyncio.run(a.settle_due()) == [_EXW_FUT] and p.trades[-1]["exit_kind"] == "late_exit"
+    with _exw_env(_vs_at(_EXW_DAY, 9, 15, 5)) as (a, clk, p, qfn):
+        assert asyncio.run(a.enter())["opened"]
+        clk[0] = _vs_at(date(2027, 2, 24), 9, 15, 5)
+        assert asyncio.run(a.exit_due()) == [], "an expired contract is not sold"
+        with _patch.object(_STX, "nifty_settle_close", side_effect=lambda d: 24_000.0 if d == date(2027, 2, 23) else None):
+            assert asyncio.run(a.settle_due()) == [_EXW_FUT] and not a.positions()
+        assert p.trades[-1]["exit"] == 24_000.0 and p.trades[-1]["exit_kind"] == "missed_exit"
+    with _exw_env(_vs_at(_EXW_DAY, 9, 26, 5)) as (a, clk, p, qfn):
+        assert asyncio.run(a.enter())["reason"] == "entry_window_missed" and not a.positions()
+
+
+def t_exw_off_other_days_and_registration():
+    import platform_scheduler as _ps
+    import agents.validated_base as _vb
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WHY
+    from sebi_compliance import sebi_compliance as _sc
+    n, f = "fut_expiry_week", type(settings).model_fields
+    with _exw_env(_vs_at(date(2027, 1, 27), 9, 15, 5)) as (a, clk, p, qfn):
+        assert asyncio.run(a.enter())["reason"] == "not_monthly_expiry_day" and not a.positions()
+    with _exw_env(_vs_at(_EXW_DAY, 9, 15, 5)) as (a, clk, p, qfn):
+        with _patch.object(settings, "validated_expiry_week_enabled", False):
+            assert asyncio.run(a.enter())["reason"] == "kill_switch"
+        with _patch.object(settings, "trading_mode", "LIVE"):
+            assert asyncio.run(a.enter())["reason"] == "live_mode_refused"
+        with _patch.object(_ORS_vs, "_instruments", side_effect=lambda ex="NFO": []):
+            assert asyncio.run(a.enter())["reason"] == "no_contract"
+        assert not a.positions() and asyncio.run(a.enter())["opened"], "none of these used up the day"
+        with _patch.object(settings, "trading_mode", "LIVE"):
+            clk[0] = _vs_at(date(2027, 2, 1), 9, 15, 5)
+            assert asyncio.run(a.exit_due()) == [] and a.positions()
+    ask = lambda lots: _sc.pre_order_check(strategy=n, symbol=_EXW_FUT, exchange="NFO", transaction_type="BUY", quantity=65 * lots,
+                                           order_type="LIMIT", price_at_signal=25_000.0, signal_source="t", regime="n/a", is_future=True)[0]
+    assert ask(1) and not ask(2), "one lot fits the order limit for futures, two do not"
+    assert f["validated_expiry_week_enabled"].default is False and f["validated_expiry_week_lots"].default == 1
+    assert _ALL[n].SETTING == "expiry_week" and _vb._agent_of("VAL-EXW-IN") == n and n in _bs_va.VALIDATED_AGENTS
+    assert n in _ps.OPTION_AGENTS and _PR[n] is False and "did not pass" in _WHY[n]
+    with _patch.object(settings, "validated_expiry_week_lots", 2):
+        assert _ALL[n].dd_limit() == 2 * settings.validated_expiry_week_dd_kill * _ALL[n]._scale()
+    assert 'id="validated_exw"' in open("platform_scheduler.py").read()
+
+
+run("EXPIRY_WEEK: entry and exit day, holidays, the next month's contract; pinned", t_exw_days_and_contract)
+run("EXPIRY_WEEK LIVE PATH: one NIFTY future bought at the ask, held a week, sold at the bid", t_exw_live_path)
+run("EXPIRY_WEEK: no price, a late exit, settlement at its own expiry, no late entry after 09:25", t_exw_missed_and_late)
+run("EXPIRY_WEEK: other days, off, LIVE, one lot only; registered and off by default", t_exw_off_other_days_and_registration)
 
 
 # ── regular batch 9: NK_K2 / NK_K3, strangles held 2 / 3 sessions to expiry (agents/candidate_multistrangle.py) ──
@@ -7753,6 +8261,651 @@ def t_b29_versions_add_up():
     assert 900 < costs.round_trip_cost(24900.0 * 75, 25000.0 * 75, "future") < 1200      # the sale's tax alone is Rs 938
 
 
+def t_b30_futures_carry():
+    """regular_batch30 on made-up prices: contract, scale, lots, size, basis, the reasons to skip, and both sides' money."""
+    import costs
+    from stratlab import regular_batch30 as S
+    row = lambda o, c, lot=100.0, n=5.0, oi=1000.0: {"open": o, "close": c, "settle": c + 1, "contracts": n, "oi": oi, "chg_oi": -300.0, "lot": lot}
+    d0, d1, near, far = 20260428, 20260429, "2026-04-29", "2026-05-26"
+    files = {d0: {"AAA": {near: row(99, 100), far: row(1000, 1010.0)}}, d1: {"AAA": {near: row(99, 100), far: row(1030.0, 1040.0)}}}
+    sig = (d0, 4.0, "AAA", d1, 200.0, 204.0, 203.0)                       # minute prices adjusted for a later 5-for-1 split
+    r, why = S.carry(sig, files, {}, 1000.0, 1020.0, [])
+    assert why is None and r["expiry"] == far and r["next_month"]          # the near one expires on the exit day
+    f0, q = 1000 * 1.01, 1900                                              # basis +1 %, 19 lots of 100 below Rs 20 lakh
+    assert r["q"] == q and abs(r["value"] - f0 * q) < 1e-6 and abs(r["basis"] - .01) < 1e-12
+    e, z = f0 * 1.0005, 1030 * .9995
+    assert abs(r["net"] - ((z - e) * q - costs.round_trip_cost(e * q, z * q, "future"))) < .01
+    e, z = 1000 * 1.0005, 1020 * .9995
+    assert abs(r["share"] - ((z - e) * q - costs.round_trip_cost(e * q, z * q, "equity_cnc"))) < .01
+    assert r["gain"] == r["net"] - r["share"] and r["n2"] > r["n5"] > r["n10"] > r["n15"] and r["opened"]
+    skip = lambda s=sig, f=files, c=1000.0, o=1020.0, b=(), **k: S.carry(s, f, {}, c, o, b, **k)[1]
+    assert skip(b=["AAA"]) == "ban" and skip(b=None) == "no_ban_list" and skip(ex={("AAA", d1)}) == "ex_date"
+    assert skip(c=1100.0) == skip(o=0) == skip(c=0) == "no_scale" and skip(f={}) == "no_contract"
+    def other(**k):
+        return {d0: {"AAA": {far: {**row(1000, 1010.0), **k.get("a", {})}}}, d1: {"AAA": {far: {**row(1030.0, 1040.0), **k.get("b", {})}}}}
+    assert skip(f=other(a={"contracts": 0.0})) == "no_trade" and skip(f=other(b={"lot": 500.0})) == "adjusted"
+    big = {"lot": 5000.0}
+    assert skip(f=other(a=big, b=big)) == "lot_too_big"
+    late, _ = S.carry(sig, other(b={"open": 0.0}), {}, 1000.0, 1020.0, [])   # no opening trade: the settlement price
+    assert not late["opened"] and abs(late["move_fut"] - (1041 / 1010 - 1)) < 1e-12
+    none = {"lot": 0.0}
+    old = other(a=none, b={**none, "oi": 1700.0, "chg_oi": 700.0})           # a file without lots: 1000, 300, 1700, 700 -> 100
+    assert S.lots(old)["AAA", far] == 100 and S.carry(sig, old, S.lots(old), 1000.0, 1020.0, [])[0]["q"] == q
+
+
+def t_b30_verdict():
+    from stratlab import regular_batch30 as S
+    sess = [f"2026-{m:02d}-{d:02d}" for m in range(1, 11) for d in range(1, 21)]
+    def rows(net, share, cost=10.0):
+        out = []
+        for i, s in enumerate(sess):
+            n = net + i % 7
+            out.append({"entry_date": s, "net": n, "share": share, "gain": n - share, "gain10": n - cost - share, "n2": n + 5, "n5": n,
+                        "n10": n - cost, "n15": n - 2 * cost, "value": 1e5, "next_month": i % 2 == 0, "opened": True, "basis": .003,
+                        "open_gap": .003, "move": .001, "move_fut": .001})
+        return out
+    v = S.judge(rows(100, 20), sess)
+    assert v["cheaper"] and v["earns"] and v["t"] > 2.5
+    v = S.judge(rows(-50, -200), sess)
+    assert v["cheaper"] and not v["earns"] and not v["proven"]                # loses less than the share, but loses
+    assert not S.judge(rows(100, 200), sess)["cheaper"] and not S.judge(rows(5, -200, 50), sess)["earns"]
+    late = [r if r["entry_date"] < sess[140] else {**r, "net": -300.0, "gain": -320.0} for r in rows(100, 20)]
+    assert not S.judge(late, sess)["cheaper"] and not S.judge(late, sess)["earns"]           # FINAL loses
+    rep = S.evaluate(rows(100, 20), sess)
+    assert rep["n_trials"] == 351151 and rep["parts"]["final"]["trades"] == 60 and rep["parts"]["next month"]["trades"] == 100
+
+
+def t_b31_classes():
+    from stratlab.regular_batch31 import class_of as c
+    assert c("Buyback", "") == c("Public Announcement - Buyback of Shares", "x") == "buyback" and c("Closure of Buy Back", "") is None
+    assert c("Post Buyback Public Announcement", "") is None and c("Qualified Institutional  Placement", "") == "qip"
+    assert c("Preferential issue", "") == c("Preferential Issue", "") == "pref" and c("Rights Issue", "") is None
+    assert c("Resignation", "Resignation of Mr A as Chief Financial Officer of the company") == "exit"
+    assert c("Resignation", "Resignation of Mr A as Company Secretary and CFO") is None
+    assert c("Resignation", "Resignation of Ms B as Non- Executive Independent Director") is None
+    assert c("Change in Director(s)", "Change in Director(s) of the company") is None
+    assert c("Change in Director(s)", "Mr A has ceased to be Managing Director") == "exit"
+    assert c("Resignation of Statutory Auditor", "") == "exit" and c("Change in Auditors", "") is None
+    k = "Analysts/Institutional Investor Meet/Con. Call Updates"
+    assert c(k, "has informed the Exchange about Schedule of meet") == "meet" and c(k, "about Link of Recording") is None
+    assert c(k, "about Transcript") is None and c("Credit Rating", "CARE has upgraded the rating") == "rate_up"
+    assert c("Credit Rating", "Downgrade of Credit Rating") == "rate_dn" and c("Credit Rating", "about Credit Rating") is None
+    assert c("Credit Rating", "long term upgraded, short term downgraded") is None
+
+
+def t_b31_events_and_trades():
+    import datetime as _dt
+    import numpy as _np
+    from stratlab import regular_batch25 as B, regular_batch31 as S
+    W = S.P.WARM
+    T = W + 90
+    days, d = [], _dt.date(2020, 1, 1)
+    while len(days) < T:
+        if d.weekday() < 5:
+            days.append(d.isoformat())
+        d += _dt.timedelta(1)
+    n = 6
+    o = _np.full((n, T), 100.0)
+    o[0, W + 25:] = 110.0
+    A = {"o": o, "c": o.copy(), "h": o + 1, "l": o - 1, "v": _np.full((n, T), 1e7)}
+    names = [f"S{i}" for i in range(n)]
+    sym = {s: i for i, s in enumerate(names)}
+    lists = {x[:7]: _np.arange(5) for x in days}                                  # company 5 is not in the LIST
+    z = B.day0(days)
+    j = W + 21
+    at = lambda i, k, m, c: (names[i], "", int(z[k]) + m, c, False)
+    mine = B.Book([at(0, j - 1, 600, "qip"), at(0, j + 9, 600, "qip"),             # the second within 60 days does not count
+                   at(1, j, 539, "qip"), at(2, j, 540, "qip"),                     # 08:59 -> today, 09:00 -> tomorrow
+                   at(3, j - 1, 700, "qip"), at(5, j - 1, 700, "qip"),
+                   at(0, j - 1, 600, "meet"), at(1, j - 1, 600, "meet"), at(2, j - 1, 600, "meet")], sym, {})
+    book = B.Book([at(3, j - 1, 800, "R"), at(1, j - 6, 800, "R")], sym, {})       # 3: results the same day, 1: results a week ago
+    soon = {2: [(int(z[j - 3]), int(z[j + 5]))], 0: [(int(z[j + 2]), int(z[j + 5]))]}   # 0: called only later, unknown then
+    ev = S.events(days, names, A, lists, mine, book, soon)
+    assert {k: sorted(i for i, _ in v) for k, v in ev["qip"].items()} == {j: [0, 1], j + 1: [2]}
+    assert {k: [i for i, _ in v] for k, v in ev["meet"].items()} == {j: [0]}
+    tr = S.trades(days, names, A, o * _np.nan, lists, ev, [set()] * T)
+    assert set(tr) == set(S.RULES) and "NEWS_UP_5" in B.RULES and B.VARIANTS == tuple(B.RULES)      # batch 25 is left as it was
+    a = [t for t in tr["QIP_5"] if t["co"] == 0]
+    assert len(a) == 1 and a[0]["entry_date"] == days[j] and a[0]["exit_date"] == days[j + 5]
+    assert a[0]["net_raw"] > 9000 and a[0]["net"] < a[0]["net_raw"]                # the LIST's own rise is taken off
+    assert not tr["EXIT_5_S"]
+
+
+run("regular batch 30: attn_on in the share's future: contract, scale, lots, money, skipped trades", t_b30_futures_carry)
+def t_b32_roll():
+    import numpy as _np
+    from stratlab import regular_batch32 as S
+    T, n = S.P.WARM + 160, 60
+    days = [str(_np.datetime64("2020-01-01") + k) for k in range(T)]
+    names = [f"S{i:02d}" for i in range(n)]
+    sym = {s: i for i, s in enumerate(names)}
+    js = list(range(S.P.WARM + 1, S.P.WARM + 130, 21))
+    eves = [(days[j - 1], days[j]) for j in js]
+    o = _np.full((n, T), 100.0)
+    c = o.copy()
+    x = js[4]
+    c[:, x - 1] = 100 + _np.arange(n) - 30.0                                        # company 59 rose most, 0 fell most
+    o[59, x + 1:] = 110.0
+    hot = {0, 1, 30, 58, 59}
+    def oi(d):
+        k = [e for e, _ in eves].index(d)
+        if k == 6:
+            return {s: (1.0, 2.0) for s in names}, "2099-01-01"                       # the file's contract expires on another day
+        return {s: ((10.0 if k == 4 and i in hot else 50.0 + i / 100), 100.0) for s, i in sym.items()}, eves[k][1]
+    g = S.signals(eves, days, c, sym, oi)
+    assert min(g) == js[3] and js[6] not in g                                       # three expiries of history first
+    assert set(g[x]["up"]) >= {58, 59} and set(g[x]["dn"]) >= {0, 1} and 30 not in g[x]["up"] + g[x]["dn"]
+    assert max(len(v[k]) for v in g.values() for k in v) <= S.PER_MONTH
+    A = {"o": o, "c": c}
+    lists = {d[:7]: _np.arange(n) for d in days}
+    tr = S.trades(days, names, A, o * _np.nan, lists, {x: {"up": [59], "dn": [59]}})
+    u, d = tr["ROLL_UP_5"][0], tr["ROLL_DN_5_S"][0]
+    assert u["entry_date"] == days[x] and u["exit_date"] == days[x + 5] and u["net_raw"] > 9000 and d["net"] < -9000
+
+
+def t_b32_cash_carry():
+    from stratlab import regular_batch32 as S
+    p = S.carry_profit(1000.0, 1010.0)
+    assert 5.0 < p < 7.5 and S.carry_profit(1000.0, 1000.0) < -2.5                    # 1 % apart: 0.25-0.5 % goes to costs
+    r = lambda c, k=500: {"close": c, "contracts": k, "open": c, "settle": c, "oi": 1, "chg_oi": 0, "lot": 1}
+    files = {"20260601": {"A": {"2026-06-30": r(1010.0)}, "B": {"2026-06-30": r(1003.0)}, "C": {"2026-06-30": r(1010.0, 5)}},
+             "20260602": {"A": {"2026-06-30": r(1012.0)}}, "20260630": {"A": {"2026-06-30": r(1012.0)}}}
+    rows, best = S.cash_carry(files, lambda d: {"A": 1000.0, "B": 1000.0, "C": 1000.0})
+    assert not rows and len(best) == 2                       # 1 % apart is worth less than 12 % a year; the last day is the expiry
+    rows, best = S.cash_carry({k: {"A": {"2026-06-30": r(1020.0)}} for k in files}, lambda d: {"A": 1000.0})
+    assert [(x["day"], x["symbol"], x["days"]) for x in rows] == [("2026-06-01", "A", 29)] and len(best) == 2
+    many = [{"day": f"2026-0{m}-01", "symbol": str(k), "expiry": f"2026-0{m}-28", "yearly": .5, "pct": .02} for m in range(1, 7) for k in range(15)]
+    v = S.carry_verdict(many, [("2026-06-30", .2)])
+    assert v["taken"] == 60 and abs(v["pct_a_year"] - 4.0) < .01 and not v["passes"]
+
+
+run("regular batch 31: the class of a filing is read from its kind and text", t_b31_classes)
+def t_b33_expiry_week():
+    from stratlab import regular_batch33 as S
+    day = lambda k: {f"S{i:03d}": (100.0 * (k if i < 50 else 9) * (2 if i == 3 and k > 1 else 1), 1e6 - i) for i in range(80)}
+    pairs = [("2006-01-25", "2006-02-02"), ("2006-02-23", "2006-03-02")]
+    book = {"2006-01-25": day(1), "2006-02-02": day(1), "2006-02-23": day(1), "2006-03-02": day(1.02)}
+    t = S.trades(pairs, book.get)
+    assert len(t) == 1 and t[0][:2] == pairs[1] and abs(t[0][2] - 0.02) < 1e-9 and t[0][3] == 49       # the split share is left out
+    days = [f"{y}-{m:02d}-20" for y in range(2005, 2012) for m in range(1, 13)]
+    r = lambda f: [(d, d, f(d, k), 50) for k, d in enumerate(days)]
+    assert S.verdict(r(lambda d, k: 0.012 + (k % 3 - 1) * .01))["passes"]
+    assert not S.verdict(r(lambda d, k: 0.0035 + (k % 3 - 1) * .001))["passes"]                      # only the drift and the costs
+    assert not S.verdict(r(lambda d, k: (0.03 if d < S.MIDDLE else 0.001) + (k % 3 - 1) * .001))["passes"]   # one half only
+    assert not S.verdict(r(lambda d, k: 0.006 + (k % 3 - 1) * .08))["passes"]                        # too noisy
+
+
+run("regular batch 32: the rollover signal, its months and its trades", t_b32_roll)
+def t_b34_borrowed():
+    import os as _os, tempfile as _tf, zipfile as _zf
+    import numpy as _np
+    from stratlab import regular_batch34 as S
+    with _tf.TemporaryDirectory() as d:
+        f = _os.path.join(d, "a.zip")
+        with _zf.ZipFile(f, "w") as z:
+            z.writestr("a/", "")                                                     # some archives begin with a folder
+            z.writestr("a/a.csv", "SEBI REPORT,,,\n1,Total,99,\nSymbol,Name,Qty,Amt\nAAA,A LTD,10,2.5\nBBB,B, CO LTD,10,3\n,,,\n * Figures are rounded. ,,,\n")
+        assert S.read(f) == {"AAA": 2.5e5, "BBB": 3e5}
+    W, n = S.P.WARM, 30
+    T = W + 80
+    days = [str(_np.datetime64("2020-01-01") + k) for k in range(T)]
+    names = [f"S{i:02d}" for i in range(n)]
+    sym = {s: i for i, s in enumerate(names)}
+    c = _np.full((n, T), 100.0)
+    w = [W + 5 * k for k in range(8)]
+    c[7, w[5] - 2:] = 80.0                                                           # 7 falls 20 % and its loans shrink; 8 only falls
+    c[8, w[5] - 2:] = 80.0
+    A = {"o": c.copy(), "c": c, "h": c + 1, "l": c - 1, "v": _np.full((n, T), 1e6)}
+    lists = {d[:7]: _np.arange(n - 1) for d in days}                               # 29 is not in the LIST
+    amt = _np.array([[1e6 * (i + 1)] * 8 for i in range(n)])
+    amt[3, 5:] = 9e6                                                                 # 3 borrows more, 4 less
+    amt[4, 5:] = 1e6
+    amt[7, 5:] *= 0.8 * 0.5
+    amt[8, 5:] *= 0.8
+    reps = [(days[e], {names[i]: amt[i, k] for i in range(n)}) for k, e in enumerate(w)]
+    ev = S.events(days, names, A, lists, [{3, 28}] * T, sym, reps)
+    j = w[5] + 3                                                                     # the third session after the report
+    assert min(ev["level_low"]) == w[0] + 3 and [i for i, _ in ev["level_low"][w[0] + 3]] == list(range(10))
+    assert [i for i, _ in ev["level_high_fno"][j]] == [28, 3]
+    assert [i for i, _ in ev["inflow_up"][j]] == [3] == [i for i, _ in ev["inflow_up_fno"][j]] and not ev["inflow_up"][w[4] + 3]
+    assert {i for i, _ in ev["inflow_dn"][j]} == {4, 7} and w[3] + 3 in ev["inflow_dn"] and not ev["inflow_dn"][w[3] + 3]
+    assert [i for i, _ in ev["forced"][j]] == [7] and not ev["forced"][w[6] + 3]
+    tr = S.trades(days, names, A, A["o"] * _np.nan, lists, ev, [{3, 28}] * T)
+    assert set(tr) == set(S.RULES) and tr["FORCED_5"][0]["entry_date"] == days[j] and tr["FORCED_5"][0]["exit_date"] == days[j + 5]
+
+
+run("regular batch 33: the week after the expiry: list, split, verdict", t_b33_expiry_week)
+run("regular batch 34: borrowed buying: file, timing, measures, trades", t_b34_borrowed)
+
+
+def t_b35_accounts():
+    import datetime as _dt
+    import numpy as _np
+    from stratlab import regular_batch35 as S
+    tag = lambda k, v, c="FourD": f'<in-bse-fin:{k} contextRef="{c}" decimals="0" unitRef="INR">{v}</in-bse-fin:{k}>'
+    EPS = "BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations"
+
+    def doc(profit, shares=100.0, eps=None, reserves=0.0, cash=None):
+        return (tag("ProfitLossForPeriod", 1, "OneD") + tag("ProfitLossForPeriod", profit) + tag("PaidUpValueOfEquityShareCapital", shares * 10) +
+                tag("FaceValueOfEquityShareCapital", 10) + tag(EPS, profit / shares if eps is None else eps) +
+                tag("ReserveExcludingRevaluationReserves", reserves) + (tag("CashFlowsFromUsedInOperatingActivities", cash, "OneD") if cash else ""))
+    f = S.facts(doc(500, reserves=4000, cash=700))
+    assert (f["profit"], f["shares"], f["reserves"], f["cash"]) == (500, 100, 4000, 700)
+    assert S.facts(doc(500, eps=0.5)) is None and S.facts(doc(-500, eps=5)) is None and S.facts(doc(0, eps=0)) is None and S.facts("") is None
+    assert S.facts(doc(-500))["profit"] == -500
+    plan = [["A", 2020, True, 5, "x/c20.xml"], ["A", 2020, False, 4, "x/s20.xml"], ["A", 2019, False, 1, "x/s19.xml"],
+            ["A", 2021, True, 9, "x/c21.xml"], ["B", 2021, False, 9, "x/BANKING_1.xml"], ["C", 2021, False, 9, "x/none.xml"]]
+    text = {"c20.xml": doc(300), "s20.xml": doc(200), "s19.xml": doc(100), "c21.xml": doc(900)}
+    acc, cnt = S.accounts(plan, lambda x: text.get(x, ""))
+    assert [(r[0], r[1], r[2]["profit"], r[3] and r[3]["profit"]) for r in acc["A"]] == [(1, 2019, 100, None), (4, 2020, 200, 100), (9, 2021, 900, 300)]
+    assert set(acc) == {"A"} and cnt["used"] == 4 and cnt["no document"] == 1 and cnt["asked"] == 5
+    d0, days = _dt.date(2020, 1, 1), []
+    while len(days) < 700:
+        days += [d0.isoformat()] if d0.weekday() < 5 else []
+        d0 += _dt.timedelta(1)
+    n = 30
+    names = [f"S{i:02d}" for i in range(n)]
+    c = _np.full((n, 700), 50.0)                                                     # adjusted prices: half of the printed ones
+    A = {"o": c.copy(), "c": c, "h": c + 1, "l": c - 1, "v": _np.full((n, 700), 1e6)}
+    z = S.B25.day0(days)
+    j = next(j for j in S.firsts(days) if days[j][:7] == "2021-07")
+    assert days[j][:7] != days[j - 1][:7] and all(days[k][5:7] in ("01", "04", "07", "10") for k in S.firsts(days))
+    F = lambda p, res=1000.0, cash=None: {"profit": p, "capital": 1000.0, "face": 10.0, "eps": p / 100, "shares": 100.0, "reserves": res, **({"cash": cash} if cash else {})}
+    acc = {names[i]: [(int(z[j - 20]) + 600, 2021, F(100.0 * (i + 1), 1000.0 * (n - i), 5000.0), F(100.0 * (i + 1) + (50 if i % 2 else -50)))] for i in range(25)}
+    acc[names[24]] = [(int(z[j]), 2021, F(9e5), None)]                               # published on the day itself: not known yet
+    acc[names[23]] = [(int(z[j - 300]), 2019, F(9e5), None)]                         # too old
+    acc[names[0]] = [(int(z[j - 20]), 2021, F(-700.0), F(100.0))]
+    printed = lambda d: {i: 100.0 for i in range(n)}
+    x = S.measures(acc[names[4]], 4, j, z, c, days, printed)
+    assert _np.allclose(x, (500 / 1e4, 500 / 27000, 50 / 1e4, 4500 / 1e4))           # 100 shares x 100 printed
+    c2 = c.copy()
+    c2[4, j - 1] = 25.0                                                              # halved since the filing: so is the market value
+    assert abs(S.measures(acc[names[4]], 4, j, z, c2, days, printed)[0] - 0.1) < 1e-12
+    lists, fno = {d[:7]: _np.arange(n) for d in days}, [{0, 1, 2, 3}] * 700
+    ev, seen = S.events(days, names, A, lists, fno, acc, printed)
+    ids = lambda e: [i for i, _ in ev[e][j]]
+    assert seen[days[j]] == 23 and ids("value_hi") == list(range(22, 2, -1)) and ids("value_lo_fno") == [0, 1, 2, 3]
+    assert ids("roe_hi")[0] == 22 and 0 not in ids("roe_hi") and ids("magic")[0] == 22 and ids("growth_lo_fno") == [0, 1, 3]
+    assert ids("growth_hi") == list(range(2, 23, 2)) and ids("cash_hi")[0] == 1 and len(ids("cash_hi")) == 20
+    tr = S.trades(days, names, A, A["o"] * _np.nan, lists, ev, fno)
+    assert set(tr) == set(S.RULES) and len([t for t in tr["VALUE_HI"] if t["entry_date"] == days[j]]) == 20
+    assert tr["VALUE_HI"][0]["entry_date"] == days[j] and tr["VALUE_HI"][0]["exit_date"] == days[j + 55] and S.HOLD not in S.B25.SLOTS
+    A2 = {**A, "o": A["o"].copy()}
+    A2["o"][:, j + 55] = 55.0                                                        # every share gains 10 %: no excess but the costs
+    raw = S.trades(days, names, A2, A["o"] * _np.nan, lists, ev, fno)
+    fair = S.fair(raw, days, A2, A["o"] * _np.nan, lists, {d: 1.0 + 0.2 * (d >= days[j + 55]) for d in days})
+    f, r = fair["VALUE_HI"][0], raw["VALUE_HI"][0]
+    assert abs(f["net"] - (r["net_raw"] - 0.1 * 50 * r["qty"])) < 0.01 and -1000 < f["net_2x"] < f["net"] < 0
+    s, q = fair["VALUE_LO_S"][0], raw["VALUE_LO_S"][0]
+    assert s["net"] > 9000 > 0 > q["net"] and q["side"] == -1                        # the share rose 10 %, NIFTY 20 %
+
+
+run("regular batch 35: company accounts: filings, timing, measures, trades", t_b35_accounts)
+
+
+def t_b36_pairs():
+    from stratlab import regular_batch36 as S
+    rows = {"d1": (1000, 1010, 1000), "d2": (1020, 1030, 1010), "d3": (104, 105, 103), "d4": None, "d5": (106, 107, 105)}
+    o = S.fund_opens(list(rows), rows.get)
+    assert [round(o[d], 6) for d in ("d1", "d2", "d3", "d5")] == [1000, 1020, 1040, 1060] and "d4" not in o
+    rows["d3"] = (103, 105, 1030)                                                    # the previous close printed without the split
+    assert round(S.fund_opens(list(rows), rows.get)["d3"], 6) == 1030
+    t = {"entry_date": "d1", "exit_date": "d2", "entry": 100.0, "qty": 1000, "net": -2500.0, "net_2x": -2600.0, "gross": -2200.0, "side": -1}
+    p = S.pair(t, o)
+    c = S.costs.round_trip_cost(100020.0, 102000 * 0.9998, "future")
+    assert abs(p["nifty"] - (102000 * 0.9998 - 100020.0 - c)) < 0.01 and abs(p["net"] - (-2500 + p["nifty"])) < 0.011 and t["net"] == -2500.0
+    assert p["net_2x"] < p["net"] and S.pair({**t, "exit_date": "d4"}, o) is None and c > 0
+    days = [str(k) for k in range(100)]
+    ts = [{"entry_date": str(5 * k), "net": 1.0 + k % 2} for k in range(20)]
+    assert S.cluster_t(ts, days, 1) == round(1.5 / (5 / 19) ** 0.5 * 20 ** 0.5, 2) and S.N_STUDY == 7
+
+
+run("regular batch 36: shorts paired with NIFTY: fund prices, second leg, weeks", t_b36_pairs)
+
+
+def t_b37_retest():
+    import numpy as _np
+    from stratlab import regular_batch37 as S
+    assert S.N_STUDY == 67 and len(S.JOBS) == 48 + 5 + 2
+    nan = _np.nan
+    # holes: the last close for signals, the next open for an exit; a vanished share is worth half; before the listing nothing
+    A = {k: _np.full((3, 60), nan) for k in "ohlcv"}
+    for k, x in zip("ohlcv", (10.0, 11.0, 9.0, 10.5, 100.0)):
+        A[k][0], A[k][1, 5:20], A[k][2] = x, x, x
+        A[k][0, 30:33] = nan
+    A["o"][0, 33] = 8.0
+    X = _np.full((3, 60), nan)
+    X[1, 22] = 7.0
+    F, real = S.fill(A, X)
+    assert list(F["o"][0, 30:34]) == [8.0] * 4 and list(F["c"][0, 30:33]) == [10.5] * 3 and F["v"][0, 31] == 0 and not real[0, 31]
+    assert _np.isnan(F["o"][1, 4]) and F["o"][1, 20] == 7.0 and F["c"][1, 22] == 7.0 and F["o"][1, 23] == 3.5 == F["l"][1, 59]
+    # the engines are the earlier studies' own: same trades as regular_swing on a full panel, none off the list
+    rng = _np.random.default_rng(3)
+    T, n = 700, 12
+    c = 100 * _np.exp(_np.cumsum(rng.normal(0.0004, 0.02, (n, T)), axis=1))
+    o = c * (1 + rng.normal(0, 0.004, (n, T)))
+    P = {"o": o, "c": c, "h": _np.maximum(o, c) * 1.006, "l": _np.minimum(o, c) * 0.994, "v": rng.uniform(1, 9, (n, T))}
+    from datetime import date as _d, timedelta as _td
+    days = [str(_d(2013, 1, 1) + _td(days=k)) for k in range(T)]
+    syms, N = [f"S{k:02d}" for k in range(n)], {"o": o[0], "c": c[0], "h": P["h"][0], "l": P["l"][0], "v": P["v"][0]}
+    ok = _np.ones((n, T), bool)
+    for job in ("TURTLE20", "RSI2_MKT", "NIFTYSHOP", "MOMROT", "MOMROT_MKT"):
+        got = S.fills(job, days, syms, P, N, ok)[job]
+        keep, S.RS.sma = S.RS.sma, S.B15.sma
+        try:
+            old = S.RS.run_rule(job.replace("_MKT", ""), days, syms, P, N, job.endswith("_MKT"))
+        finally:
+            S.RS.sma = keep
+        assert old and sorted((syms[i], a, b) for i, a, _p, b, _q in got) == sorted((t["symbol"], t["j0"], t["j1"]) for t in old), job
+    ok[:6] = False
+    for job in S.JOBS:
+        if job != "SHOCK":
+            for v, ts in S.fills(job, days, syms, P, N, ok).items():
+                assert all(t[0] >= 6 and t[1] <= t[3] for t in ts), v
+    assert S.RS.Book is not S.Raw
+    # V20: up 25 % in green sessions, back to the start, never up again: the loser is booked after 250 sessions
+    q = {k: _np.full((1, 700), 100.0) for k in "ohlc"}
+    for z in range(5):
+        q["o"][0, 300 + z], q["c"][0, 300 + z] = 100 + 5 * z, 105 + 5 * z
+    q["c"][0, 305:320] = q["o"][0, 305:320] = 124.0
+    for k in "ohlc":
+        q[k][0, 330:] = 80.0
+    q["h"][0, 300:320] = 125.0
+    q["h"][0, 305:320], q["l"][0, 300:320] = 124.0, 124.0
+    q["l"][0, 320:330] = q["h"][0, 320:330] = q["o"][0, 320:330] = q["c"][0, 320:330] = 101.0
+    keep, S.RS.sma = S.RS.sma, S.B15.sma
+    try:
+        assert S.v20(days, q, _np.ones((1, 700), bool), _np.ones(700, bool)) == [(0, 330, 80.0, 580, 80.0)]
+    finally:
+        S.RS.sma = keep
+    # money: every share up 10 % leaves only the costs
+    up = {k: _np.full((3, 60), 100.0) for k in "ohlcv"}
+    up["o"][:, 20:] = 110.0
+    t = S.money("RSI2", [(0, 10, 100.0, 20, 110.0)], days[:60], syms, up, {days[10][:7]: _np.arange(3)}, _np.ones((3, 60), bool))[0]
+    assert t["net_raw"] > 9000 and -1000 < t["net_2x"] < t["net"] < 0
+    # portfolio: twenty slots, one doubled, the rest of the money idle
+    x = {"j0": 1, "j1": 5, "symbol": "A", "net_raw": 1e5, "entry": 100.0, "qty": 1000}
+    assert abs(S.portfolio([x], 0, 9) - 1.05) < 1e-9 and S.portfolio([x], 2, 9) == 1.0
+
+
+run("regular batch 37: old share rules on the companies of the time: holes, engines, money, slots", t_b37_retest)
+
+
+def t_b38_bursts():
+    import numpy as _np
+    from stratlab import regular_batch38 as S
+    E, M, n = S.E, S.M, 375
+    assert S.N_STUDY == 25 and S.N_LAB == 351257
+    flat = lambda x: {k: _np.full(n, float(x)) for k in "ohlc"}
+    spot, call, put = flat(80000), flat(10), flat(10)
+    t0 = M("12:40")
+    for j in range(20):                                         # the index climbs 0.05 % a minute, the call from 10 to 200
+        for k in "ohlc":
+            spot[k][t0 + j:] = 80000 * (1 + 0.00051 * (j + 1))
+            call[k][t0 + j:] = 10 + 9.5 * (j + 1)
+    d = E.Day("SENSEX", "2026-01-01", "2026-01-01", 0, spot, {(80400, "CE"): call, (79600, "PE"): put, (80200, "CE"): flat(90)})
+    b = S.biggest(d)
+    assert round(b[0], 6) == 20 and b[1:3] == (80400, "CE")
+    m, k, t = S.sig_p(d)
+    assert (m, k, t) == (t0 + 2, 80400, "CE"), (m - t0, k, t)          # 29 is not 3x, 38.5 is
+    hold, stop = S.buy(S.sig_p, False)(d), S.buy(S.sig_p, True)(d)
+    assert hold["net"] > stop["net"] > 0 and hold["exit_m"] == S.OUT and stop["reason"] == "target"
+    assert S.sig_i(d) == (t0 + 4, 80400, "CE") and S.sig_b(d)[0] == t0
+    # nothing later than the signal bar changes it
+    for a in (spot, call, put):
+        for k2 in "ohlc":
+            a[k2][t0 + 5:] = _np.nan
+    assert S.sig_p(d)[0] == t0 + 2 and S.sig_i(d)[0] == t0 + 4
+    r = S.one(S.zero, E.Day("SENSEX", "2026-01-01", "2026-01-01", 0, flat(80000), {(80400, "CE"): flat(10), (79600, "PE"): flat(10)}))
+    assert r["cuts"]["0x"] > r["cuts"]["1x"] == r["net"] > r["cuts"]["3x"] and E.haircut(100) == 1.0
+    # a share: the move, the day's high and the volume are all needed; fills of the stop, the target, the gap through the stop
+    s = {**flat(100), "v": _np.full(n, 10.0)}
+    e = M("13:00")
+    for k in "ohlc":
+        s[k][e:] = 102.0
+    assert S.burst(s) is None
+    s["v"][e - 10:e + 1] = 60.0
+    assert S.burst(s) == (e, 1)
+    s["h"][5] = 103.0
+    assert S.burst(s) is None
+    f = flat(100)
+    f["l"][200] = 98.0
+    assert S.walk(f, 190, 1, 0.01, 0.03) == (100.0, 99.0) and S.walk(f, 190, -1, 0.01, 0.01) == (100.0, 99.0)
+    f["o"][200] = 98.5
+    assert S.walk(f, 190, 1, 0.01, 0.03) == (100.0, 98.5) and S.walk(f, 190, 1, None, None) == (100.0, 100.0)
+    w = S.booked("2026-01-01", (100.0, 102.0), 1, 1000, "equity_mis")
+    assert 1700 < w["net"] < 1950 and w["cuts"]["0x"] > w["net"] > w["cuts"]["3x"]
+
+
+def t_b39_news_minutes():
+    import numpy as _np
+    from stratlab import regular_batch39 as S
+    M, D = S.M, date(2026, 3, 2).toordinal()
+    assert S.N_STUDY == 8 and S.N_LAB == 351282
+    # the first filing of a class uses the day up; results only on a day whose meeting had been called for them
+    row = lambda t, kind, text="", sym="AAA": {"symbol": sym, "an_dt": f"02-Mar-2026 {t}", "exchdisstime": f"02-Mar-2026 {t}", "desc": kind,
+                                               "attchmntText": text}
+    meet = S.called([{"bm_symbol": "AAA", "bm_timestamp": "20-Feb-2026 10:00:00", "bm_date": "02-Mar-2026", "bm_purpose": "Financial Results"},
+                     {"bm_symbol": "BBB", "bm_timestamp": "02-Mar-2026 10:00:00", "bm_date": "02-Mar-2026", "bm_purpose": "Results"}])
+    assert meet == {("AAA", D)}
+    got = S.first_of_day([row("13:10:00", "Bagging/Receiving of orders/contracts"), row("12:05:30", "Outcome of Board Meeting"),
+                          row("11:00:00", "Trading Window"), row("12:05:30", "Outcome of Board Meeting", sym="BBB"),
+                          row("10:00:10", "Press Release", "wins a new order worth Rs 5 crore", "CCC"), row("08:00:00", "Acquisition", sym="DDD"),
+                          row("11:00:00", "Bagging/Receiving of orders/contracts", sym="DDD")], meet)
+    assert got == {"AAA": {D: ("res", M("12:05"))}, "CCC": {D: ("ord", M("10:00"))}, "DDD": {D: ("news", M("08:00"))}}, got
+    b = {k: _np.full(375, 100.0) for k in "ohlc"}
+    m0 = M("12:05")
+    for k in "ohlc":
+        b[k][m0 + 3:] = 102.0
+        b[k][m0 + 30:] = 104.0
+    b["h"] += 0.1
+    b["l"] -= 0.1
+    assert S.trade(b, "res", m0, "RES_GO_H") == (m0 + 6, 1, 102.0, 104.0)
+    assert S.trade(b, "res", m0, "RES_FADE_H") == (m0 + 6, -1, 102.0, 104.0) and S.trade(b, "res", m0, "ORD_GO_H") is None
+    assert abs(S.trade(b, "res", m0, "RES_GO_S")[3] - 104.0) < 1.1 and S.trade(b, "res", m0, "BIG_GO_H") is None
+    assert S.trade(b, "ord", m0, "ORD_NOW_H") == (m0 + 2, 1, 100.0, 104.0)
+    assert S.trade(b, "res", M("14:31"), "RES_GO_H") is None and S.trade(b, "res", M("09:29"), "RES_GO_H") is None
+    later = {k: v.copy() for k, v in b.items()}
+    for k in "ohlc":
+        later[k][m0 + 7:] = 50.0                                                      # the decision never reads what comes after it
+    assert S.trade(later, "res", m0, "RES_GO_H")[:3] == (m0 + 6, 1, 102.0)
+    lock = {k: v.copy() for k, v in b.items()}
+    for k in "ohlc":
+        lock[k][m0 + 6] = 105.0
+    assert S.trade(lock, "res", m0, "RES_GO_H") is None and S.trade(lock, "res", m0, "RES_FADE_H") is not None
+    r = S.booked("2026-03-02", "AAA", "res", (m0 + 6, 1, 102.0, 104.0))
+    assert r["cuts"]["0x"] > r["net"] > r["cuts"]["3x"] and 1_600 < r["net"] < 1_800, r
+    s = S.booked("2026-03-02", "AAA", "res", (m0 + 6, -1, 102.0, 104.0))
+    assert -2_350 < s["net"] < -2_150, s
+    rows = [("2026-03-02", 50 + i, f"S{i:02d}", "RES_GO_H", {"i": i}) for i in range(12)]
+    assert [t["i"] for t in S.pick(rows[::-1])["RES_GO_H"]] == list(range(10))
+
+
+def t_b40_after_the_ex_date():
+    import numpy as _np
+    from stratlab import regular_batch40 as S
+    assert S.N_STUDY == 6 and S.N_LAB == 351290
+    for text, want in (("Interim Dividend - Rs 5.50 Per Share/Special Dividend - Re 1 Per Share", ("div", 6.5, False)),
+                       ("Annual General Meeting/Dividend Rs2/- Per Share", ("div", 2.0, False)), ("Annual General Meeting", (None, 0.0, False)),
+                       ("Buy Back - Tender Offer / Interim Dividend - Re 1/- Per Share", ("buyback", 0.0, False)), ("Bonus 1:1", (None, 0.0, True)),
+                       ("Rights 1:5 @ Premium Rs 90/-", ("rights", 0.0, False)), ("Scheme Of Arrangement", ("demerger", 0.0, False)),
+                       ("Scheme Of Arrangement - Bonus Debentures 1:1", ("demerger", 0.0, False)),
+                       ("Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share", (None, 0.0, True))):
+        assert S.kind_of(text) == want, (text, S.kind_of(text))
+    T, n = S.P.WARM + 40, 4
+    days = [(date(2020, 1, 1) + timedelta(days=i)).isoformat() for i in range(T)]
+    O = _np.full((n, T), 100.0)
+    A = {"o": O, "h": O + 2, "l": O - 2, "c": O.copy(), "v": _np.full((n, T), 9e7)}
+    e = S.P.WARM + 20
+    A["c"][0, e + 1:e + 6] = 98.0                                            # share 0 falls in each of the five sessions after
+    A["c"][1, e - 1] = 104.0                                                 # share 1 rises until the day before its date
+    d = lambda j: date.fromisoformat(days[j]).strftime("%d-%b-%Y")
+    rows = [{"symbol": "S0", "exDate": d(e), "subject": "Dividend - Rs 3 Per Share"}, {"symbol": "S0", "exDate": d(e), "subject": "Dividend - Rs 3 Per Share"},
+            {"symbol": "S1", "exDate": d(e), "subject": "Buyback"}, {"symbol": "S2", "exDate": d(e), "subject": "Dividend - Rs 1.9 Per Share"},
+            {"symbol": "S3", "exDate": d(e), "subject": "Rights 1:5 @ Premium Rs 9/-"}, {"symbol": "S3", "exDate": d(e - 2), "subject": "Bonus 1:1"}]
+    acts, cut = S.actions(rows, {f"S{i}": i for i in range(n)}, {})
+    ev = S.events(days, A, [{i: 100.0 for i in range(n)}] * T, acts, cut)
+    assert ev == {"demerger": [], "buyback": [(e, 1)], "rights": [], "div": [(e, 0)]}, ev
+    lists = {x[:7]: _np.arange(n) for x in days}
+    tr = S.run(days, [f"S{i}" for i in range(n)], A, lists, ev)
+    assert [t["j0"] for t in tr["DIV_S"]] == [e + k for k in range(1, 6)] and all(t["side"] == -1 and 1_550 < t["net"] < 1_700 for t in tr["DIV_S"])
+    b = tr["BUYBACK_RUN"]
+    assert [(t["j0"], t["j1"], t["side"]) for t in b] == [(e - 3, e - 1, 1)] and 3_300 < b[0]["net_raw"] < 3_650, b
+    assert abs(b[0]["net_raw"] - b[0]["net"] - 1_000) < 1                    # the list of four gained 1 % meanwhile
+    w = S.run(days, [f"S{i}" for i in range(n)], A, lists, ev, 0.003)
+    assert all(280 < x["net"] - y["net"] < 310 for x, y in zip(tr["DIV_S"], w["DIV_S"]))
+
+
+def t_b41_pullback():
+    """The owner's chart: 92 -> 605 -> 310, green candles to 338 and 410, 595 at the end."""
+    import numpy as _np
+    from stratlab import regular_batch41 as S
+    E, M = S.E, S.M
+    assert S.N_STUDY == 12 and S.N_LAB == 351296
+    def bars(pts):
+        x = _np.interp(_np.arange(376), [M(t) for t, _p in pts], [p for _t, p in pts])
+        return {"o": x[:-1].copy(), "h": _np.maximum(x[:-1], x[1:]), "l": _np.minimum(x[:-1], x[1:]), "c": x[1:].copy()}
+    call = bars([("09:15", 100), ("12:30", 92), ("12:45", 205), ("13:00", 312), ("13:15", 605), ("13:30", 423), ("13:45", 310), ("14:00", 338),
+                 ("14:15", 410), ("15:00", 447), ("15:15", 595), ("15:29", 600)])
+    spot = {k: _np.full(375, 81500.0) for k in "ohlc"}
+    s = S.signals(call, spot, "SENSEX")
+    mid = (92 + 605) / 2
+    assert M("13:30") < s["D"][0] < M("13:45") and call["c"][s["D"][0]] <= mid + 1 < call["c"][s["D"][0] - 1] + 8, s
+    assert (s["T"][0], s["R"][0]) == (M("13:59"), M("14:14")) and round(s["T"][1]) == 605, s
+    d = E.Day("SENSEX", "2026-01-01", "2026-01-01", 0, spot, {(81500, "CE"): call, (82500, "CE"): {k: v * 1.0 for k, v in call.items()}})
+    g = S.day_signals(d)
+    assert g["T"][:3] == (M("13:59"), 81500, "CE")                              # the strike nearest the index
+    t = S.B38.one(S.trade(g["T"], False), d)
+    assert t["net"] > 60_000 and t["exit_m"] == S.OUT and t["cuts"]["0x"] > t["net"] > t["cuts"]["3x"]
+    low = {k: v.copy() for k, v in call.items()}
+    for k in "ohlc":
+        low[k][M("14:20"):] = 100.0
+    d2 = E.Day("SENSEX", "2026-01-01", "2026-01-01", 0, spot, {(81500, "CE"): low})
+    x = S.B38.one(S.trade(g["T"], True), d2)
+    assert -62_000 < x["net"] < -45_000 or -75_000 < x["net"] < -62_000, x        # half the price, or the worse open of a jump through it
+    cut = {k: v.copy() for k, v in call.items()}
+    for k in "ohlc":
+        cut[k][s["T"][0] + 1:] = _np.nan
+    c = S.signals(cut, spot, "SENSEX")
+    assert c["T"] == s["T"] and c["D"] == s["D"] and "R" not in c                # nothing later is read
+    gone = bars([("09:15", 100), ("12:30", 92), ("13:00", 400), ("13:20", 80), ("15:29", 80)])
+    assert set(S.signals(gone, spot, "SENSEX")) == {"D"}                         # all the way back: the jump is over
+    assert S.signals(bars([("09:15", 100), ("15:29", 250)]), spot, "SENSEX") == {}
+
+
+def t_b42_constructions():
+    import numpy as _np
+    from stratlab import regular_batch42 as S
+    E, M = S.E, S.B38.M
+    assert S.N_STUDY == 12 and S.N_LAB == 351308
+    def bars(pts):
+        x = _np.interp(_np.arange(376), [M(t) for t, _p in pts], [p for _t, p in pts])
+        return {"o": x[:-1].copy(), "h": _np.maximum(x[:-1], x[1:]), "l": _np.minimum(x[:-1], x[1:]), "c": x[1:].copy()}
+    call = bars([("09:15", 100), ("12:30", 92), ("13:00", 312), ("13:15", 605), ("13:45", 310), ("14:00", 338), ("15:15", 595), ("15:29", 600)])
+    far = {k: v * 0.4 for k, v in call.items()}
+    spot = bars([("09:15", 81000), ("12:30", 81000), ("13:15", 81700), ("13:45", 81300), ("14:00", 81350), ("15:15", 81900), ("15:29", 81900)])
+    itm = {k: v + 100 for k, v in call.items()}
+    d = E.Day("SENSEX", "2026-01-01", "2026-01-01", 0, spot, {(81500, "CE"): call, (81900, "CE"): far, (81100, "CE"): itm, (81200, "CE"): itm})
+    d.chain.pop((81200, "CE"))
+    s = S.option_signals(d)
+    assert s["T"] == s["TRD"] and s["T"][:3] == (M("13:59"), 81500, "CE"), s
+    assert S.wing(d, s["T"][0], 81500, "CE") == 81900 and S.wing(d, s["T"][0], 81500, "PE") == 81100
+    i = S.index_signal(d)
+    assert i[:2] == (M("13:59"), 1) and abs(i[3] - 81700) < 1 and i[2] < 81300, i
+    p = S.plans(d)
+    assert set(p) == {"SPR_H", "TRD_H", "TRD_S", "IDX_H", "IDX_S", "FAD_H"} and p["IDX_H"].legs[0].strike == 81100   # 81,350 less 0.25 %
+    r = {v: E.simulate(d, x) for v, x in p.items()}
+    assert r["TRD_H"]["net"] > r["SPR_H"]["net"] > 0 > r["FAD_H"]["net"] >= -115_000, r
+    assert r["SPR_H"]["qty"] == r["TRD_H"]["qty"] and r["TRD_S"]["reason"] == "time" and r["IDX_H"]["net"] > 0
+    down = {**d.spot, "o": d.spot["o"].copy()}
+    down["o"][0] = 82000.0                                                       # the index is below its open: a call is against the day
+    assert "TRD" not in S.option_signals(E.Day("SENSEX", d.day, d.day, 0, down, d.chain))
+    cut = {k: v.copy() for k, v in spot.items()}
+    for k in "ohlc":
+        cut[k][i[0] + 1:] = _np.nan
+    assert S.index_signal(E.Day("SENSEX", d.day, d.day, 0, cut, {})) == i        # nothing later is read
+    flat = {k: _np.full(375, 81000.0) for k in "ohlc"}
+    assert S.index_signal(E.Day("SENSEX", d.day, d.day, 0, flat, {})) is None
+
+
+def t_b43_shares_pullback():
+    import numpy as _np
+    from stratlab import regular_batch43 as S
+    assert S.N_STUDY == 6 and S.N_LAB == 351320
+    T = 170
+    def share(path, e=70):
+        c = _np.concatenate([_np.full(e, 100.0), _np.array(path, float), _np.full(T - e - len(path), float(path[-1]))])
+        v = _np.full(T, 3e7)
+        v[e] = 1.5e8
+        return c, v
+    paths = [[112, 110, 105, 104, 104.3, 109, 111],                 # jump, half back on the 2nd day after (<= 106), turn above yesterday's high
+             [112, 110, 111, 110, 113, 115],                      # never more than a third back, new top after four sessions: a flag
+             [112, 105, 99, 120],                                 # below the price before the jump: void
+             [107, 110]]                                          # no jump of 8 %
+    cv = [share(p) for p in paths]
+    C, V = _np.array([x[0] for x in cv]), _np.array([x[1] for x in cv])
+    F = {"o": C.copy(), "h": C + 0.5, "l": C - 0.5, "c": C, "v": V}
+    ok = _np.ones(C.shape, bool)
+    assert [(k, j) for k, j, _l in S.cases(F, ok, 0)] == [("now", 70), ("half", 72), ("turn", 75)] and S.cases(F, ok, 0)[-1][2] == 104
+    assert [(k, j) for k, j, _l in S.cases(F, ok, 1)] == [("now", 70), ("flag", 74)]
+    assert [(k, j) for k, j, _l in S.cases(F, ok, 2)][:2] == [("now", 70), ("half", 71)] and "turn" not in [x[0] for x in S.cases(F, ok, 2)]
+    assert S.cases(F, ok, 3) == []
+    G = {k: a.copy() for k, a in F.items()}
+    for a in G.values():
+        a[0, 76:] = _np.nan
+    assert S.cases(G, ok, 0) == S.cases(F, ok, 0)                 # nothing later is read
+    C[0, 90:] = 103.0
+    up = _np.zeros(C.shape, bool)
+    f = S.fills(F, ok, ok, up)
+    assert [(x[0], x[1], x[3]) for x in f["TURN_20"]] == [(0, 76, 96)] and [(x[1], x[3]) for x in f["TURN_60"]] == [(76, 136)]
+    assert [(x[1], x[3]) for x in f["TURN_S"]] == [(76, 91)] and [x[0] for x in f["FLAG_20"]] == [1]      # below 104: out at the next open
+    up[0, 76] = True
+    assert S.fills(F, ok, ok, up)["TURN_20"] == []
+
+
+def t_b44_lock_in():
+    import numpy as _np
+    from datetime import date as _d, timedelta as _td
+    from stratlab import regular_batch44 as S
+    assert S.N_STUDY == 6 and S.N_LAB == 351326
+    days, x = [], _d(2020, 1, 1)
+    while x < _d(2025, 6, 1):
+        if x.weekday() < 5:
+            days.append(x.isoformat())
+        x += _td(1)
+    at = days.index
+    e = S.ends(days, at("2024-02-07"))                            # listed on a Wednesday: allotted on Monday 5 February
+    assert {k: days[r] for k, r in e.items()} == {"A30": "2024-03-06", "A90": "2024-05-06", "PRE": "2024-08-05"}, e      # 5 May is a Sunday
+    e = S.ends(days, at("2021-07-23"))                            # the older rules: three sessions, no 90 days, one year
+    assert {k: days[r] for k, r in e.items()} == {"A30": "2021-08-19", "PRE": "2022-07-20"}, e
+    assert days[S.ends(days, at("2021-09-02"))["PRE"]] == "2022-02-28"                                  # 30 August + 6 months
+    assert set(S.ends(days, at("2025-04-10"))) == {"A30"}         # ends beyond the data are left out
+    T = len(days)
+    A = {k: _np.full((2, T), 100.0) for k in "ohlc"}
+    A["v"] = _np.full((2, T), 6e7)
+    A["v"][1] = 1e7                                               # too thin
+    r = S.ends(days, at("2024-02-07"))["A30"]
+    ev = S.signals(days, [(0, at("2024-02-07")), (1, at("2024-02-07"))], A)
+    assert ev["A30_S"] == [(0, r - 1), (0, r), (0, r + 1)] and ev["A30_B"] == [(0, r + 3)]
+    A["v"][0, r + 3:] = 0
+    assert S.signals(days, [(0, at("2024-02-07"))], A)["A30_B"] == [(0, r + 3)]                         # the entry day's volume is not read
+    A["c"][0, r] = 95.0
+    A["h"][0, r - 1] = 104.0
+    t = S.shorts(ev["A30_S"], days, ["X", "Y"], A)
+    assert [q["net"] > 0 for q in t] == [False, True, False] and [q["best_open"] for q in t] == [False, True, True]
+    assert 4_000 < t[1]["net"] < 5_000 and t[1]["side"] == -1 and t[1]["entry_date"] == t[1]["exit_date"] == days[r]
+
+
+run("regular batch 44: the end of the lock-in after an IPO: dates, windows, no look-ahead, shorts", t_b44_lock_in)
+run("regular batch 43: shares: jump, pullback, turn and flag over days, no look-ahead, exits", t_b43_shares_pullback)
+run("regular batch 42: the pullback built as a spread, with the trend, on the index, the other way", t_b42_constructions)
+run("regular batch 41: the pullback after the first jump: signals, no look-ahead, fills", t_b41_pullback)
+run("regular batch 40: after the ex-date: wording, sessions, fills, yardstick", t_b40_after_the_ex_date)
+run("regular batch 39: news during the session: classes, minutes, no look-ahead, fills", t_b39_news_minutes)
+run("regular batch 38: sudden moves later in the day: signals, no look-ahead, fills", t_b38_bursts)
+run("regular batch 32: buy the share, sell its future: profit, first day, slots", t_b32_cash_carry)
+run("regular batch 31: first of its class, no results near, entry at the next open", t_b31_events_and_trades)
+run("regular batch 30: cheaper than the share and earning are two verdicts", t_b30_verdict)
 run("regular batch 29: the futures cover follows the index and never looks ahead", t_b29_cover_follows_the_index)
 run("regular batch 29: every version = the option result + the cover's own money", t_b29_versions_add_up)
 run("regular batch 28: the signals are attn_on's rule on the minute sessions", t_b28_signals_are_attn_ons_rule)

@@ -24,7 +24,8 @@ _DEFAULTS = {"auc_fade": True, "attn_on": True, "vrp_winged": True, "pead_h60": 
              "gap_close": True, "gap_half": True,
              "opt_strangle_k2": True, "opt_strangle_k3": True,
              "opt_sensex_1030": True, "opt_sensex_1200": True,
-             "split_short": True, "ban_short": True}
+             "split_short": True, "rights_short": True, "ipo_short": True, "ban_short": True, "opt_sensex_move": True,
+             "fut_expiry_week": True}
 # removed in the core rebuild; their keys in an existing agent_enables.json are kept on disk untouched but ignored
 LEGACY_AGENTS = ("intraday", "scalping", "swing", "fno")
 # lab-protocol agents (pre-registered DISCOVERY H1/H2 screen + one FINAL look), driven by platform_scheduler jobs
@@ -35,7 +36,8 @@ VALIDATED_AGENTS = ("auc_fade", "attn_on", "vrp_winged", "pead_h60", "vrp_naked"
                     "opt_prem10", "gap_close", "gap_half",
                     "opt_strangle_k2", "opt_strangle_k3",
                     "opt_sensex_1030", "opt_sensex_1200",
-                    "split_short", "ban_short")   # candidates have master flags
+                    "split_short", "rights_short", "ipo_short", "ban_short", "opt_sensex_move",
+                    "fut_expiry_week")   # candidates have master flags
 _FILE = Path(os.getenv("AGENT_ENABLES_FILE")
              or Path(os.getenv("PERFORMANCE_FILE") or Path(__file__).resolve().parent / "data" / "performance.json")
              .with_name("agent_enables.json"))
