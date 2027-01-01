@@ -8323,6 +8323,42 @@ def t_b39_news_minutes():
     assert [t["i"] for t in S.pick(rows[::-1])["RES_GO_H"]] == list(range(10))
 
 
+def t_b40_after_the_ex_date():
+    import numpy as _np
+    from stratlab import regular_batch40 as S
+    assert S.N_STUDY == 6 and S.N_LAB == 351290
+    for text, want in (("Interim Dividend - Rs 5.50 Per Share/Special Dividend - Re 1 Per Share", ("div", 6.5, False)),
+                       ("Annual General Meeting/Dividend Rs2/- Per Share", ("div", 2.0, False)), ("Annual General Meeting", (None, 0.0, False)),
+                       ("Buy Back - Tender Offer / Interim Dividend - Re 1/- Per Share", ("buyback", 0.0, False)), ("Bonus 1:1", (None, 0.0, True)),
+                       ("Rights 1:5 @ Premium Rs 90/-", ("rights", 0.0, False)), ("Scheme Of Arrangement", ("demerger", 0.0, False)),
+                       ("Scheme Of Arrangement - Bonus Debentures 1:1", ("demerger", 0.0, False)),
+                       ("Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share", (None, 0.0, True))):
+        assert S.kind_of(text) == want, (text, S.kind_of(text))
+    T, n = S.P.WARM + 40, 4
+    days = [(date(2020, 1, 1) + timedelta(days=i)).isoformat() for i in range(T)]
+    O = _np.full((n, T), 100.0)
+    A = {"o": O, "h": O + 2, "l": O - 2, "c": O.copy(), "v": _np.full((n, T), 9e7)}
+    e = S.P.WARM + 20
+    A["c"][0, e + 1:e + 6] = 98.0                                            # share 0 falls in each of the five sessions after
+    A["c"][1, e - 1] = 104.0                                                 # share 1 rises until the day before its date
+    d = lambda j: date.fromisoformat(days[j]).strftime("%d-%b-%Y")
+    rows = [{"symbol": "S0", "exDate": d(e), "subject": "Dividend - Rs 3 Per Share"}, {"symbol": "S0", "exDate": d(e), "subject": "Dividend - Rs 3 Per Share"},
+            {"symbol": "S1", "exDate": d(e), "subject": "Buyback"}, {"symbol": "S2", "exDate": d(e), "subject": "Dividend - Rs 1.9 Per Share"},
+            {"symbol": "S3", "exDate": d(e), "subject": "Rights 1:5 @ Premium Rs 9/-"}, {"symbol": "S3", "exDate": d(e - 2), "subject": "Bonus 1:1"}]
+    acts, cut = S.actions(rows, {f"S{i}": i for i in range(n)}, {})
+    ev = S.events(days, A, [{i: 100.0 for i in range(n)}] * T, acts, cut)
+    assert ev == {"demerger": [], "buyback": [(e, 1)], "rights": [], "div": [(e, 0)]}, ev
+    lists = {x[:7]: _np.arange(n) for x in days}
+    tr = S.run(days, [f"S{i}" for i in range(n)], A, lists, ev)
+    assert [t["j0"] for t in tr["DIV_S"]] == [e + k for k in range(1, 6)] and all(t["side"] == -1 and 1_550 < t["net"] < 1_700 for t in tr["DIV_S"])
+    b = tr["BUYBACK_RUN"]
+    assert [(t["j0"], t["j1"], t["side"]) for t in b] == [(e - 3, e - 1, 1)] and 3_300 < b[0]["net_raw"] < 3_650, b
+    assert abs(b[0]["net_raw"] - b[0]["net"] - 1_000) < 1                    # the list of four gained 1 % meanwhile
+    w = S.run(days, [f"S{i}" for i in range(n)], A, lists, ev, 0.003)
+    assert all(280 < x["net"] - y["net"] < 310 for x, y in zip(tr["DIV_S"], w["DIV_S"]))
+
+
+run("regular batch 40: after the ex-date: wording, sessions, fills, yardstick", t_b40_after_the_ex_date)
 run("regular batch 39: news during the session: classes, minutes, no look-ahead, fills", t_b39_news_minutes)
 run("regular batch 38: sudden moves later in the day: signals, no look-ahead, fills", t_b38_bursts)
 run("regular batch 32: buy the share, sell its future: profit, first day, slots", t_b32_cash_carry)
