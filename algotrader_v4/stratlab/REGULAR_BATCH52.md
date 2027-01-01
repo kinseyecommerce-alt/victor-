@@ -20,7 +20,9 @@ files, signals from January 2013 (3-year losers from April 2015) to December 202
   excess comes from 2017 on (positive in every year with trades but 2025), so FINAL is no longer unseen for it.
   Counted as separate panics (41, entry days within 15 calendar days of the one before are one): excess +1.1 % a panic, t 1.8, 25 of 41 up; plain
   +4.0 %, t 2.8, 29 of 41 up, worst -24 % (the fall went on), best +22 %. Entries 0.5 % worse: excess +3.4 L; 1 % worse: -1.0 L.
-  Most of the plain profit is the market's own rebound, which buying the index after a panic would share.
+  Most of the plain profit is the rebound of the 500 shares as a whole. (Corrected after batch 53: the NIFTY future hardly shares it, +0.55 %.)
+- PANIC_WEAK runs as the PAPER agent `panic_buy` (owner's yes, 1 Jan 2027; switched off until they say so). On 95 past days (all 59 panics with
+  enough history and 36 quiet days) the agent's own code picks the same shares as the study.
 - IND_MOM was ahead to 2021 and behind in each year from 2022 to 2026.
 - PANIC_STRONG: what held up on the panic day lagged the rebound. Its reverse (a short) was not registered and is not read out of it.
 - Industry labels: 437 of 500 list shares in 2013, 262 in 2026 (newer companies have none); IND rules compared with labelled shares only.

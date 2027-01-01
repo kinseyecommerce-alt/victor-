@@ -43,7 +43,7 @@ DEADLINES = {"auc_fade": dtime(9, 16), "pead_h60": dtime(9, 16), "vrp_winged": d
              "opt_sensex_1030": dtime(10, 31), "opt_sensex_1200": dtime(12, 1),
              "opt_sensex_move": dtime(14, 49),
              "split_short": dtime(9, 17), "rights_short": dtime(9, 17), "ipo_short": dtime(9, 17), "ban_short": dtime(9, 17),
-             "opt_settle_nifty": dtime(15, 22), "opt_settle_sensex": dtime(15, 22), "fut_expiry_week": dtime(9, 24), "attn_on": dtime(15, 24)}
+             "opt_settle_nifty": dtime(15, 22), "opt_settle_sensex": dtime(15, 22), "fut_expiry_week": dtime(9, 24), "panic_buy": dtime(9, 24), "attn_on": dtime(15, 24)}
 DEFAULT_DEADLINE = dtime(15, 30)
 _lock = threading.Lock()
 _cache: Optional[dict] = None

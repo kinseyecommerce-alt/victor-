@@ -156,6 +156,8 @@ class PlatformScheduler:
         # EXPIRY_WEEK: the NIFTY future bought on the monthly expiry morning and sold a week later (later minutes: an exit without a price)
         self._sched.add_job(self._validated_exw, "cron", hour=9, minute="15,26,40", second=5,
                             day_of_week=VALIDATED_DOW, id="validated_exw", misfire_grace_time=120)
+        self._sched.add_job(self._validated_pan, "cron", hour=9, minute="15,26,40", second=5,
+                            day_of_week=VALIDATED_DOW, id="validated_pan", misfire_grace_time=120)
         # AF2_HALF (gap_half): its half-gap target on completed minute bars, every minute until the 09:30:05 exit
         self._sched.add_job(self._validated_gfh_check, "cron", hour=9, minute="16-29", second=25,
                             day_of_week=VALIDATED_DOW, id="validated_gfh_check", misfire_grace_time=25)
@@ -560,6 +562,7 @@ class PlatformScheduler:
         await self._validated_call("rights_short", "prepare")     # today's list of shares after a rights issue
         await self._validated_call("ipo_short", "prepare")     # today's list of shares at the end of the 90 days
         await self._validated_call("ban_short", "prepare")        # today's new names on the F&O ban list
+        await self._validated_call("panic_buy", "prepare")        # was yesterday a market panic?
 
     async def _validated_open(self) -> None:
         """09:15:05: one quote of the universe; attention exits at the open, then the auction fade enters."""
@@ -609,6 +612,12 @@ class PlatformScheduler:
         if _trading_today():
             await self._validated_call("fut_expiry_week", "exit_due")
             await self._validated_call("fut_expiry_week", "enter")
+
+    async def _validated_pan(self) -> None:
+        """09:15:05: PANIC_WEAK sells the shares due today, then buys the largest fallers when yesterday was a panic."""
+        if _trading_today():
+            await self._validated_call("panic_buy", "exit_due")
+            await self._validated_call("panic_buy", "enter")
 
     async def _validated_gfh_check(self) -> None:
         """09:16:25 .. 09:29:25: AF2_HALF's half-gap target on the completed minute bars."""

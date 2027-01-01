@@ -58,6 +58,7 @@ def test_every_agent_with_one_tested_rule_has_a_reference():
     src = {n: DM.reference(n, a)[1] for n, a in ALL_AGENTS.items()}
     assert [n for n, s in src.items() if not s] == ["bld_promoted",            # not one rule: nothing to compare with
                                                    "opt_sensex_move",         # its study failed: no result to hold it to
+                                                   "panic_buy",               # 41 panics in 14 years: trades of one panic are one bet
                                                    "fut_expiry_week"]         # studied on a basket of shares in percent, no rupee record
     assert sorted(n for n, s in src.items() if s == "lab_risk") == sorted(
         ["auc_fade", "attn_on", "vrp_winged", "pead_h60", "vrp_naked", "opt_ic2510", "opt_wcfri"])

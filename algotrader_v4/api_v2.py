@@ -49,6 +49,7 @@ LABELS = {"auc_fade": "Opening-auction fade", "attn_on": "Attention overnight lo
           "rights_short": "Intraday short for 5 days after a rights issue",
           "ipo_short": "Intraday short when a new listing's 90-day lock-in ends",
           "ban_short": "Intraday short on a share's first day on the F&O ban list",
+          "panic_buy": "Buys the 20 largest fallers after a market panic, 10 sessions",
           "fut_expiry_week": "Holds one NIFTY future for the week after the monthly expiry"}
 READINESS_TARGET = {"auc_fade": 150, "attn_on": 100, "vrp_winged": 26, "pead_h60": None, "vrp_naked": 26,
                     "opt_ic2510": 26, "opt_wcfri": 26, "bld_promoted": 100, "opt_straddle_exp": 26,
@@ -58,7 +59,8 @@ READINESS_TARGET = {"auc_fade": 150, "attn_on": 100, "vrp_winged": 26, "pead_h60
                     "opt_straddle_1030": 26, "opt_straddle_1200": 26, "opt_prem10": 26,
                     "gap_close": 150, "gap_half": 150, "opt_strangle_k2": 26, "opt_strangle_k3": 26,
                     "opt_sensex_1030": 26, "opt_sensex_1200": 26, "split_short": 150, "rights_short": 150, "ipo_short": 150, "ban_short": 150,
-                    "opt_sensex_move": 26, "fut_expiry_week": 26, "opt_settle_nifty": 26, "opt_settle_sensex": 26}
+                    "opt_sensex_move": 26, "fut_expiry_week": 26, "opt_settle_nifty": 26, "opt_settle_sensex": 26,
+                    "panic_buy": 200}
 JOB_PREFIX = {"auc_fade": ("validated_open", "validated_auc_exit", "validated_store", "forward_"),
               "attn_on": ("validated_attn_entry", "validated_open", "validated_store"),
               "vrp_winged": ("validated_vrp_",), "pead_h60": ("validated_pead_",), "vrp_naked": ("validated_vrp_",),
@@ -81,7 +83,7 @@ JOB_PREFIX = {"auc_fade": ("validated_open", "validated_auc_exit", "validated_st
               "rights_short": ("validated_preflight", "validated_open", "validated_gfc_exit"),
               "ipo_short": ("validated_preflight", "validated_open", "validated_gfc_exit"),
               "ban_short": ("validated_preflight", "validated_open", "validated_gfc_exit"),
-              "fut_expiry_week": ("validated_exw",),
+              "fut_expiry_week": ("validated_exw",), "panic_buy": ("validated_pan",),
               "opt_settle_nifty": ("validated_svx_", "validated_vrp_settle"), "opt_settle_sensex": ("validated_svx_", "validated_vrp_settle")}
 
 

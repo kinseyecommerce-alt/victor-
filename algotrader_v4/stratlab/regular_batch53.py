@@ -25,6 +25,8 @@ JUDGE     one observation = one trade (INDREV: one period, return on the money o
           number of sessions (average of all sessions of that part), less the carry (INDREV: nothing to subtract). DISCOVERY = first 70 % of the
           sessions: 60 or more trades, net > 0, EXCESS > 0 in both halves, t of the excess >= 2, PF of the net >= 1.15. Then one FINAL look:
           net > 0 and excess > 0.
+REPAIR    after the first run (commit ef6632f holds the file as it ran): PANIC_NF showed -21 % in ten sessions of 2016, which never happened.
+          The fund's printed OPENING prices are often wrong. Only PANIC_NF uses them; it now takes stratlab/nifty_open.py. No rule changed.
 PRE-REGISTERED: fixed in this file and committed before any result was computed; do not tune to results.
 
     cd algotrader_v4
@@ -41,9 +43,9 @@ import numpy as np
 
 import costs
 
+from . import nifty_open
 from . import regular_batch25 as B25
 from . import regular_batch33 as B33
-from . import regular_batch36 as B36
 from . import regular_batch52 as B52
 from . import regular_momrot_pit as P
 
@@ -179,7 +181,7 @@ def main(argv=None) -> int:
     step, prices, feeds = argv
     days, _names, A, _G, _X, sym, _book, _ex, fno = B25.load(prices, feeds)
     lists = B25.month_lists(days, A)
-    px = adjusted(days, {d: B36.fund_row(os.path.join(prices, d + ".zip")) for d in days})
+    px = nifty_open.levels(days, prices)                   # REPAIR, see the head; was: adjusted(days, {d: B36.fund_row(...)})
     panics = []
     for j in range(P.WARM, len(days)):
         m = lists[days[j][:7]]

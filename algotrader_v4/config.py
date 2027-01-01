@@ -208,6 +208,9 @@ class Settings(BaseSettings):
     validated_expiry_week_enabled: bool = False
     validated_expiry_week_lots: int = 1                 # one lot = about Rs 16-17 lakh of NIFTY; an order above Rs 25 lakh is refused
     validated_expiry_week_dd_kill: float = 200_000.0    # per lot: about one 12 % week, the worst of the study
+    # the 20 largest fallers after a market panic (agents/candidate_panicbuy.py, REGULAR_BATCH52.md): PAPER only, off by default
+    validated_panic_buy_enabled: bool = False
+    validated_panic_buy_dd_kill: float = 500_000.0      # about the worst panic of the study: -24 % of 20 x Rs 1 lakh
     # the settlement average at 15:20 on expiry day (agents/candidate_settle.py, REGULAR_BATCH45.md): PAPER only, off by default
     validated_settle_nifty_enabled: bool = False
     validated_settle_nifty_dd_kill: float = 20_000.0    # ~10 x the worst day of the study's two rules together (-Rs 2.1 k)

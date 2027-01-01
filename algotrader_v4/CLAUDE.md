@@ -574,6 +574,20 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
 - Jobs `validated_svx_<agent>` (15:20-15:22, three times a minute). Tags `VAL-SVN-*`, `VAL-SVX-*`. Settings
   `VALIDATED_SETTLE_NIFTY_ENABLED` / `VALIDATED_SETTLE_SENSEX_ENABLED` (default false), `_DD_KILL` 20,000 each. Tests `t_set_*`.
 
+#### Candidate agent: PANIC_WEAK, the largest fallers after a market panic (`agents/candidate_panicbuy.py`, key `panic_buy`)
+
+- Added 1 Jan 2027 (owner: yes to building it in paper, switched off; 20 shares of Rs 1 lakh): PANIC_WEAK of `stratlab/regular_batch52.py`
+  (`stratlab/REGULAR_BATCH52.md`). Its study did NOT pass: 878 trades in 41 panics, +0.89 % a trade over holding the 500 shares, the early
+  half below zero; the worst panic lost 24 %. About three panics a year.
+- 08:55 `prepare`: when the 500 most traded shares of the month fell 3 % or more on average yesterday, the 20 largest fallers are bought at
+  09:15:05 (ask) and sold ten sessions later at 09:15:05 (bid). CNC, overnight, no stop, 20 places. No seller by 09:25 = not bought; no buyer
+  (lower limit) = the next job or session, `late_exit`.
+- Prices: `nse/delivery.csv.gz` (285 sessions); ETFs out by `pead_data`'s equity list, renamed shares by its symbol changes. Yesterday missing
+  = `no_data:nse_stale`, no trade. `fallers` uses the study's own `the_list` and was compared with it on 95 past days: the same shares.
+- A split or bonus while held: on the ex-date the quantity and buying price are adjusted by opening / last close (`corporate_action_adjusted`).
+- Job `validated_pan` (09:15, 09:26, 09:40: exits, then entry). Tags `VAL-PAN-*`. Settings `VALIDATED_PANIC_BUY_ENABLED` (default false),
+  `_DD_KILL` 500,000. Tests `t_pan_*`. No drift reference: trades of one panic are one bet.
+
 #### Candidate agent: EXPIRY_WEEK, one NIFTY future for the week after the monthly expiry (`agents/candidate_expiryweek.py`, key `fut_expiry_week`)
 
 - Added 1 Jan 2027 (owner: "Build nifty future ideas also"; PAPER, 1 lot): EXPIRY_WEEK of `stratlab/regular_batch33.py`
