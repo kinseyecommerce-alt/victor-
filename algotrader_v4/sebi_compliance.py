@@ -69,6 +69,8 @@ APPROVED_ALGO_IDS: dict[str, str] = {
     "ipo_short": "ALGO-IPO-036",
     "fut_expiry_week": "ALGO-EXW-037",
     "opt_sensex_move": "ALGO-XMV-034",
+    "opt_settle_nifty": "ALGO-SVN-038",
+    "opt_settle_sensex": "ALGO-SVX-039",
 }
 
 _STRATEGY_DISCLOSURES: dict[str, dict] = {

@@ -561,6 +561,19 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
 - Settings `VALIDATED_SPLIT_SHORT_ENABLED` (default false), `_NOTIONAL_SCALE`, `_MAX_GROSS` 10 L, `_DAILY_LOSS_STOP` 40,000,
   `_DD_KILL` 80,000. PAPER only. Tests `t_sps_*`.
 
+#### Candidate agents: the settlement average at 15:20 on expiry day (`agents/candidate_settle.py`, keys `opt_settle_nifty`, `opt_settle_sensex`)
+
+- Added 1 Jan 2027 (owner: yes to "the 3:20 PM expiry-day strategy, paper only, about Rs 5 lakh margin per trade"): SELL_1520 and BUY_1520
+  of `stratlab/regular_batch45.py` (`stratlab/REGULAR_BATCH45.md`). Passed the study on both indices, DSR 0: NOT proven. Data end in
+  May 2026; the settlement rule changed on 3 Aug and back on 7 Dec 2026: compare our average with the exchange's final settlement price.
+- On the index's own expiry day at 15:20:05 the index and its options within 1 % come in ONE quote request. Fair value = the study's model;
+  sell the dearest (at the bid), buy the cheapest (at the ask), at most one of each, only if the study's gap is also there at the touch.
+  Missing index bars or quotes are asked for again until 15:22, with that minute's closes (`late_entry`).
+- Size: one short leg's Rs 5 L margin for both sides. No stop, no 15:15 exit: NOT in `REG_STRADDLES`; `validated_vrp_settle` books the
+  settlement from 15:31 as a normal exit. A sold option has no fixed largest loss.
+- Jobs `validated_svx_<agent>` (15:20-15:22, three times a minute). Tags `VAL-SVN-*`, `VAL-SVX-*`. Settings
+  `VALIDATED_SETTLE_NIFTY_ENABLED` / `VALIDATED_SETTLE_SENSEX_ENABLED` (default false), `_DD_KILL` 20,000 each. Tests `t_set_*`.
+
 #### Candidate agent: EXPIRY_WEEK, one NIFTY future for the week after the monthly expiry (`agents/candidate_expiryweek.py`, key `fut_expiry_week`)
 
 - Added 1 Jan 2027 (owner: "Build nifty future ideas also"; PAPER, 1 lot): EXPIRY_WEEK of `stratlab/regular_batch33.py`

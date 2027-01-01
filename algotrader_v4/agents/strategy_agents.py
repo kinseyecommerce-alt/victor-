@@ -35,6 +35,7 @@ from agents.candidate_multistrangle import StrangleK2Agent, StrangleK3Agent
 from agents.candidate_sensex import Sensex1030Agent, Sensex1200Agent
 from agents.candidate_sensexmove import SensexMoveAgent
 from agents.candidate_expiryweek import ExpiryWeekAgent
+from agents.candidate_settle import SettleNiftyAgent, SettleSensexAgent
 from agents.validated_pead import PeadCandidateAgent
 
 ALL_AGENTS: dict[str, BaseAgent] = {
@@ -64,6 +65,8 @@ ALL_AGENTS: dict[str, BaseAgent] = {
     "opt_sensex_1030": Sensex1030Agent(),          # VALIDATED_SENSEX_1030_ENABLED (default off)
     "opt_sensex_1200": Sensex1200Agent(),          # VALIDATED_SENSEX_1200_ENABLED (default off)
     "opt_sensex_move": SensexMoveAgent(),          # VALIDATED_SENSEX_MOVE_ENABLED (default off)
+    "opt_settle_nifty": SettleNiftyAgent(),        # VALIDATED_SETTLE_NIFTY_ENABLED (default off)
+    "opt_settle_sensex": SettleSensexAgent(),      # VALIDATED_SETTLE_SENSEX_ENABLED (default off)
     "fut_expiry_week": ExpiryWeekAgent(),          # VALIDATED_EXPIRY_WEEK_ENABLED (default off)
     "split_short": SplitShortAgent(),              # VALIDATED_SPLIT_SHORT_ENABLED (default off)
     "rights_short": RightsShortAgent(),            # VALIDATED_RIGHTS_SHORT_ENABLED (default off)
@@ -88,7 +91,8 @@ PROVEN = {"auc_fade": False, "attn_on": False, "vrp_winged": False, "pead_h60": 
           "gap_close": False, "gap_half": False,
           "opt_strangle_k2": False, "opt_strangle_k3": False,
           "opt_sensex_1030": False, "opt_sensex_1200": False,
-          "split_short": False, "rights_short": False, "ipo_short": False, "ban_short": False, "opt_sensex_move": False, "fut_expiry_week": False}
+          "split_short": False, "rights_short": False, "ipo_short": False, "ban_short": False, "opt_sensex_move": False, "fut_expiry_week": False,
+          "opt_settle_nifty": False, "opt_settle_sensex": False}
 WHY_NOT_PROVEN = {
     "auc_fade": "signal and entry use the final 09:15 auction price, which is not known while pre-open orders can "
                 "be placed (not executable as tested); DSR below 0.95 at the current N. Its optional trailing stop "
@@ -163,6 +167,12 @@ WHY_NOT_PROVEN = {
                        "at the lab's N (stratlab/REGULAR_SENSEX.md): not separable from luck",
     "fut_expiry_week": "holds one NIFTY future for the week after the monthly expiry (EXPIRY_WEEK, stratlab/REGULAR_BATCH33.md): did not "
                        "pass, t 1.62 on the unseen years 2005-2011 (2.0 needed); one trade a month, full market risk, no stop",
+    "opt_settle_nifty": "sells the dearest and buys the cheapest NIFTY option against the settlement average at 15:20 on expiry day "
+                       "(SELL_1520 / BUY_1520, stratlab/REGULAR_BATCH45.md): passed the study, but DSR 0 at the lab's N, Rs 600-800 a "
+                       "trade, and untested since the settlement rule changed on 7 Dec 2026",
+    "opt_settle_sensex": "sells the dearest and buys the cheapest SENSEX option against the settlement average at 15:20 on expiry day "
+                       "(SELL_1520 / BUY_1520, stratlab/REGULAR_BATCH45.md): passed the study, but DSR 0 at the lab's N, Rs 600-800 a "
+                       "trade, and untested since the settlement rule changed on 7 Dec 2026",
     "opt_sensex_move": "buys one SENSEX option on expiry day after the index moved 0.25 % in 15 minutes (I_H, "
                        "stratlab/REGULAR_BATCH38.md): FAILED its study's first screen - 66 trades, PF 1.23, a large loss without "
                        "its 3 best trades, and the same rule loses on NIFTY; built at the owner's request to be measured",

@@ -186,6 +186,8 @@ class AgentEnablesRequest(BaseModel):
     opt_sensex_1030: bool | None = None    # VALIDATED_SENSEX_1030_ENABLED
     opt_sensex_1200: bool | None = None    # VALIDATED_SENSEX_1200_ENABLED
     opt_sensex_move: bool | None = None    # VALIDATED_SENSEX_MOVE_ENABLED
+    opt_settle_nifty: bool | None = None    # VALIDATED_SETTLE_NIFTY_ENABLED
+    opt_settle_sensex: bool | None = None    # VALIDATED_SETTLE_SENSEX_ENABLED
     split_short: bool | None = None        # VALIDATED_SPLIT_SHORT_ENABLED
     rights_short: bool | None = None       # VALIDATED_RIGHTS_SHORT_ENABLED
     ipo_short: bool | None = None          # VALIDATED_IPO_SHORT_ENABLED

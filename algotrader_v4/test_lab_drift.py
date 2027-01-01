@@ -61,7 +61,7 @@ def test_every_agent_with_one_tested_rule_has_a_reference():
                                                    "fut_expiry_week"]         # studied on a basket of shares in percent, no rupee record
     assert sorted(n for n, s in src.items() if s == "lab_risk") == sorted(
         ["auc_fade", "attn_on", "vrp_winged", "pead_h60", "vrp_naked", "opt_ic2510", "opt_wcfri"])
-    assert len(NEW_AGENTS) == 21 and all(src[n] == "lab_drift" for n in NEW_AGENTS)
+    assert len(NEW_AGENTS) == 23 and all(src[n] == "lab_drift" for n in NEW_AGENTS)
     assert set(REFS) == {str(ALL_AGENTS[n].LAB_ID) for n in NEW_AGENTS} | SWITCHED        # no entry without an agent
     assert not set(REFS) & set(OLD)                                            # one reference per rule, in one file
 
@@ -84,7 +84,7 @@ def test_the_reference_file_is_consistent():
         assert 0 < r["block_dd"]["p5"] and r["observed_max_dd"] > 0 and r["worst_day"] < 0, k
         assert r["horizon"] <= 726 and r["first"] < r["last"], k
     opt = [k for k, r in REFS.items() if r.get("slip_floor_rs")]
-    assert len(opt) == 15 and all(REFS[k]["fixed_size"] and REFS[k]["ref_slippage_bps"] == 100.0 for k in opt)
+    assert len(opt) == 17 and all(REFS[k]["fixed_size"] and REFS[k]["ref_slippage_bps"] == 100.0 for k in opt)
     assert {k: REFS[k]["bet"] for k in ("NK_K2", "NK_K3", "GF3_8", "SP_D1_5", "AF2_HALF", "BANIN_S")} == {
         "NK_K2": "group", "NK_K3": "group", "GF3_8": "row", "SP_D1_5": "row", "AF2_HALF": "row", "BANIN_S": "row"}
     b = REFS["BANIN_S"]                                  # stratlab/REGULAR_BATCH21.md: 1,919 trades in 3,429 sessions
@@ -94,7 +94,9 @@ def test_the_reference_file_is_consistent():
     k = REFS["RIGHTS_S"]                                 # stratlab/REGULAR_BATCH40.md: 594 trades in 3,455 sessions
     assert (k["trades"], k["sessions"], round(k["net_total"]), k["ref_slippage_bps"]) == (594, 3455, 232099, 15.0)
     assert not b["fixed_size"] and b["worst_day"] == -58034.23 and b["first"] == "2013-01-17"
-    assert all(REFS[k]["bet"] == "day" for k in opt if not k.startswith("NK_"))
+    assert all(REFS[k]["bet"] == "day" for k in opt if not k.startswith("NK_") and not k.endswith("_SETTLE_1520"))
+    assert [(REFS[k]["trades"], round(REFS[k]["net_total"])) for k in ("NIFTY_SETTLE_1520", "SENSEX_SETTLE_1520")] == [
+        (137, 87366), (147, 109214)]                     # stratlab/REGULAR_BATCH45.md, SELL_1520 + BUY_1520
     t = REFS["AUC-FADE-2PCT-RUN_2"]                      # stratlab/REGULAR_BATCH24.md at Rs 1 lakh a trade (the study: Rs 50 lakh)
     assert (t["trades"], t["sessions"], round(t["net_total"] * 50), round(t["observed_max_dd"] * 50)) == (2626, 1200, 32608647, 3362964)
     assert (t["bet"], t["fixed_size"], t["ref_slippage_bps"], t["win_pct"]) == ("row", False, 5.0, 39.9)
@@ -244,6 +246,9 @@ def _files(n_days=60, trades_ok=True):
                                                        "results": [row("RIGHTS_S", rt)]}},
         "b44": {"trades": {"A90_S": ip}, "report": {"sessions": [cal[0], cal[29], 30, cal[20]],
                                                     "results": [row("A90_S", ip)]}},
+        "b45": {"trades": {f"{x} set": {"SELL_1520": opt(i), "BUY_1520": opt(i + 2)} for i, x in enumerate(("NIFTY", "SENSEX"))},
+                "days": {"NIFTY": cal, "SENSEX": cal}, "report": {"results": [
+                    row(f"{x}_SETTLE_1520", opt(i) + opt(i + 2)) for i, x in enumerate(("NIFTY", "SENSEX"))]}},
         "b24": {"rows": tr + [["gap_half", "S0", cal[0], {"RUN_2": {"net": 9e9}}]], "days": [int(d.replace("-", "")) for d in cal[:30]],
                 "report": {"sessions": {"auc_fade": [cal[0], cal[20], cal[29], 30]}, "strategies": {"auc_fade": {"versions": {
                     "RUN_2": {"trades": 90, "net": sum(t[3]["RUN_2"]["net"] for t in tr)}}}}}},
@@ -264,6 +269,8 @@ def test_the_builder_on_made_up_study_files():
     assert (g["trades"], g["sessions"], g["trades_per_session"]) == (90, 30, 3.0) and "slip_floor_rs" not in g
     t = out["AUC-FADE-2PCT-RUN_2"]                       # booked at Rs 50 lakh a trade, kept at Rs 1 lakh
     assert (t["trades"], t["sessions"], t["net_total"], t["first"], t["last"]) == (90, 30, 2250.0, "2024-01-01", "2024-01-30")
+    n = out["NIFTY_SETTLE_1520"]                         # both rules of the index, each trade a bet
+    assert (n["trades"], n["sessions"], n["trades_per_session"]) == (60, 60, 1.0)
     assert out["AF2_HALF"]["trades_per_session"] == 4.8636 and out["AF2_HALF"]["partial"]
     again = B.build(_files(), n_mc=200, log=lambda *_a: None)["strategies"]
     assert again == out                                  # fixed seeds: the same inputs give the same file
