@@ -8279,6 +8279,51 @@ def t_b38_bursts():
     assert 1700 < w["net"] < 1950 and w["cuts"]["0x"] > w["net"] > w["cuts"]["3x"]
 
 
+def t_b39_news_minutes():
+    import numpy as _np
+    from stratlab import regular_batch39 as S
+    M, D = S.M, date(2026, 3, 2).toordinal()
+    assert S.N_STUDY == 8 and S.N_LAB == 351282
+    # the first filing of a class uses the day up; results only on a day whose meeting had been called for them
+    row = lambda t, kind, text="", sym="AAA": {"symbol": sym, "an_dt": f"02-Mar-2026 {t}", "exchdisstime": f"02-Mar-2026 {t}", "desc": kind,
+                                               "attchmntText": text}
+    meet = S.called([{"bm_symbol": "AAA", "bm_timestamp": "20-Feb-2026 10:00:00", "bm_date": "02-Mar-2026", "bm_purpose": "Financial Results"},
+                     {"bm_symbol": "BBB", "bm_timestamp": "02-Mar-2026 10:00:00", "bm_date": "02-Mar-2026", "bm_purpose": "Results"}])
+    assert meet == {("AAA", D)}
+    got = S.first_of_day([row("13:10:00", "Bagging/Receiving of orders/contracts"), row("12:05:30", "Outcome of Board Meeting"),
+                          row("11:00:00", "Trading Window"), row("12:05:30", "Outcome of Board Meeting", sym="BBB"),
+                          row("10:00:10", "Press Release", "wins a new order worth Rs 5 crore", "CCC"), row("08:00:00", "Acquisition", sym="DDD"),
+                          row("11:00:00", "Bagging/Receiving of orders/contracts", sym="DDD")], meet)
+    assert got == {"AAA": {D: ("res", M("12:05"))}, "CCC": {D: ("ord", M("10:00"))}, "DDD": {D: ("news", M("08:00"))}}, got
+    b = {k: _np.full(375, 100.0) for k in "ohlc"}
+    m0 = M("12:05")
+    for k in "ohlc":
+        b[k][m0 + 3:] = 102.0
+        b[k][m0 + 30:] = 104.0
+    b["h"] += 0.1
+    b["l"] -= 0.1
+    assert S.trade(b, "res", m0, "RES_GO_H") == (m0 + 6, 1, 102.0, 104.0)
+    assert S.trade(b, "res", m0, "RES_FADE_H") == (m0 + 6, -1, 102.0, 104.0) and S.trade(b, "res", m0, "ORD_GO_H") is None
+    assert abs(S.trade(b, "res", m0, "RES_GO_S")[3] - 104.0) < 1.1 and S.trade(b, "res", m0, "BIG_GO_H") is None
+    assert S.trade(b, "ord", m0, "ORD_NOW_H") == (m0 + 2, 1, 100.0, 104.0)
+    assert S.trade(b, "res", M("14:31"), "RES_GO_H") is None and S.trade(b, "res", M("09:29"), "RES_GO_H") is None
+    later = {k: v.copy() for k, v in b.items()}
+    for k in "ohlc":
+        later[k][m0 + 7:] = 50.0                                                      # the decision never reads what comes after it
+    assert S.trade(later, "res", m0, "RES_GO_H")[:3] == (m0 + 6, 1, 102.0)
+    lock = {k: v.copy() for k, v in b.items()}
+    for k in "ohlc":
+        lock[k][m0 + 6] = 105.0
+    assert S.trade(lock, "res", m0, "RES_GO_H") is None and S.trade(lock, "res", m0, "RES_FADE_H") is not None
+    r = S.booked("2026-03-02", "AAA", "res", (m0 + 6, 1, 102.0, 104.0))
+    assert r["cuts"]["0x"] > r["net"] > r["cuts"]["3x"] and 1_600 < r["net"] < 1_800, r
+    s = S.booked("2026-03-02", "AAA", "res", (m0 + 6, -1, 102.0, 104.0))
+    assert -2_350 < s["net"] < -2_150, s
+    rows = [("2026-03-02", 50 + i, f"S{i:02d}", "RES_GO_H", {"i": i}) for i in range(12)]
+    assert [t["i"] for t in S.pick(rows[::-1])["RES_GO_H"]] == list(range(10))
+
+
+run("regular batch 39: news during the session: classes, minutes, no look-ahead, fills", t_b39_news_minutes)
 run("regular batch 38: sudden moves later in the day: signals, no look-ahead, fills", t_b38_bursts)
 run("regular batch 32: buy the share, sell its future: profit, first day, slots", t_b32_cash_carry)
 run("regular batch 31: first of its class, no results near, entry at the next open", t_b31_events_and_trades)
