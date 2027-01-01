@@ -33,6 +33,7 @@ Working notes of the daily strategy search. Keep them up to date after every bat
 - batch 49 (one option position per expiry instead of three; 5 versions, none passed; no other choice, order or split of the three).
 - batch 50 (six rules that trade every day: options sold overnight 15:20 to 09:20, NIFTY held overnight, the last half hour with the first half hour / the day; none passed; no other hours, strikes, wings, filters or directions; the overnight sellers belong on the one re-test with real quotes)
 - batch 51 (when not to sell options: VIX jumps, NIFTY's volatility above VIX; 5 trials, none passed; no other jump, window or comparison; not the opposite)
+- batch 52 (shares: 3-year losers, illiquid shares, strongest industries, shares behind their industry's leaders, largest / smallest fallers after a -3 % day; 6 rules, none passed; no other panic size, hold, look-back or count; not the reverse). Also done long ago under other names: SEAS12 = same calendar month, buying 5 sessions before results, low-volatility 30, dividend month, promoter buying, index additions
 
 ## Data and what is of no use
 
