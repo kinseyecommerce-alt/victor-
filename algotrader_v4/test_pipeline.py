@@ -8121,6 +8121,55 @@ def t_b37_retest():
 
 
 run("regular batch 37: old share rules on the companies of the time: holes, engines, money, slots", t_b37_retest)
+
+
+def t_b38_bursts():
+    import numpy as _np
+    from stratlab import regular_batch38 as S
+    E, M, n = S.E, S.M, 375
+    assert S.N_STUDY == 25 and S.N_LAB == 351257
+    flat = lambda x: {k: _np.full(n, float(x)) for k in "ohlc"}
+    spot, call, put = flat(80000), flat(10), flat(10)
+    t0 = M("12:40")
+    for j in range(20):                                         # the index climbs 0.05 % a minute, the call from 10 to 200
+        for k in "ohlc":
+            spot[k][t0 + j:] = 80000 * (1 + 0.00051 * (j + 1))
+            call[k][t0 + j:] = 10 + 9.5 * (j + 1)
+    d = E.Day("SENSEX", "2026-01-01", "2026-01-01", 0, spot, {(80400, "CE"): call, (79600, "PE"): put, (80200, "CE"): flat(90)})
+    b = S.biggest(d)
+    assert round(b[0], 6) == 20 and b[1:3] == (80400, "CE")
+    m, k, t = S.sig_p(d)
+    assert (m, k, t) == (t0 + 2, 80400, "CE"), (m - t0, k, t)          # 29 is not 3x, 38.5 is
+    hold, stop = S.buy(S.sig_p, False)(d), S.buy(S.sig_p, True)(d)
+    assert hold["net"] > stop["net"] > 0 and hold["exit_m"] == S.OUT and stop["reason"] == "target"
+    assert S.sig_i(d) == (t0 + 4, 80400, "CE") and S.sig_b(d)[0] == t0
+    # nothing later than the signal bar changes it
+    for a in (spot, call, put):
+        for k2 in "ohlc":
+            a[k2][t0 + 5:] = _np.nan
+    assert S.sig_p(d)[0] == t0 + 2 and S.sig_i(d)[0] == t0 + 4
+    r = S.one(S.zero, E.Day("SENSEX", "2026-01-01", "2026-01-01", 0, flat(80000), {(80400, "CE"): flat(10), (79600, "PE"): flat(10)}))
+    assert r["cuts"]["0x"] > r["cuts"]["1x"] == r["net"] > r["cuts"]["3x"] and E.haircut(100) == 1.0
+    # a share: the move, the day's high and the volume are all needed; fills of the stop, the target, the gap through the stop
+    s = {**flat(100), "v": _np.full(n, 10.0)}
+    e = M("13:00")
+    for k in "ohlc":
+        s[k][e:] = 102.0
+    assert S.burst(s) is None
+    s["v"][e - 10:e + 1] = 60.0
+    assert S.burst(s) == (e, 1)
+    s["h"][5] = 103.0
+    assert S.burst(s) is None
+    f = flat(100)
+    f["l"][200] = 98.0
+    assert S.walk(f, 190, 1, 0.01, 0.03) == (100.0, 99.0) and S.walk(f, 190, -1, 0.01, 0.01) == (100.0, 99.0)
+    f["o"][200] = 98.5
+    assert S.walk(f, 190, 1, 0.01, 0.03) == (100.0, 98.5) and S.walk(f, 190, 1, None, None) == (100.0, 100.0)
+    w = S.booked("2026-01-01", (100.0, 102.0), 1, 1000, "equity_mis")
+    assert 1700 < w["net"] < 1950 and w["cuts"]["0x"] > w["net"] > w["cuts"]["3x"]
+
+
+run("regular batch 38: sudden moves later in the day: signals, no look-ahead, fills", t_b38_bursts)
 run("regular batch 32: buy the share, sell its future: profit, first day, slots", t_b32_cash_carry)
 run("regular batch 31: first of its class, no results near, entry at the next open", t_b31_events_and_trades)
 run("regular batch 30: cheaper than the share and earning are two verdicts", t_b30_verdict)
