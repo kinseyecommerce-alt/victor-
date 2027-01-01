@@ -8430,6 +8430,42 @@ def t_b42_constructions():
     assert S.index_signal(E.Day("SENSEX", d.day, d.day, 0, flat, {})) is None
 
 
+def t_b43_shares_pullback():
+    import numpy as _np
+    from stratlab import regular_batch43 as S
+    assert S.N_STUDY == 6 and S.N_LAB == 351320
+    T = 170
+    def share(path, e=70):
+        c = _np.concatenate([_np.full(e, 100.0), _np.array(path, float), _np.full(T - e - len(path), float(path[-1]))])
+        v = _np.full(T, 3e7)
+        v[e] = 1.5e8
+        return c, v
+    paths = [[112, 110, 105, 104, 104.3, 109, 111],                 # jump, half back on the 2nd day after (<= 106), turn above yesterday's high
+             [112, 110, 111, 110, 113, 115],                      # never more than a third back, new top after four sessions: a flag
+             [112, 105, 99, 120],                                 # below the price before the jump: void
+             [107, 110]]                                          # no jump of 8 %
+    cv = [share(p) for p in paths]
+    C, V = _np.array([x[0] for x in cv]), _np.array([x[1] for x in cv])
+    F = {"o": C.copy(), "h": C + 0.5, "l": C - 0.5, "c": C, "v": V}
+    ok = _np.ones(C.shape, bool)
+    assert [(k, j) for k, j, _l in S.cases(F, ok, 0)] == [("now", 70), ("half", 72), ("turn", 75)] and S.cases(F, ok, 0)[-1][2] == 104
+    assert [(k, j) for k, j, _l in S.cases(F, ok, 1)] == [("now", 70), ("flag", 74)]
+    assert [(k, j) for k, j, _l in S.cases(F, ok, 2)][:2] == [("now", 70), ("half", 71)] and "turn" not in [x[0] for x in S.cases(F, ok, 2)]
+    assert S.cases(F, ok, 3) == []
+    G = {k: a.copy() for k, a in F.items()}
+    for a in G.values():
+        a[0, 76:] = _np.nan
+    assert S.cases(G, ok, 0) == S.cases(F, ok, 0)                 # nothing later is read
+    C[0, 90:] = 103.0
+    up = _np.zeros(C.shape, bool)
+    f = S.fills(F, ok, ok, up)
+    assert [(x[0], x[1], x[3]) for x in f["TURN_20"]] == [(0, 76, 96)] and [(x[1], x[3]) for x in f["TURN_60"]] == [(76, 136)]
+    assert [(x[1], x[3]) for x in f["TURN_S"]] == [(76, 91)] and [x[0] for x in f["FLAG_20"]] == [1]      # below 104: out at the next open
+    up[0, 76] = True
+    assert S.fills(F, ok, ok, up)["TURN_20"] == []
+
+
+run("regular batch 43: shares: jump, pullback, turn and flag over days, no look-ahead, exits", t_b43_shares_pullback)
 run("regular batch 42: the pullback built as a spread, with the trend, on the index, the other way", t_b42_constructions)
 run("regular batch 41: the pullback after the first jump: signals, no look-ahead, fills", t_b41_pullback)
 run("regular batch 40: after the ex-date: wording, sessions, fills, yardstick", t_b40_after_the_ex_date)
