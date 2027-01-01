@@ -561,6 +561,19 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
 - Settings `VALIDATED_SPLIT_SHORT_ENABLED` (default false), `_NOTIONAL_SCALE`, `_MAX_GROSS` 10 L, `_DAILY_LOSS_STOP` 40,000,
   `_DD_KILL` 80,000. PAPER only. Tests `t_sps_*`.
 
+#### Candidate agent: A90_S intraday short at the end of an IPO's 90-day lock-in (`agents/candidate_iposhort.py`, key `ipo_short`)
+
+- Added 1 Jan 2027 (owner: yes to building it for paper trading, Rs 1 lakh a trade): A90_S of `stratlab/regular_batch44.py`
+  (`stratlab/REGULAR_BATCH44.md`; 744 trades of 259 listings, +Rs 3.02 L, PF 1.44, FINAL 1.35). It passed its frozen tests, DSR 0.06:
+  not proven. The edge needs the opening price (one minute later it is nearly gone); the broker may not allow the shares.
+- Short, MIS, no stop, out 15:15, on the sessions before, of and after allotment + 90 days; allotment = 2 sessions before the listing (3
+  before Dec 2023). First day in EQ with Rs 50 crore traded, last five sessions' mean Rs 5 crore or more.
+- Listing dates: EQUITY_L.csv, one request at 08:55 while switched on (`no_data:listings`); values `nse/delivery.csv.gz`
+  (`no_data:nse_stale`). Pure `lock_offset` / `listing_dates`, `load_day`; fingerprint pinned.
+- Subclass of `SplitShortAgent` (bid entry, ask exit, skips; `not_mis` is a result here); own tags `VAL-IPO-*`.
+- Settings `VALIDATED_IPO_SHORT_ENABLED` (default false), `_NOTIONAL_SCALE`, `_MAX_GROSS` 10 L, `_DAILY_LOSS_STOP` 62,000,
+  `_DD_KILL` 90,000. PAPER only. Tests `t_ips_*`; drift reference `A90_S` in `lab_drift.json`.
+
 #### Candidate agent: RIGHTS_S intraday short after a rights issue (`agents/candidate_rightsshort.py`, key `rights_short`)
 
 - Added 1 Jan 2027 (owner: yes to building it for paper trading, switched off, Rs 1 lakh a trade): RIGHTS_S of

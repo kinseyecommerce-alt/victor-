@@ -28,6 +28,7 @@ from agents.candidate_structures import JadeLizardAgent, WideCondorAgent
 from agents.candidate_gapclose import GapCloseAgent
 from agents.candidate_gaphalf import GapHalfAgent
 from agents.candidate_rightsshort import RightsShortAgent
+from agents.candidate_iposhort import IpoShortAgent
 from agents.candidate_splitshort import SplitShortAgent
 from agents.candidate_banshort import BanShortAgent
 from agents.candidate_multistrangle import StrangleK2Agent, StrangleK3Agent
@@ -64,6 +65,7 @@ ALL_AGENTS: dict[str, BaseAgent] = {
     "opt_sensex_move": SensexMoveAgent(),          # VALIDATED_SENSEX_MOVE_ENABLED (default off)
     "split_short": SplitShortAgent(),              # VALIDATED_SPLIT_SHORT_ENABLED (default off)
     "rights_short": RightsShortAgent(),            # VALIDATED_RIGHTS_SHORT_ENABLED (default off)
+    "ipo_short": IpoShortAgent(),                  # VALIDATED_IPO_SHORT_ENABLED (default off)
     "ban_short": BanShortAgent(),                  # VALIDATED_BAN_SHORT_ENABLED (default off)
 }
 
@@ -84,7 +86,7 @@ PROVEN = {"auc_fade": False, "attn_on": False, "vrp_winged": False, "pead_h60": 
           "gap_close": False, "gap_half": False,
           "opt_strangle_k2": False, "opt_strangle_k3": False,
           "opt_sensex_1030": False, "opt_sensex_1200": False,
-          "split_short": False, "rights_short": False, "ban_short": False, "opt_sensex_move": False}
+          "split_short": False, "rights_short": False, "ipo_short": False, "ban_short": False, "opt_sensex_move": False}
 WHY_NOT_PROVEN = {
     "auc_fade": "signal and entry use the final 09:15 auction price, which is not known while pre-open orders can "
                 "be placed (not executable as tested); DSR below 0.95 at the current N. Its optional trailing stop "
@@ -164,6 +166,9 @@ WHY_NOT_PROVEN = {
                    "stratlab/REGULAR_BATCH17.md: 2,273 trades 2013-2026 on daily bars, PF 1.68, FINAL PF 1.84) but DSR 0 at the "
                    "lab's N, the idea was found in the same data it was tested on, and the profit sits in small companies "
                    "whose real fills are unknown: not separable from luck",
+    "ipo_short": "shorts a young listing intraday on the three sessions around the end of the anchors' 90-day lock-in (A90_S, "
+                 "stratlab/REGULAR_BATCH44.md): 744 trades, PF 1.44, FINAL 1.35, but DSR 0.06 and most of the profit came from opens that were "
+                 "the day's best price. The paper run measures the real entry price and whether the broker allows the shares",
     "rights_short": "shorts a share intraday on each of the five sessions after a rights issue's ex-date (RIGHTS_S, "
                     "stratlab/REGULAR_BATCH40.md): 594 trades, PF 1.46, but it failed its own study at doubled slippage, 87 % of the "
                     "profit came from opens that were the day's best price, DSR 0. The paper run measures the real entry price",

@@ -64,6 +64,7 @@ STRATEGY_LABELS = {
     "opt_sensex_move": "SENSEX expiry-day option after a sudden move (candidate)",
     "split_short": "Intraday short after a split or bonus (candidate)",
     "rights_short": "Intraday short after a rights issue (candidate)",
+    "ipo_short": "Intraday short when a listing's 90-day lock-in ends (candidate)",
     "ban_short": "Intraday short on the first F&O ban day (candidate)",
     "pead_h60": "Post-earnings drift 60d (candidate)",
 }

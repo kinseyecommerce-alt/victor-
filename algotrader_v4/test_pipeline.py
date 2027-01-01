@@ -4053,6 +4053,129 @@ run("RIGHTS_S: reads the stored NSE and company-date files; stale = no trades", 
 run("RIGHTS_S: registered (candidate, master flag off), 08:55 / 09:15 / 15:15 jobs",   t_rts_registered_and_scheduled)
 
 
+# ── A90_S intraday short at the end of an IPO's 90-day lock-in (agents/candidate_iposhort.py, REGULAR_BATCH44.md) ──
+import agents.candidate_iposhort as _ips
+
+
+def t_ips_days_equal_the_study():
+    """lock_offset on a calendar with holidays = the study's R-1, R, R+1 for every listing day."""
+    S, rng = _ips.RB44, np.random.default_rng(3)
+    days = [d for d in (date(2022, 1, 3) + timedelta(days=i) for i in range(1500)) if d.weekday() < 5 and rng.random() > 0.05]
+    iso, at, n = [d.isoformat() for d in days], {d: i for i, d in enumerate(days)}, 0
+    prev, nxt = (lambda d: days[at[d] - 1]), (lambda d: days[at[d] + 1])
+    for j in range(60, len(days) - 130):
+        r = S.ends(iso, j).get("A90")
+        got = {i - r: k for i in range(j, j + 110) for k in (_ips.lock_offset(days[j], days[i], prev, nxt),) if k is not None} if r else {}
+        assert got == ({-1: -1, 0: 0, 1: 1} if r else {}), (iso[j], got)
+        n += bool(r)
+        if not r:
+            assert days[j] < _ips.SINCE and all(_ips.lock_offset(days[j], days[i], prev, nxt) is None for i in range(j, j + 110))
+    assert n > 700 and _ips.LAB_FINGERPRINT == "d59f7cb53822aa78198c0959e2f0ad97a6ffc84a", f"the study changed ({_ips.LAB_FINGERPRINT}): bump VERSION, re-pin"
+
+
+def t_ips_reads_the_list_and_the_stored_prices():
+    import tempfile
+    import builder_data as BD
+    import pandas as pd
+    import pead_data as PD
+    today = date(2026, 11, 12)
+    near = next(x for x in (today - timedelta(days=k) for k in range(80, 125)) if _ips.is_trading_day(x)
+                and _ips.lock_offset(x, today, _vd.previous_trading_day, _ips.next_trading_day) == 0)
+    rows = [f"S{i},Some Company,EQ,03-MAY-1995,10,1,INE{i:06d},10" for i in range(1100)]
+    rows += [f"{s},New Company,EQ,{near.strftime('%d-%b-%Y').upper()},10,1,INE9{s},10" for s in ("NEWCO", "SMALLCO", "THINCO", "OTHERCO", "OLDCO")]
+    raw = ("SYMBOL,NAME OF COMPANY, SERIES, DATE OF LISTING, PAID UP VALUE, MARKET LOT, ISIN NUMBER, FACE VALUE\n" + "\n".join(rows)).encode()
+    got = _ips.listing_dates(raw)
+    assert len(got) == 1105 and got["NEWCO"] == near and got["S5"] == date(1995, 5, 3)
+    asked = []
+    with tempfile.TemporaryDirectory() as d, _patch.object(BD, "default_root", lambda: Path(d)), \
+            _patch.object(PD, "_http_get", lambda u: asked.append(u) or ("ok", raw)):
+        f = BD.DeliveryFile(BD.Builder().root / "nse")
+        f.path.parent.mkdir(parents=True, exist_ok=True)
+        add = lambda x, v: f.append(BD.ymd(x), pd.DataFrame([{**dict.fromkeys(BD.DELIVERY_COLS, 1), "date": BD.ymd(x), "symbol": s,
+                                                             "open": 100.0, "close": 99.0, "turnover_lacs": t} for s, t in v.items()]))
+        add(_vd.previous_trading_day(near), {"OLDCO": 9000.0})                         # traded before its "listing": not a new share
+        add(near, {"NEWCO": 6000.0, "SMALLCO": 4000.0, "THINCO": 9000.0, "OLDCO": 9000.0})            # lakh: 60, 40 and 90 crore; OTHERCO not in EQ
+        last, x = [], today
+        for _ in range(5):
+            x = _vd.previous_trading_day(x)
+            last.append(x)
+        for x in last[:0:-1]:
+            add(x, {"NEWCO": 700.0, "SMALLCO": 700.0, "THINCO": 100.0, "OTHERCO": 900.0, "OLDCO": 900.0})
+        assert _ips.load_day(today) == "no_data:nse_stale" and not asked             # no request for nothing
+        add(last[0], {"NEWCO": 300.0, "SMALLCO": 700.0, "THINCO": 100.0, "OTHERCO": 900.0, "OLDCO": 900.0})
+        assert _ips.load_day(today) == {"NEWCO": {"day": 0, "ex_date": near.isoformat(), "value": 62_000_000}} and len(asked) == 1
+        for bad in (("error", b"HTTP 403"), ("ok", b"<html>"), ("missing", b"")):
+            with _patch.object(PD, "_http_get", lambda u: bad):
+                assert _ips.load_day(today) == "no_data:listings", bad
+
+
+def t_ips_short_at_the_bid_cover_at_the_ask():
+    """Off = nothing is read; own tags and ledger name; a share the broker refuses is logged; missing data = no trades; LIVE refused."""
+    day = {"AAA": {"day": 0, "ex_date": "2026-08-17", "value": 1}, "DDD": {"day": -1, "ex_date": "2026-08-18", "value": 1}}
+    calls, ref = [], []
+    q, out = {"AAA": _va_q(49.0, 48.9, 49.1, open_=50.0)}, {"AAA": _va_q(47.0, 46.9, 47.1)}
+    ag = _ips.IpoShortAgent()
+    with _va_env(_va_at(_D_va, 9, 15, 5), _VA_PC, lambda ins: {s: (q if ref[0].t.hour < 15 else out)[s] for s in ins if s in q},
+                 agent=ag) as (a, clock):
+        ref.append(clock)
+        was = settings.validated_ipo_short_enabled
+        _bs_va.set_agent_enabled("ipo_short", True)
+        with _patch.object(_ips, "now_ist", clock), _patch.object(_ips, "load_day", lambda d: calls.append("day") or day), \
+                _patch.object(_sps, "mis_list", lambda: {"AAA"}):
+            try:
+                settings.validated_ipo_short_enabled = False
+                assert asyncio.run(a.prepare())["skipped"] == "off" and asyncio.run(a.enter())["skipped"] == "kill_switch" and not calls
+                settings.validated_ipo_short_enabled = True
+                got = asyncio.run(a.prepare()), asyncio.run(a.enter())
+                assert got == ({"prepared": 1}, {"entered": 1, "planned": 1}) and calls == ["day"], (got, list(a.day_log), a.state.errors)
+                o = [(x["tradingsymbol"], x["transaction_type"], x["quantity"], x["price"], x["product"]) for x in _va_orders("VAL-IPO-IN")]
+                assert o == [("AAA", "SELL", int(1e5 // 48.9), 48.9, "MIS")], o
+                assert {e["symbol"]: e["reason"] for e in a.day_log if e["outcome"] == "skip"}["DDD"] == "not_mis"
+                m = a.positions()[0].meta
+                assert (m["day_from_lock_end"], m["ex_date"], m["fill_vs_open_bps"]) == (0, "2026-08-17", -220.0), m
+                import agents.strategy_agents as _sa_i
+                with _patch.dict(_sa_i.ALL_AGENTS, {"ipo_short": a}):
+                    assert "AAA" in _sa_i.ALL_AGENTS["bld_promoted"]._held_syms(), "the builder leaves it alone"
+                clock.t = _va_at(_D_va, 15, 15, 0)
+                assert asyncio.run(a.exit()) == {"closed": 1, "open": 0} and _va_row("AAA")["quantity"] == 0
+                r = [t for t in _perf_va.trades if t["strategy"] == "ipo_short"]
+                assert len(r) == 1 and (r[0]["entry"], r[0]["exit"]) == (48.9, 47.1) and r[0]["net"] > 0
+                for bad in ("no_data:nse_stale", "no_data:listings"):
+                    clock.t, a._day = _va_at(_D_va, 9, 15, 5), {}
+                    with _patch.object(_ips, "load_day", lambda d: bad):
+                        assert asyncio.run(a.enter()) == {"entered": 0, "skipped": bad}
+                settings.trading_mode, a._day = "LIVE", {}
+                assert asyncio.run(a.enter())["skipped"] == "live_mode_refused"
+            finally:
+                settings.trading_mode = "PAPER"
+                settings.validated_ipo_short_enabled = was
+    k = settings.validated_ipo_short_notional_scale
+    assert (ag.max_gross(), ag.daily_loss_limit(), ag.dd_limit()) == (1_000_000 * k, 62_000 * k, 90_000 * k)
+
+
+def t_ips_registered_and_scheduled():
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WNP
+    import agents.validated_base as _vb_i
+    import config as _cfg
+    import platform_scheduler as _ps_i
+    import sebi_compliance as _sc_i
+    a = _ALL["ipo_short"]
+    assert isinstance(a, _ips.IpoShortAgent) and _PR["ipo_short"] is False and _WNP["ipo_short"]
+    assert "ipo_short" in _bs_va.VALIDATED_AGENTS and _cfg.Settings.model_fields["validated_ipo_short_enabled"].default is False
+    assert _vb_i._agent_of("VAL-IPO-OUT") == "ipo_short" and "ALGO-IPO-036" in Path(_sc_i.__file__).read_text()
+    src = Path(_ps_i.__file__).read_text()
+    assert all(f'"ipo_short", "{m}"' in src for m in ("prepare", "enter", "exit"))
+    assert src.index('"rights_short", "enter"') < src.index('"ipo_short", "enter"') < src.index('"ban_short", "enter"')
+    st = a.get_status()
+    assert st["lab_id"] == "A90_S" and st["live_readiness"]["ready"] is False and a.trail == 0.0
+
+
+run("A90_S: the three days = the study's, on a calendar with holidays; pinned",          t_ips_days_equal_the_study)
+run("A90_S: the exchange's listing dates and the stored prices; missing = no trades",   t_ips_reads_the_list_and_the_stored_prices)
+run("A90_S: off by default; bid entry, guards, ask exit, own tags and limits",          t_ips_short_at_the_bid_cover_at_the_ask)
+run("A90_S: registered (candidate, master flag off), 08:55 / 09:15 / 15:15 jobs",       t_ips_registered_and_scheduled)
+
+
 # ── BANIN_S short on a share's first day on the F&O ban list (agents/candidate_banshort.py, REGULAR_BATCH21.md) ──
 import agents.candidate_banshort as _ban
 import stratlab.regular_batch21 as _RB21

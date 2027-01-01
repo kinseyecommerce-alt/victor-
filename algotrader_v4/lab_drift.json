@@ -3,6 +3,43 @@
  "horizon": 726,
  "source": "the regular studies' own result files, study size and costs (lab_drift_build.py)",
  "strategies": {
+  "A90_S": {
+   "bet": "row",
+   "block_dd": {
+    "p5": 20834.34,
+    "p50": 44969.32,
+    "p95": 66504.36,
+    "p99": 87146.63
+   },
+   "block_total": {
+    "p5": 84555.94,
+    "p50": 199743.04,
+    "p95": 322237.63,
+    "p99": 370556.32
+   },
+   "fill_model": "short at the official open, cover at the official close, 15 bps slippage a side (live: the bid at 09:15:05, out at 15:15)",
+   "first": "2022-08-01",
+   "fixed_size": false,
+   "horizon": 726,
+   "last": "2026-12-28",
+   "mean20_band": {
+    "p5": -836.76,
+    "p50": 398.66,
+    "p95": 1648.41,
+    "p99": 2371.22
+   },
+   "net_mean": 405.27,
+   "net_std": 3136.79,
+   "net_total": 301522.17,
+   "observed_max_dd": 45139.59,
+   "ref_slippage_bps": 15.0,
+   "sessions": 1092,
+   "study": "stratlab/REGULAR_BATCH44.md",
+   "trades": 744,
+   "trades_per_session": 0.6813,
+   "win_pct": 57.4,
+   "worst_day": -30933.97
+  },
   "AF2_HALF": {
    "bet": "row",
    "fill_model": "entry = the 09:15 bar's open, exit = half the gap closed (at the target) or the 09:30 bar's open, 5 bps slippage a side",

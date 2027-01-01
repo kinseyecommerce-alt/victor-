@@ -548,6 +548,7 @@ class PlatformScheduler:
             logger.info("[validated] {} preflight: entries {}", name, block or "allowed")
         await self._validated_call("split_short", "prepare")      # today's list of split / bonus shares
         await self._validated_call("rights_short", "prepare")     # today's list of shares after a rights issue
+        await self._validated_call("ipo_short", "prepare")     # today's list of shares at the end of the 90 days
         await self._validated_call("ban_short", "prepare")        # today's new names on the F&O ban list
 
     async def _validated_open(self) -> None:
@@ -563,6 +564,7 @@ class PlatformScheduler:
         await self._validated_call("bld_promoted", "enter")       # the builder's promoted gap fades (own quotes)
         await self._validated_call("split_short", "enter")        # SP_D1_5: at the bid, own quotes
         await self._validated_call("rights_short", "enter")       # RIGHTS_S: at the bid, own quotes
+        await self._validated_call("ipo_short", "enter")       # A90_S: at the bid, own quotes
         await self._validated_call("ban_short", "enter")          # BANIN_S: at the bid, own quotes
 
     async def _validated_auc_exit(self) -> None:
@@ -589,6 +591,7 @@ class PlatformScheduler:
             await asyncio.gather(self._validated_call("gap_close", "exit"),
                                  self._validated_call("split_short", "exit"),
                                  self._validated_call("rights_short", "exit"),
+                                 self._validated_call("ipo_short", "exit"),
                                  self._validated_call("ban_short", "exit"))
 
     async def _validated_gfh_check(self) -> None:

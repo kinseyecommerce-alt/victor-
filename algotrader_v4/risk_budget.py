@@ -213,6 +213,7 @@ def _hard_caps(a) -> dict:
              "opt_sensex_move": {"dd_kill": settings.validated_sensex_move_dd_kill},
              "split_short": {"max_gross": settings.validated_split_short_max_gross},
              "rights_short": {"max_gross": settings.validated_rights_short_max_gross},
+             "ipo_short": {"max_gross": settings.validated_ipo_short_max_gross},
              "ban_short": {"max_gross": settings.validated_ban_short_max_gross},
              "pead_h60": {"max_gross": settings.validated_pead_max_gross,
                           "max_positions": settings.validated_pead_max_positions}}.get(n, {})

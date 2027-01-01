@@ -105,7 +105,7 @@ _TAG_AGENT = (("VAL-AUC", "auc_fade"), ("VAL-ATTN", "attn_on"), ("VAL-VRP", "vrp
               ("VAL-NK2", "opt_strangle_k2"), ("VAL-NK3", "opt_strangle_k3"),
               ("VAL-X10", "opt_sensex_1030"), ("VAL-X12", "opt_sensex_1200"), ("VAL-XMV", "opt_sensex_move"),
               ("VAL-SPS", "split_short"), ("VAL-BAN", "ban_short"),
-              ("VAL-RTS", "rights_short"))
+              ("VAL-RTS", "rights_short"), ("VAL-IPO", "ipo_short"))
 _NO_STATE_CHECK = ("SETTLEMENT", "RECONCILE", "CORPORATE_ACTION")   # book-keeping fills, not trading decisions
 
 
