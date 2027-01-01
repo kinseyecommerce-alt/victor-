@@ -8358,6 +8358,44 @@ def t_b40_after_the_ex_date():
     assert all(280 < x["net"] - y["net"] < 310 for x, y in zip(tr["DIV_S"], w["DIV_S"]))
 
 
+def t_b41_pullback():
+    """The owner's chart: 92 -> 605 -> 310, green candles to 338 and 410, 595 at the end."""
+    import numpy as _np
+    from stratlab import regular_batch41 as S
+    E, M = S.E, S.M
+    assert S.N_STUDY == 12 and S.N_LAB == 351296
+    def bars(pts):
+        x = _np.interp(_np.arange(376), [M(t) for t, _p in pts], [p for _t, p in pts])
+        return {"o": x[:-1].copy(), "h": _np.maximum(x[:-1], x[1:]), "l": _np.minimum(x[:-1], x[1:]), "c": x[1:].copy()}
+    call = bars([("09:15", 100), ("12:30", 92), ("12:45", 205), ("13:00", 312), ("13:15", 605), ("13:30", 423), ("13:45", 310), ("14:00", 338),
+                 ("14:15", 410), ("15:00", 447), ("15:15", 595), ("15:29", 600)])
+    spot = {k: _np.full(375, 81500.0) for k in "ohlc"}
+    s = S.signals(call, spot, "SENSEX")
+    mid = (92 + 605) / 2
+    assert M("13:30") < s["D"][0] < M("13:45") and call["c"][s["D"][0]] <= mid + 1 < call["c"][s["D"][0] - 1] + 8, s
+    assert (s["T"][0], s["R"][0]) == (M("13:59"), M("14:14")) and round(s["T"][1]) == 605, s
+    d = E.Day("SENSEX", "2026-01-01", "2026-01-01", 0, spot, {(81500, "CE"): call, (82500, "CE"): {k: v * 1.0 for k, v in call.items()}})
+    g = S.day_signals(d)
+    assert g["T"][:3] == (M("13:59"), 81500, "CE")                              # the strike nearest the index
+    t = S.B38.one(S.trade(g["T"], False), d)
+    assert t["net"] > 60_000 and t["exit_m"] == S.OUT and t["cuts"]["0x"] > t["net"] > t["cuts"]["3x"]
+    low = {k: v.copy() for k, v in call.items()}
+    for k in "ohlc":
+        low[k][M("14:20"):] = 100.0
+    d2 = E.Day("SENSEX", "2026-01-01", "2026-01-01", 0, spot, {(81500, "CE"): low})
+    x = S.B38.one(S.trade(g["T"], True), d2)
+    assert -62_000 < x["net"] < -45_000 or -75_000 < x["net"] < -62_000, x        # half the price, or the worse open of a jump through it
+    cut = {k: v.copy() for k, v in call.items()}
+    for k in "ohlc":
+        cut[k][s["T"][0] + 1:] = _np.nan
+    c = S.signals(cut, spot, "SENSEX")
+    assert c["T"] == s["T"] and c["D"] == s["D"] and "R" not in c                # nothing later is read
+    gone = bars([("09:15", 100), ("12:30", 92), ("13:00", 400), ("13:20", 80), ("15:29", 80)])
+    assert set(S.signals(gone, spot, "SENSEX")) == {"D"}                         # all the way back: the jump is over
+    assert S.signals(bars([("09:15", 100), ("15:29", 250)]), spot, "SENSEX") == {}
+
+
+run("regular batch 41: the pullback after the first jump: signals, no look-ahead, fills", t_b41_pullback)
 run("regular batch 40: after the ex-date: wording, sessions, fills, yardstick", t_b40_after_the_ex_date)
 run("regular batch 39: news during the session: classes, minutes, no look-ahead, fills", t_b39_news_minutes)
 run("regular batch 38: sudden moves later in the day: signals, no look-ahead, fills", t_b38_bursts)
