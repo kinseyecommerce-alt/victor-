@@ -24,8 +24,9 @@ S = short open to close on sessions R-1, R, R+1; B = buy three sessions later, h
 - **The opening price decides.** Opens that were the day's high give Rs 2.5 L of the 3.0 L. On the 667 trades with 1-minute prices the gross
   result is 0.78 % from the official open, 0.56 % one minute later, 0.44 % after five and 0.24 % after thirty; costs and slippage take
   0.38 %. Since September 2025: 0.64 % at the open and 0.36 % one minute later, which is nothing after costs.
-- **Not known:** whether the broker allows intraday shorts in shares three months after listing (it blocks some by its own risk list).
-  No free history of that list exists.
+- **The broker does not allow it (checked on 1 Jan 2027, after the report).** Of the 89 listings of this study younger than 200 days,
+  none is on Zerodha's public intraday list; of the 28 listed 200 to 400 days ago, 25 are. At 90 days these shares have no future
+  either, so a real account there cannot make this trade. No free history of the list exists.
 
 Consequence: a reason for a paper trial that records the real first prices and the broker's permission, not for money. Trading only on R
 looks better in these numbers, was not registered and is not claimed. Not to be repeated with other windows, holds, hours or sizes.

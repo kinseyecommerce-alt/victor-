@@ -565,7 +565,9 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
 
 - Added 1 Jan 2027 (owner: yes to building it for paper trading, Rs 1 lakh a trade): A90_S of `stratlab/regular_batch44.py`
   (`stratlab/REGULAR_BATCH44.md`; 744 trades of 259 listings, +Rs 3.02 L, PF 1.44, FINAL 1.35). It passed its frozen tests, DSR 0.06:
-  not proven. The edge needs the opening price (one minute later it is nearly gone); the broker may not allow the shares.
+  not proven. The edge needs the opening price (one minute later it is nearly gone).
+- **It is not expected to trade:** on 1 Jan 2027 none of the 89 listings younger than 200 days was on Zerodha's intraday list, so every pick
+  ends as `not_mis`. Never drop that guard to make it trade: the paper profit would be one a real account cannot earn.
 - Short, MIS, no stop, out 15:15, on the sessions before, of and after allotment + 90 days; allotment = 2 sessions before the listing (3
   before Dec 2023). First day in EQ with Rs 50 crore traded, last five sessions' mean Rs 5 crore or more.
 - Listing dates: EQUITY_L.csv, one request at 08:55 while switched on (`no_data:listings`); values `nse/delivery.csv.gz`
