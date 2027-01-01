@@ -67,3 +67,10 @@ S_ = share moves of 1.5 % in 15 minutes to a new day's extreme on 3 x volume, fo
 
 Today's NIFTY 200 members (survivorship); the index stands for its future; a burst's real fills are worse than 1 %; the option data
 end before 31 Dec 2026. Not to be repeated with other thresholds, strikes, stops, targets or hours.
+
+## Built all the same, as a small paper measurement (1 Jan 2027)
+
+The owner asked for it after this result ("Create a new rule for this type of moving and trade"): SENSEX I_H as the agent
+`opt_sensex_move` (`agents/candidate_sensexmove.py`), paper only, off by default, Rs 10,000 of premium a trade. That does not
+change the verdict above: the rule failed. At that size the study's 66 trades were about +Rs 78 k in total, -Rs 1.1 L without the
+best three, worst drawdown about Rs 86 k, 13 losses in a row, and 48 of 66 trades lost.

@@ -61,6 +61,7 @@ STRATEGY_LABELS = {
     "opt_strangle_k3": "NIFTY strangle 3 sessions before expiry (candidate)",
     "opt_sensex_1030": "SENSEX expiry-day 10:30 straddle (candidate)",
     "opt_sensex_1200": "SENSEX expiry-day 12:00 straddle (candidate)",
+    "opt_sensex_move": "SENSEX expiry-day option after a sudden move (candidate)",
     "split_short": "Intraday short after a split or bonus (candidate)",
     "ban_short": "Intraday short on the first F&O ban day (candidate)",
     "pead_h60": "Post-earnings drift 60d (candidate)",

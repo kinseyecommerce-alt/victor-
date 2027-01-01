@@ -516,6 +516,20 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
   `VALIDATED_SENSEX_1030_ENABLED` / `VALIDATED_SENSEX_1200_ENABLED` (default false), `_DD_KILL` 50,000 each. PAPER only.
   Tests `t_sensex_*`.
 
+#### Candidate agent: SENSEX expiry-day option after a sudden move (`agents/candidate_sensexmove.py`, key `opt_sensex_move`)
+
+- Added 1 Jan 2027 at the owner's request ("Create a new rule for this type of moving and trade"). THE ONE AGENT WHOSE STUDY
+  FAILED: rule I_H of `stratlab/regular_batch38.py` on SENSEX (`stratlab/REGULAR_BATCH38.md`: 66 trades at Rs 1 L +Rs 7.8 L, PF
+  1.23, but -Rs 11.2 L without its 3 best, 27 % winners, 13 losses in a row, negative on NIFTY). Never read its existence as a
+  pass; it is a small paper measurement.
+- On a SENSEX expiry day the first completed 1-minute index bar 11:30-14:45 that is >= 0.25 % away from the close 15 bars before
+  (the study's own `sig_i`, fingerprint pinned): buy the call / put 0.25 % out of the money at the ask, once a day, out 15:15 at
+  the bid, no stop. Job `validated_xmv_entry` (:05 and :25 of every minute 11:00-14:59; no request while the flag is off); a
+  signal more than 3 minutes old is not traded (`signal_missed`); exit with `validated_stc_str_exit`.
+- Settings `VALIDATED_SENSEX_MOVE_ENABLED` (default false), `_PREMIUM` 10,000 (rupees paid a trade = its largest loss before
+  charges; one lot dearer = no trade), `_DD_KILL` 100,000. PAPER only. Tests `t_xmv_*`.
+- `ExpiryStraddleAgent._buy_back` / `settle_due` now close a position against its own side (shorts exactly as before).
+
 #### Candidate agent: GF3_8 gap fade to the close (`agents/candidate_gapclose.py`, key `gap_close`)
 
 - Added 23 Dec 2026 at the owner's request ("find like auc fade more" -> "Yes build both and deploy"): GF3_8 of

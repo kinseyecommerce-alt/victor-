@@ -174,6 +174,11 @@ class Settings(BaseSettings):
     validated_sensex_1030_dd_kill: float = 50_000.0     # ~2 x the study's worst drawdown (Rs 24 k)
     validated_sensex_1200_enabled: bool = False         # A_1200 (12:00, 40 % leg stops, out 15:15)
     validated_sensex_1200_dd_kill: float = 50_000.0     # ~9 x the study's worst day (-Rs 5.5 k)
+    # SENSEX expiry-day option bought after a sudden index move (agents/candidate_sensexmove.py, REGULAR_BATCH38.md): PAPER
+    # only, off by default; its study FAILED, built at the owner's request to be measured
+    validated_sensex_move_enabled: bool = False
+    validated_sensex_move_premium: float = 10_000.0     # rupees of premium a trade = the most one trade can lose
+    validated_sensex_move_dd_kill: float = 100_000.0    # ~10 lost trades in a row (study's worst drawdown at this size: Rs 86 k)
     # GF3_8 gap fade to the close (agents/candidate_gapclose.py, REGULAR_BATCH5.md), off by default; Rs 1 L a trade
     validated_gap_close_enabled: bool = False
     validated_gap_close_notional_scale: float = 1.0

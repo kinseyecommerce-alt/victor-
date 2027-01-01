@@ -53,12 +53,12 @@ OPTION_AGENTS = ("vrp_winged", "vrp_naked", "opt_ic2510", "opt_wcfri",
                  "opt_straddle_exp", "opt_straddle_cost", "opt_straddle_re", "opt_straddle_late",
                  "opt_straddle_comb", "opt_st30_sell", "opt_jade_exp", "opt_icwide_exp",
                  "opt_straddle_1030", "opt_straddle_1200", "opt_prem10", "opt_strangle_k2", "opt_strangle_k3",
-                 "opt_sensex_1030", "opt_sensex_1200", "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
+                 "opt_sensex_1030", "opt_sensex_1200", "opt_sensex_move", "bld_promoted")   # option agents: settle_due + mark (validated_strangle.py + candidate_straddle.py)
 REG_0920 = ("opt_straddle_cost", "opt_straddle_re", "opt_straddle_comb",
             "opt_jade_exp", "opt_icwide_exp", "opt_prem10")                    # 09:20 expiry-day entries (+ structures)
 REG4_LATE = {"opt_straddle_1030": (10, 30), "opt_straddle_1200": (12, 0),       # batch 4: entry at (hour, minute)
              "opt_sensex_1030": (10, 30), "opt_sensex_1200": (12, 0)}           # the same on SENSEX expiry days
-REG_STRADDLES = REG_0920 + ("opt_straddle_late",) + tuple(REG4_LATE)         # their stops + exits (and 14:30 stl's)
+REG_STRADDLES = REG_0920 + ("opt_straddle_late", "opt_sensex_move") + tuple(REG4_LATE)         # their stops + exits (and 14:30 stl's)
 NK_STRANGLES = ("opt_strangle_k2", "opt_strangle_k3")                        # batch 9: held 2 / 3 sessions to expiry
 VALIDATED_DOW = "mon-sun"    # validated jobs gate on is_trading_day (weekend Budget sessions included)
 
@@ -195,6 +195,10 @@ class PlatformScheduler:
         for n, (h, mi) in REG4_LATE.items():
             self._sched.add_job(self._validated_reg4_entry, "cron", hour=h, minute=mi, second=0,
                                 day_of_week=VALIDATED_DOW, id=f"validated_reg4_{n}", args=[n], misfire_grace_time=50)
+        # regular batch 38 (REGULAR_BATCH38.md): one SENSEX option bought after a sudden index move on an expiry day; the
+        # second run of a minute catches an index bar that came late. Out with validated_stc_str_exit at 15:15
+        self._sched.add_job(self._validated_reg4_entry, "cron", hour="11-14", minute="*", second="5,25",
+                            day_of_week=VALIDATED_DOW, id="validated_xmv_entry", args=["opt_sensex_move"], misfire_grace_time=15)
         # regular batch 9 (REGULAR_BATCH9.md): strangles sold at 10:20 two / three sessions before a NIFTY expiry, their
         # combined stop every market minute on every held day (:40, off the other stop jobs), 15:15 out on expiry day
         self._sched.add_job(self._validated_nks_entry, "cron", hour=10, minute=20, second=1, day_of_week=VALIDATED_DOW,

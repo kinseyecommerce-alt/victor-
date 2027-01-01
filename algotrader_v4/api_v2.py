@@ -42,6 +42,7 @@ LABELS = {"auc_fade": "Opening-auction fade", "attn_on": "Attention overnight lo
           "opt_strangle_k3": "NIFTY strangle 3 sessions before expiry (stop = credit)",
           "opt_sensex_1030": "SENSEX expiry-day 10:30 straddle (30 % leg stop, out 15:15)",
           "opt_sensex_1200": "SENSEX expiry-day 12:00 straddle (40 % leg stop, out 15:15)",
+          "opt_sensex_move": "Buys one SENSEX option on expiry day after a sudden index move (out 15:15)",
           "split_short": "Intraday short for 5 days after a split or bonus",
           "ban_short": "Intraday short on a share's first day on the F&O ban list"}
 READINESS_TARGET = {"auc_fade": 150, "attn_on": 100, "vrp_winged": 26, "pead_h60": None, "vrp_naked": 26,
@@ -51,7 +52,8 @@ READINESS_TARGET = {"auc_fade": 150, "attn_on": 100, "vrp_winged": 26, "pead_h60
                     "opt_st30_sell": 100, "opt_jade_exp": 26, "opt_icwide_exp": 26,
                     "opt_straddle_1030": 26, "opt_straddle_1200": 26, "opt_prem10": 26,
                     "gap_close": 150, "gap_half": 150, "opt_strangle_k2": 26, "opt_strangle_k3": 26,
-                    "opt_sensex_1030": 26, "opt_sensex_1200": 26, "split_short": 150, "ban_short": 150}
+                    "opt_sensex_1030": 26, "opt_sensex_1200": 26, "split_short": 150, "ban_short": 150,
+                    "opt_sensex_move": 26}
 JOB_PREFIX = {"auc_fade": ("validated_open", "validated_auc_exit", "validated_store", "forward_"),
               "attn_on": ("validated_attn_entry", "validated_open", "validated_store"),
               "vrp_winged": ("validated_vrp_",), "pead_h60": ("validated_pead_",), "vrp_naked": ("validated_vrp_",),
@@ -69,6 +71,7 @@ JOB_PREFIX = {"auc_fade": ("validated_open", "validated_auc_exit", "validated_st
               "opt_strangle_k2": ("validated_nks_",), "opt_strangle_k3": ("validated_nks_",),
               "opt_sensex_1030": ("validated_reg4_", "validated_stc_"),
               "opt_sensex_1200": ("validated_reg4_", "validated_stc_"),
+              "opt_sensex_move": ("validated_xmv_", "validated_stc_"),
               "split_short": ("validated_preflight", "validated_open", "validated_gfc_exit"),
               "ban_short": ("validated_preflight", "validated_open", "validated_gfc_exit")}
 

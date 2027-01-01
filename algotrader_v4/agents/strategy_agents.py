@@ -31,6 +31,7 @@ from agents.candidate_splitshort import SplitShortAgent
 from agents.candidate_banshort import BanShortAgent
 from agents.candidate_multistrangle import StrangleK2Agent, StrangleK3Agent
 from agents.candidate_sensex import Sensex1030Agent, Sensex1200Agent
+from agents.candidate_sensexmove import SensexMoveAgent
 from agents.validated_pead import PeadCandidateAgent
 
 ALL_AGENTS: dict[str, BaseAgent] = {
@@ -61,6 +62,7 @@ ALL_AGENTS: dict[str, BaseAgent] = {
     "opt_sensex_1200": Sensex1200Agent(),          # VALIDATED_SENSEX_1200_ENABLED (default off)
     "split_short": SplitShortAgent(),              # VALIDATED_SPLIT_SHORT_ENABLED (default off)
     "ban_short": BanShortAgent(),                  # VALIDATED_BAN_SHORT_ENABLED (default off)
+    "opt_sensex_move": SensexMoveAgent(),          # VALIDATED_SENSEX_MOVE_ENABLED (default off)
 }
 
 # ONE definition of "proven" (22 Nov 2026), used by the app, the API and the dashboard. A strategy is proven only if
@@ -80,7 +82,7 @@ PROVEN = {"auc_fade": False, "attn_on": False, "vrp_winged": False, "pead_h60": 
           "gap_close": False, "gap_half": False,
           "opt_strangle_k2": False, "opt_strangle_k3": False,
           "opt_sensex_1030": False, "opt_sensex_1200": False,
-          "split_short": False, "ban_short": False}
+          "split_short": False, "ban_short": False, "opt_sensex_move": False}
 WHY_NOT_PROVEN = {
     "auc_fade": "signal and entry use the final 09:15 auction price, which is not known while pre-open orders can "
                 "be placed (not executable as tested); DSR below 0.95 at the current N. Its optional trailing stop "
@@ -153,6 +155,9 @@ WHY_NOT_PROVEN = {
     "opt_sensex_1200": "expiry-day SENSEX ATM straddle sold at 12:00 (40 % leg stops, out 15:15): passed the screen, FINAL "
                        "(PF 2.02) and the year rule on real 1-minute option prices, but on 144 expiry days only and DSR 0 "
                        "at the lab's N (stratlab/REGULAR_SENSEX.md): not separable from luck",
+    "opt_sensex_move": "buys one SENSEX option on expiry day after the index moved 0.25 % in 15 minutes (I_H, "
+                       "stratlab/REGULAR_BATCH38.md): FAILED its study's first screen - 66 trades, PF 1.23, a large loss without "
+                       "its 3 best trades, and the same rule loses on NIFTY; built at the owner's request to be measured",
     "split_short": "shorts a share intraday on each of the five sessions after a split or bonus (SP_D1_5, "
                    "stratlab/REGULAR_BATCH17.md: 2,273 trades 2013-2026 on daily bars, PF 1.68, FINAL PF 1.84) but DSR 0 at the "
                    "lab's N, the idea was found in the same data it was tested on, and the profit sits in small companies "

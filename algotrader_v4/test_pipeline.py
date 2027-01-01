@@ -7230,6 +7230,116 @@ def t_sensex_registered_and_off():
             pass
 
 
+import agents.candidate_sensexmove as _XMV
+
+
+def t_xmv_signal_is_the_study_and_causal():
+    """Seen minute by minute, the live signal appears with its bar and equals the study's on the whole day; the size."""
+    import random as _rnd
+    import numpy as _np
+    assert _XMV.LAB_FINGERPRINT == "7dd94ca9c370516a", _XMV.LAB_FINGERPRINT
+    B, r, hits = _XMV.B38, _rnd.Random(38), 0
+    for _ in range(60):
+        px, c = 82_000.0, []
+        for _m in range(375):
+            px *= 1 + r.gauss(0, 0.00035)
+            c.append(px)
+        full = B.sig_i(B.E.Day("SENSEX", "", "", 0, {"c": _np.array(c)}, {}))
+        first = None
+        for m in range(B.FIRST, B.LAST + 1):
+            first = _XMV.signal({j: c[j] for j in range(105, m + 1)})
+            if first:
+                assert first[0] == m
+                break
+        assert first == full, (first, full)
+        hits += bool(full)
+    assert 20 < hits, hits
+    assert [_XMV.buy_qty(a, 20, 10_000) for a in (51, 100, 500, 501, 5)] == [180, 100, 20, 0, 1000]
+    a = _XMV.SensexMoveAgent()
+    assert (a.ENTRY_T, a.EXIT_T) == (_ortime(11, 31), _ortime(15, 15)) and B.FIRST + 555 == 690 and B.OUT + 555 == 915
+
+
+@_ctx_va.contextmanager
+def _xmv_env(now, closes, px, opt="CE"):
+    sym = _sx_sym(opt, 82_700 if opt == "CE" else 81_300)
+    with _stx_env(now, quotes=_sx_quotes(0.0, {sym: px}, []), cls=_XMV.SensexMoveAgent) as (a, clk, p, qfn), \
+            _patch.object(_XMV, "now_ist", side_effect=lambda: clk[0]), \
+            _patch.object(_ORS_vs, "_instruments", side_effect=lambda ex="NFO": _sx_instruments()), \
+            _patch.object(a, "_index_closes", side_effect=lambda n: {m: x for m, x in closes.items() if m < n.hour * 60 + n.minute - 555}):
+        yield a, clk, p, qfn, sym
+
+
+def t_xmv_live_path():
+    """A 0.6 % rise at 12:40: one call bought for at most Rs 10,000 at the ask, never again that day, sold at the bid at 15:15."""
+    up = {m: 82_000.0 if m < 205 else 82_492.0 for m in range(105, 375)}
+    with _xmv_env(_vs_at(_SX_DAY, 11, 30, 5), up, 50.0) as (a, clk, p, qfn, sym):
+        go = lambda: asyncio.run(a.decide_and_enter())
+        assert go()["reason"] == "too_early"
+        for hm in ((11, 31), (12, 0), (12, 40)):                     # 12:40: its bar is still forming
+            clk[0] = _vs_at(_SX_DAY, *hm, 5)
+            assert go()["reason"] == "waiting" and not a.positions()
+        clk[0] = _vs_at(_SX_DAY, 12, 41, 5)
+        assert go()["opened"] == [sym]
+        pos = a.positions()[0]
+        assert (pos.side, pos.qty, pos.entry_px, pos.exchange, pos.meta["signal_at"]) == ("BUY", 180, 51.0, "BFO", "12:40")
+        assert pos.qty * pos.entry_px <= 10_000 and not a.deviations
+        assert go()["reason"] == "already_entered" and asyncio.run(a.check_stops()) == [] and asyncio.run(a.exit_due()) == []
+        clk[0] = _vs_at(_SX_DAY, 15, 15, 0)
+        qfn[0] = _sx_quotes(0.0, {sym: 500.0}, [])
+        assert asyncio.run(a.exit_due()) == [sym] and not a.positions()
+        t = [x for x in p.trades if x["strategy"] == "opt_sensex_move"]
+        assert len(t) == 1 and t[0]["side"] == "BUY" and t[0]["exit"] == 499.0 and 79_000 < t[0]["net"] < 80_640, t
+        assert [o["transaction_type"] for o in _vs_orders("VAL-XMV-B", "VAL-XMV-X")] == ["BUY", "SELL"]
+    # a fall, sold by nobody at 15:15: settled worthless, the loss is the premium and the charges
+    down = {m: 82_000.0 if m < 205 else 81_508.0 for m in range(105, 375)}
+    with _xmv_env(_vs_at(_SX_DAY, 12, 42, 5), down, 50.0, "PE") as (a, clk, p, qfn, sym):
+        assert asyncio.run(a.decide_and_enter())["opened"] == [sym] and a.deviations == {"late_entry": 1}
+        clk[0] = _vs_at(_SX_DAY, 15, 31, 0)
+        with _patch.object(_STX, "nifty_settle_close", side_effect=lambda d, tok=0: 82_000.0):
+            assert asyncio.run(a.settle_due()) == [sym] and not a.positions()
+        assert p.trades[-1]["exit"] == 0.0 and -9_400 < p.trades[-1]["net"] < -9_180, p.trades[-1]
+
+
+def t_xmv_when_nothing_is_bought():
+    up = {m: 82_000.0 if m < 205 else 82_492.0 for m in range(105, 375)}
+    flat = {m: 82_000.0 for m in range(105, 375)}
+    for now, closes, px, want in ((_vs_at(_SX_DAY, 12, 45, 5), up, 50.0, "signal_missed: 12:40"),
+                                  (_vs_at(_SX_DAY, 14, 50, 5), flat, 50.0, "no_signal"),
+                                  (_vs_at(_SX_DAY, 12, 41, 5), up, 600.0, "too_dear"),
+                                  (_vs_at(_SX_DAY, 12, 41, 5), {}, 50.0, "no_data:index_bars"),
+                                  (_vs_at(date(2026, 12, 30), 12, 41, 5), up, 50.0, "not_sensex_expiry_day")):
+        with _xmv_env(now, closes, px) as (a, clk, p, qfn, sym):
+            assert asyncio.run(a.decide_and_enter())["reason"] == want and not a.positions()
+    with _xmv_env(_vs_at(_SX_DAY, 12, 41, 5), up, 50.0) as (a, clk, p, qfn, sym):
+        with _patch.object(settings, "validated_sensex_move_enabled", False):
+            assert asyncio.run(a.decide_and_enter())["reason"] == "kill_switch"
+            a._index_closes.assert_not_called()
+        with _patch.object(settings, "trading_mode", "LIVE"):
+            assert asyncio.run(a.decide_and_enter())["reason"] == "live_mode_refused" and not a.positions()
+
+
+def t_xmv_index_bars_and_registration():
+    """Only completed bars of today are read; the agent is registered, off by default, a candidate, and has its jobs."""
+    import platform_scheduler as _ps
+    import agents.validated_base as _vb
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WHY
+    from kite_client import kite_client as _kc
+    rows = [{"date": datetime(2026, 12, 31, 12, m), "close": 82_000.0 + m} for m in (38, 39, 40)] + \
+           [{"date": datetime(2026, 12, 30, 12, 38), "close": 1.0}]
+    with _patch.object(_kc, "get_instrument_tokens", return_value={}), _patch.object(_kc, "historical_data", return_value=rows) as h:
+        got = _XMV.SensexMoveAgent()._index_closes(_vs_at(_SX_DAY, 12, 40, 5))
+    assert got == {203: 82_038.0, 204: 82_039.0} and h.call_args[0][0] == 265
+    n = "opt_sensex_move"
+    assert n in _ps.OPTION_AGENTS and n in _ps.REG_STRADDLES and _PR[n] is False and "FAILED" in _WHY[n]
+    f = type(settings).model_fields
+    assert f["validated_sensex_move_enabled"].default is False and f["validated_sensex_move_premium"].default == 10_000
+    assert _ALL[n].SETTING == "sensex_move" and _vb._agent_of("VAL-XMV-B") == n and n in _bs_va.VALIDATED_AGENTS
+
+
+run("SENSEX move buyer: the live signal == the study's, minute by minute, and the size", t_xmv_signal_is_the_study_and_causal)
+run("SENSEX move buyer LIVE PATH: one option for Rs 10,000, out 15:15, a worthless one settles", t_xmv_live_path)
+run("SENSEX move buyer: late, no signal, too dear, no data, other days, off, LIVE = nothing bought", t_xmv_when_nothing_is_bought)
+run("SENSEX move buyer: completed bars only; registered and off by default", t_xmv_index_bars_and_registration)
 run("SENSEX straddles (A_1030 / A_1200): live decisions, strike and size == regular_sensex's engine, 300 days",
     t_sensex_equals_the_study)
 run("SENSEX straddles LIVE PATH: BSE quote, BFO legs, stop, 15:15 exit, SENSEX settlement, missing BFO master",
