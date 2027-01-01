@@ -16,7 +16,7 @@ result; run once. 166 months, Jan 2013 - Nov 2026, real closing prices of the ex
 
 - With no slippage COLLAR is just better than the smaller book (deepest fall 21.3 against 21.5), but not without March 2020. All others fail there too.
 - The option covers cost about what the sold call gives up in the months in which NIFTY rises more than 5 %.
-- Selling futures after a fall loses most: NIFTY rose in 26 of the 41 months below its mean and in 23 of 35 below last year's value. AVG10
+- Selling futures after a fall loses most: the sold future lost in 26 of 41 months below the mean and in 23 of 35 below last year's value. AVG10
   won 25.6 in the March 2020 crash and lost 13.8 in the month after.
 - Limits: batch 47 had seen the index's path; expiry to expiry only; no margin cost for sold legs.
 - Do not retest: no other distances, ratios, means or look-backs for a monthly NIFTY cover.
