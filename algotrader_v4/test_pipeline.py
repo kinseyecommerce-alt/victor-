@@ -8465,6 +8465,40 @@ def t_b43_shares_pullback():
     assert S.fills(F, ok, ok, up)["TURN_20"] == []
 
 
+def t_b44_lock_in():
+    import numpy as _np
+    from datetime import date as _d, timedelta as _td
+    from stratlab import regular_batch44 as S
+    assert S.N_STUDY == 6 and S.N_LAB == 351326
+    days, x = [], _d(2020, 1, 1)
+    while x < _d(2025, 6, 1):
+        if x.weekday() < 5:
+            days.append(x.isoformat())
+        x += _td(1)
+    at = days.index
+    e = S.ends(days, at("2024-02-07"))                            # listed on a Wednesday: allotted on Monday 5 February
+    assert {k: days[r] for k, r in e.items()} == {"A30": "2024-03-06", "A90": "2024-05-06", "PRE": "2024-08-05"}, e      # 5 May is a Sunday
+    e = S.ends(days, at("2021-07-23"))                            # the older rules: three sessions, no 90 days, one year
+    assert {k: days[r] for k, r in e.items()} == {"A30": "2021-08-19", "PRE": "2022-07-20"}, e
+    assert days[S.ends(days, at("2021-09-02"))["PRE"]] == "2022-02-28"                                  # 30 August + 6 months
+    assert set(S.ends(days, at("2025-04-10"))) == {"A30"}         # ends beyond the data are left out
+    T = len(days)
+    A = {k: _np.full((2, T), 100.0) for k in "ohlc"}
+    A["v"] = _np.full((2, T), 6e7)
+    A["v"][1] = 1e7                                               # too thin
+    r = S.ends(days, at("2024-02-07"))["A30"]
+    ev = S.signals(days, [(0, at("2024-02-07")), (1, at("2024-02-07"))], A)
+    assert ev["A30_S"] == [(0, r - 1), (0, r), (0, r + 1)] and ev["A30_B"] == [(0, r + 3)]
+    A["v"][0, r + 3:] = 0
+    assert S.signals(days, [(0, at("2024-02-07"))], A)["A30_B"] == [(0, r + 3)]                         # the entry day's volume is not read
+    A["c"][0, r] = 95.0
+    A["h"][0, r - 1] = 104.0
+    t = S.shorts(ev["A30_S"], days, ["X", "Y"], A)
+    assert [q["net"] > 0 for q in t] == [False, True, False] and [q["best_open"] for q in t] == [False, True, True]
+    assert 4_000 < t[1]["net"] < 5_000 and t[1]["side"] == -1 and t[1]["entry_date"] == t[1]["exit_date"] == days[r]
+
+
+run("regular batch 44: the end of the lock-in after an IPO: dates, windows, no look-ahead, shorts", t_b44_lock_in)
 run("regular batch 43: shares: jump, pullback, turn and flag over days, no look-ahead, exits", t_b43_shares_pullback)
 run("regular batch 42: the pullback built as a spread, with the trend, on the index, the other way", t_b42_constructions)
 run("regular batch 41: the pullback after the first jump: signals, no look-ahead, fills", t_b41_pullback)
