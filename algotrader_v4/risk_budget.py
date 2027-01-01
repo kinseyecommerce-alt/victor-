@@ -211,6 +211,7 @@ def _hard_caps(a) -> dict:
              "opt_sensex_1030": {"dd_kill": settings.validated_sensex_1030_dd_kill},
              "opt_sensex_1200": {"dd_kill": settings.validated_sensex_1200_dd_kill},
              "opt_sensex_move": {"dd_kill": settings.validated_sensex_move_dd_kill},
+             "fut_expiry_week": {"lots": settings.validated_expiry_week_lots, "dd_kill": settings.validated_expiry_week_dd_kill},
              "split_short": {"max_gross": settings.validated_split_short_max_gross},
              "rights_short": {"max_gross": settings.validated_rights_short_max_gross},
              "ipo_short": {"max_gross": settings.validated_ipo_short_max_gross},

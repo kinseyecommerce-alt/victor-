@@ -189,6 +189,7 @@ class AgentEnablesRequest(BaseModel):
     split_short: bool | None = None        # VALIDATED_SPLIT_SHORT_ENABLED
     rights_short: bool | None = None       # VALIDATED_RIGHTS_SHORT_ENABLED
     ipo_short: bool | None = None          # VALIDATED_IPO_SHORT_ENABLED
+    fut_expiry_week: bool | None = None    # VALIDATED_EXPIRY_WEEK_ENABLED
     ban_short: bool | None = None          # VALIDATED_BAN_SHORT_ENABLED
     pead_h60: bool | None = None      # VALIDATED_PEAD_ENABLED stays the master flag
 

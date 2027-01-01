@@ -65,6 +65,7 @@ STRATEGY_LABELS = {
     "split_short": "Intraday short after a split or bonus (candidate)",
     "rights_short": "Intraday short after a rights issue (candidate)",
     "ipo_short": "Intraday short when a listing's 90-day lock-in ends (candidate)",
+    "fut_expiry_week": "NIFTY future, week after the monthly expiry (candidate)",
     "ban_short": "Intraday short on the first F&O ban day (candidate)",
     "pead_h60": "Post-earnings drift 60d (candidate)",
 }

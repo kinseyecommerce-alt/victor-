@@ -203,6 +203,11 @@ class Settings(BaseSettings):
     validated_ipo_short_max_gross: float = 1_000_000.0    # Rs 1 L a trade; the study never had more than 7 a day
     validated_ipo_short_daily_loss_stop: float = 62_000.0  # ~2 x the study's worst day (-Rs 30.9 k)
     validated_ipo_short_dd_kill: float = 90_000.0          # ~2 x the study's worst drawdown (Rs 45.1 k)
+    # EXPIRY_WEEK: one NIFTY future held for the week after the monthly expiry (agents/candidate_expiryweek.py, REGULAR_BATCH33.md): PAPER
+    # only, off by default; its study did not pass (t 1.62)
+    validated_expiry_week_enabled: bool = False
+    validated_expiry_week_lots: int = 1                 # one lot = about Rs 16-17 lakh of NIFTY; an order above Rs 25 lakh is refused
+    validated_expiry_week_dd_kill: float = 200_000.0    # per lot: about one 12 % week, the worst of the study
     # BANIN_S short on a share's first day on the F&O ban list (agents/candidate_banshort.py, REGULAR_BATCH21.md), off by default
     validated_ban_short_enabled: bool = False
     validated_ban_short_notional_scale: float = 1.0

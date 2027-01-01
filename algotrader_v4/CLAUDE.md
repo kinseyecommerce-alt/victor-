@@ -561,6 +561,18 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
 - Settings `VALIDATED_SPLIT_SHORT_ENABLED` (default false), `_NOTIONAL_SCALE`, `_MAX_GROSS` 10 L, `_DAILY_LOSS_STOP` 40,000,
   `_DD_KILL` 80,000. PAPER only. Tests `t_sps_*`.
 
+#### Candidate agent: EXPIRY_WEEK, one NIFTY future for the week after the monthly expiry (`agents/candidate_expiryweek.py`, key `fut_expiry_week`)
+
+- Added 1 Jan 2027 (owner: "Build nifty future ideas also"; PAPER, 1 lot): EXPIRY_WEEK of `stratlab/regular_batch33.py`
+  (`stratlab/REGULAR_BATCH33.md`). Its study did NOT pass (2005-2011: 83 trades, +0.75 % over costs and an ordinary week, t 1.62).
+- Buys the NEXT month's future at 09:15:05 (ask) on the day the near future expires (instrument master, so holidays are right), sells at
+  09:15:05 seven calendar days later or the next session (bid). NRML, held overnight, no stop, no filter. No entry after 09:25.
+- Job `validated_exw` (09:15, 09:26, 09:40); `settle_due` with the option settle job makes up a missed exit (`late_exit`) or settles a
+  future past its own expiry (`missed_exit`). Tags `VAL-EXW-*`; costs "future"; orders checked against `MAX_FUTURES_ORDER_VALUE`
+  (Rs 25 lakh: one lot fits, two do not).
+- Settings `VALIDATED_EXPIRY_WEEK_ENABLED` (default false), `_LOTS` 1, `_DD_KILL` 200,000 a lot. Tests `t_exw_*`. No drift reference:
+  the study is in percent on a basket of shares.
+
 #### Candidate agent: A90_S intraday short at the end of an IPO's 90-day lock-in (`agents/candidate_iposhort.py`, key `ipo_short`)
 
 - Added 1 Jan 2027 (owner: yes to building it for paper trading, Rs 1 lakh a trade): A90_S of `stratlab/regular_batch44.py`

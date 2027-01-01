@@ -7620,6 +7620,131 @@ run("SENSEX straddles LIVE PATH: BSE quote, BFO legs, stop, 15:15 exit, SENSEX s
 run("SENSEX straddles: registered, scheduled, default off, PAPER only", t_sensex_registered_and_off)
 
 
+# ── regular batch 33: EXPIRY_WEEK, one NIFTY future held for the week after the monthly expiry (agents/candidate_expiryweek.py) ──
+import agents.candidate_expiryweek as _EXW
+
+_EXW_DAY = date(2027, 1, 25)                    # the monthly expiry: Tuesday the 26th is a holiday
+_EXW_FUT = "NIFTY27FEBFUT"
+
+
+def _exw_master(ex="NFO"):
+    f = lambda s, n, d: {"tradingsymbol": s, "name": n, "instrument_type": "FUT", "segment": "NFO-FUT", "expiry": d, "lot_size": 65}
+    return [f("NIFTY27MARFUT", "NIFTY", date(2027, 3, 30)), f(_EXW_FUT, "NIFTY", date(2027, 2, 23)), f("NIFTY27JANFUT", "NIFTY", _EXW_DAY),
+            f("BANKNIFTY27JANFUT", "BANKNIFTY", _EXW_DAY)]
+
+
+def _exw_quote(px, **kw):
+    return lambda ins: {i.split(":", 1)[1]: {"ltp": px, "open": px, "prev_close": px, "bid": px - 2, "ask": px + 2, "volume": 1000, **kw}
+                        for i in ins if i == "NFO:" + _EXW_FUT}
+
+
+@_ctx_va.contextmanager
+def _exw_env(now, px=25_000.0):
+    async def nap(s):
+        clk[0] += timedelta(seconds=s)
+    with _stx_env(now, quotes=_exw_quote(px), cls=_EXW.ExpiryWeekAgent) as (a, clk, p, qfn), \
+            _patch.object(_EXW, "now_ist", side_effect=lambda: clk[0]), _patch.object(_EXW.asyncio, "sleep", side_effect=nap), \
+            _patch.object(_ORS_vs, "_instruments", side_effect=_exw_master):
+        yield a, clk, p, qfn
+
+
+def t_exw_days_and_contract():
+    """The study's days: in on the day the near future expires (here moved by a holiday), out 7 calendar days later or the next session."""
+    assert _EXW.LAB_FINGERPRINT == "ac9d09dab1f22eae", _EXW.LAB_FINGERPRINT
+    assert _EXW.exit_day(_EXW_DAY) == date(2027, 2, 1) and _EXW.exit_day(date(2026, 12, 29)) == date(2027, 1, 5)
+    assert _EXW.exit_day(date(2027, 1, 19)) == date(2027, 1, 27), "a holiday: the next session"
+    with _patch.object(_ORS_vs, "_instruments", side_effect=_exw_master):
+        yes, c = _EXW.contracts(_EXW_DAY)
+        assert yes and c["tradingsymbol"] == _EXW_FUT
+        assert [_EXW.contracts(d)[0] for d in (date(2027, 1, 22), date(2027, 1, 27), date(2027, 2, 23))] == [False, False, True]
+
+
+def t_exw_live_path():
+    """Bought at the ask on the expiry morning, kept overnight and through a restart, sold at the bid a week later; futures costs."""
+    import costs as _costs
+    with _exw_env(_vs_at(_EXW_DAY, 9, 14, 50)) as (a, clk, p, qfn):
+        go = lambda: asyncio.run(a.enter())
+        assert go()["reason"] == "too_early" and not a.positions()
+        clk[0] = _vs_at(_EXW_DAY, 9, 15, 5)
+        assert go()["opened"] == [_EXW_FUT] and go()["reason"] == "already_entered"
+        pos = a.positions()[0]
+        assert (pos.side, pos.qty, pos.entry_px, pos.exchange, pos.product, pos.overnight) == ("BUY", 65, 25_002.0, "NFO", "NRML", True)
+        assert pos.meta == {"entry_day": "2027-01-25", "exit_due": "2027-02-01", "expiry": "2027-02-23", "lot": 65} and not a.deviations
+        assert a.overnight_holdings() == {(_EXW_FUT, "NRML"): 65}, "the 15:15 square-off must leave it alone"
+        for d in (_EXW_DAY, date(2027, 1, 27), date(2027, 1, 29)):
+            clk[0] = _vs_at(d, 15, 1, 0)
+            assert asyncio.run(a.settle_due()) == [] and asyncio.run(a.exit_due()) == []
+        b = _EXW.ExpiryWeekAgent()
+        b.import_book(a.export_book(), set(), stale=True)
+        assert [x.oid for x in b.positions()] == [pos.oid]
+        clk[0], qfn[0] = _vs_at(date(2027, 2, 1), 9, 15, 5), _exw_quote(25_300.0)
+        assert asyncio.run(a.exit_due()) == [_EXW_FUT] and not a.positions() and not a.deviations
+        t = p.trades[-1]
+        cost = _costs.round_trip_cost(25_002.0 * 65, 25_298.0 * 65, "future")
+        assert t["exit"] == 25_298.0 and abs(t["net"] - (296.0 * 65 - cost)) < 1.0 and 500 < cost < 2_000, (t, cost)
+        assert [o["transaction_type"] for o in _vs_orders("VAL-EXW-IN", "VAL-EXW-OUT")] == ["BUY", "SELL"]
+
+
+def t_exw_missed_and_late():
+    """No price = no trade or a later exit; a future that reached its own expiry settles; a restart buys late only until 09:25."""
+    with _exw_env(_vs_at(_EXW_DAY, 9, 15, 5)) as (a, clk, p, qfn):
+        good, qfn[0] = qfn[0], lambda ins: {}
+        assert asyncio.run(a.enter())["reason"] == "no_data:future_quote" and not a.positions()
+        assert clk[0] < _vs_at(_EXW_DAY, 9, 25, 0)
+    with _exw_env(_vs_at(_EXW_DAY, 9, 20, 0)) as (a, clk, p, qfn):
+        assert asyncio.run(a.catch_up(clk[0]))["entry"]["opened"] == [_EXW_FUT] and a.deviations == {"late_entry": 1}
+        good, qfn[0] = qfn[0], lambda ins: {}
+        clk[0] = _vs_at(date(2027, 2, 1), 9, 15, 5)
+        assert asyncio.run(a.exit_due()) == [] and a.positions()
+        clk[0], qfn[0] = _vs_at(date(2027, 2, 2), 15, 1, 0), good
+        assert asyncio.run(a.settle_due()) == [_EXW_FUT] and p.trades[-1]["exit_kind"] == "late_exit"
+    with _exw_env(_vs_at(_EXW_DAY, 9, 15, 5)) as (a, clk, p, qfn):
+        assert asyncio.run(a.enter())["opened"]
+        clk[0] = _vs_at(date(2027, 2, 24), 9, 15, 5)
+        assert asyncio.run(a.exit_due()) == [], "an expired contract is not sold"
+        with _patch.object(_STX, "nifty_settle_close", side_effect=lambda d: 24_000.0 if d == date(2027, 2, 23) else None):
+            assert asyncio.run(a.settle_due()) == [_EXW_FUT] and not a.positions()
+        assert p.trades[-1]["exit"] == 24_000.0 and p.trades[-1]["exit_kind"] == "missed_exit"
+    with _exw_env(_vs_at(_EXW_DAY, 9, 26, 5)) as (a, clk, p, qfn):
+        assert asyncio.run(a.enter())["reason"] == "entry_window_missed" and not a.positions()
+
+
+def t_exw_off_other_days_and_registration():
+    import platform_scheduler as _ps
+    import agents.validated_base as _vb
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WHY
+    from sebi_compliance import sebi_compliance as _sc
+    n, f = "fut_expiry_week", type(settings).model_fields
+    with _exw_env(_vs_at(date(2027, 1, 27), 9, 15, 5)) as (a, clk, p, qfn):
+        assert asyncio.run(a.enter())["reason"] == "not_monthly_expiry_day" and not a.positions()
+    with _exw_env(_vs_at(_EXW_DAY, 9, 15, 5)) as (a, clk, p, qfn):
+        with _patch.object(settings, "validated_expiry_week_enabled", False):
+            assert asyncio.run(a.enter())["reason"] == "kill_switch"
+        with _patch.object(settings, "trading_mode", "LIVE"):
+            assert asyncio.run(a.enter())["reason"] == "live_mode_refused"
+        with _patch.object(_ORS_vs, "_instruments", side_effect=lambda ex="NFO": []):
+            assert asyncio.run(a.enter())["reason"] == "no_contract"
+        assert not a.positions() and asyncio.run(a.enter())["opened"], "none of these used up the day"
+        with _patch.object(settings, "trading_mode", "LIVE"):
+            clk[0] = _vs_at(date(2027, 2, 1), 9, 15, 5)
+            assert asyncio.run(a.exit_due()) == [] and a.positions()
+    ask = lambda lots: _sc.pre_order_check(strategy=n, symbol=_EXW_FUT, exchange="NFO", transaction_type="BUY", quantity=65 * lots,
+                                           order_type="LIMIT", price_at_signal=25_000.0, signal_source="t", regime="n/a", is_future=True)[0]
+    assert ask(1) and not ask(2), "one lot fits the order limit for futures, two do not"
+    assert f["validated_expiry_week_enabled"].default is False and f["validated_expiry_week_lots"].default == 1
+    assert _ALL[n].SETTING == "expiry_week" and _vb._agent_of("VAL-EXW-IN") == n and n in _bs_va.VALIDATED_AGENTS
+    assert n in _ps.OPTION_AGENTS and _PR[n] is False and "did not pass" in _WHY[n]
+    with _patch.object(settings, "validated_expiry_week_lots", 2):
+        assert _ALL[n].dd_limit() == 2 * settings.validated_expiry_week_dd_kill * _ALL[n]._scale()
+    assert 'id="validated_exw"' in open("platform_scheduler.py").read()
+
+
+run("EXPIRY_WEEK: entry and exit day, holidays, the next month's contract; pinned", t_exw_days_and_contract)
+run("EXPIRY_WEEK LIVE PATH: one NIFTY future bought at the ask, held a week, sold at the bid", t_exw_live_path)
+run("EXPIRY_WEEK: no price, a late exit, settlement at its own expiry, no late entry after 09:25", t_exw_missed_and_late)
+run("EXPIRY_WEEK: other days, off, LIVE, one lot only; registered and off by default", t_exw_off_other_days_and_registration)
+
+
 # ── regular batch 9: NK_K2 / NK_K3, strangles held 2 / 3 sessions to expiry (agents/candidate_multistrangle.py) ──
 import agents.candidate_multistrangle as _NKS
 from stratlab import regular_batch9 as _RB9
