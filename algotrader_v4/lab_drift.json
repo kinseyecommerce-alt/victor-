@@ -242,6 +242,44 @@
    "win_pct": 67.2,
    "worst_day": -10389.22
   },
+  "NIFTY_SETTLE_1520": {
+   "bet": "row",
+   "block_dd": {
+    "p5": 1209.64,
+    "p50": 2074.02,
+    "p95": 3899.72,
+    "p99": 5145.56
+   },
+   "block_total": {
+    "p5": 30947.6,
+    "p50": 50309.5,
+    "p95": 71455.61,
+    "p99": 80232.64
+   },
+   "fill_model": "sold / bought at the open of the 15:20 bar, 1 % of the price worse (at least Rs 0.05), settled at the option's value against the index's 15:00-15:30 average (live: the bid / ask)",
+   "first": "2021-05-24",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": 108.58,
+    "p50": 645.06,
+    "p95": 1144.94,
+    "p99": 1272.0
+   },
+   "net_mean": 637.71,
+   "net_std": 797.09,
+   "net_total": 87366.5,
+   "observed_max_dd": 2907.1,
+   "ref_slippage_bps": 100.0,
+   "sessions": 1262,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_BATCH45.md",
+   "trades": 137,
+   "trades_per_session": 0.1086,
+   "win_pct": 81.8,
+   "worst_day": -2074.02
+  },
   "NK_K2": {
    "bet": "group",
    "block_dd": {
@@ -506,6 +544,44 @@
    "trades_per_session": 0.2111,
    "win_pct": 72.2,
    "worst_day": -5488.83
+  },
+  "SENSEX_SETTLE_1520": {
+   "bet": "row",
+   "block_dd": {
+    "p5": 859.68,
+    "p50": 2786.62,
+    "p95": 4087.24,
+    "p99": 5764.5
+   },
+   "block_total": {
+    "p5": 56879.54,
+    "p50": 83742.89,
+    "p95": 113863.22,
+    "p99": 129134.87
+   },
+   "fill_model": "sold / bought at the open of the 15:20 bar, 1 % of the price worse (at least Rs 0.05), settled at the option's value against the index's 15:00-15:30 average (live: the bid / ask)",
+   "first": "2022-09-01",
+   "fixed_size": true,
+   "horizon": 726,
+   "last": "2026-07-02",
+   "mean20_band": {
+    "p5": 291.52,
+    "p50": 716.56,
+    "p95": 1244.24,
+    "p99": 1414.04
+   },
+   "net_mean": 742.95,
+   "net_std": 920.63,
+   "net_total": 109214.13,
+   "observed_max_dd": 2882.25,
+   "ref_slippage_bps": 100.0,
+   "sessions": 939,
+   "slip_floor_rs": 0.05,
+   "study": "stratlab/REGULAR_BATCH45.md",
+   "trades": 147,
+   "trades_per_session": 0.1565,
+   "win_pct": 80.3,
+   "worst_day": -2786.62
   },
   "SP_D1_5": {
    "bet": "row",

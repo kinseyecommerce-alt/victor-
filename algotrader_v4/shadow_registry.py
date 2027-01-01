@@ -609,7 +609,8 @@ AGENT_MAX_HOLD_DAYS = {"auc_fade": 0, "attn_on": 5, "vrp_winged": 10, "pead_h60"
                        "opt_st30_sell": 0, "opt_jade_exp": 0, "opt_icwide_exp": 0,
                        "opt_straddle_1030": 0, "opt_straddle_1200": 0, "opt_prem10": 0, "gap_close": 0,
                        "gap_half": 0, "opt_strangle_k2": 10, "opt_strangle_k3": 10, "opt_sensex_1030": 0, "opt_sensex_1200": 0,
-                       "split_short": 0, "rights_short": 0, "ipo_short": 0, "ban_short": 0, "opt_sensex_move": 0, "fut_expiry_week": 15}
+                       "split_short": 0, "rights_short": 0, "ipo_short": 0, "ban_short": 0, "opt_sensex_move": 0, "fut_expiry_week": 15,
+                       "opt_settle_nifty": 0, "opt_settle_sensex": 0}
 
 
 def forward_test_specs() -> list[ShadowSpec]:

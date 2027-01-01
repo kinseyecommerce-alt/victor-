@@ -7620,6 +7620,161 @@ run("SENSEX straddles LIVE PATH: BSE quote, BFO legs, stop, 15:15 exit, SENSEX s
 run("SENSEX straddles: registered, scheduled, default off, PAPER only", t_sensex_registered_and_off)
 
 
+import agents.candidate_settle as _SET
+
+
+def t_set_decision_is_the_study():
+    """On made-up expiry days the live choice at 15:20 equals the study's pick, buying and selling; the size equals the study's."""
+    import random as _rnd
+    import numpy as _np
+    B, r, hits = _SET.B45, _rnd.Random(45), 0
+    assert _SET.LAB_FINGERPRINT == "bc1f73dfc5ca66ea", _SET.LAB_FINGERPRINT
+    for i in range(80):
+        sym, px, c = ("NIFTY", 25_000.0, []) if i % 2 else ("SENSEX", 82_000.0, [])
+        for _m in range(375):
+            px *= 1 + r.gauss(0, 0.0002)
+            c.append(px)
+        spot, step = c[_SET.T - 1], B.E.STEP[sym]
+        o = B.outlook(_np.array(c), _SET.T)
+        chain, prices = {}, {}
+        for k in range(int(spot * 0.985 // step) * step, int(spot * 1.015), step):
+            for typ in ("CE", "PE"):
+                p = max(0.05, round(B.fair(*o, k, typ) * r.uniform(0.9, 1.1) + r.gauss(0, 2e-4 * spot), 2))
+                chain[(k, typ)] = {"c": _np.full(375, p), "o": _np.full(375, p)}
+                prices[(k, typ)] = p
+        d = B.E.Day(sym, "2026-04-16", "2026-04-16", 0, {"c": _np.array(c)}, chain)
+        live = _SET.outlook({m: c[m] for m in range(285, _SET.T)}, _SET.T, spot)
+        assert abs(live[0] - o[0]) < 1e-9 and live[1] == o[1]
+        for side in (-1, 1):
+            want, got = B.pick(d, _SET.T, side), _SET.choose(live, spot, prices, side)
+            assert (want is None) == (got is None) and (want is None or want[:3] == got[:3]), (want, got)
+            hits += want is not None
+        lot = B.E.lot_size(sym, date(2026, 4, 16))
+        assert _SET.leg_qty(spot, lot, B.E.MAX_UNITS[sym]) == B.E.units(d, B.E.Plan(_SET.T, 374, [B.E.Leg(k, "CE", -1)]), [10.0])
+    assert 60 < hits, hits
+    full = {m: 100.0 for m in range(285, 365)}
+    assert _SET.outlook(full, 365, 103.0)[0] == 101.0, "20 of 30 minutes known at 100, the rest at the live 103"
+    assert _SET.outlook({m: x for m, x in full.items() if m != 350}, 365, 100.0) is None, "a missing minute of the average"
+
+
+@_ctx_va.contextmanager
+def _set_env(now, sensex=True, px=None, spot=82_000.0, closes=None, half=0.5):
+    """An expiry afternoon that stood still at `spot` except for the noise of the hour before; every option at its fair value, `px`
+    ({(strike, type): price}) excepted."""
+    cls = _SET.SettleSensexAgent if sensex else _SET.SettleNiftyAgent
+    day = _SX_DAY if sensex else _STX_DAY
+    base = closes if closes is not None else {m: spot * (1 + (2e-4 if m % 2 and m < 345 else 0)) for m in range(285, 375)}
+    name = lambda k, typ: _sx_sym(typ, k) if sensex else _vs_tsym(typ, k, day)
+    asked = []
+
+    def quotes(ins):
+        asked.append(list(ins))
+        o = _SET.outlook(base, _SET.T, spot)
+        out = {("SENSEX" if sensex else "NIFTY 50"): {"ltp": spot, "bid": 0, "ask": 0}}
+        for k in range(int(spot * 0.98 // 50) * 50, int(spot * 1.02), 50):
+            for typ in ("CE", "PE"):
+                p = (px or {}).get((k, typ)) or round(_SET.B45.fair(*o, k, typ), 2) if o else 10.0
+                out[name(k, typ)] = {"ltp": p, "bid": p - half if p > half else 0, "ask": p + half, "volume": 1000}
+        return {i.split(":", 1)[1]: out[i.split(":", 1)[1]] for i in ins if i.split(":", 1)[1] in out}
+    with _stx_env(now, quotes=quotes, cls=cls) as (a, clk, p, qfn), \
+            _patch.object(_SET, "now_ist", side_effect=lambda: clk[0]), \
+            _patch.object(_ORS_vs, "_instruments", side_effect=lambda ex="NFO": _sx_instruments() if sensex else _vs_instruments(exp=day)), \
+            _patch.object(a, "_index_closes", side_effect=lambda n: {m: x for m, x in base.items() if m < n.hour * 60 + n.minute - 555}):
+        yield a, clk, p, name, asked
+
+
+def t_set_live_path():
+    """A call priced Rs 60 too high is sold at the bid and a put Rs 60 too low bought at the ask, once, and both are settled at the average."""
+    for sensex, spot, k1, k2, day, units in ((True, 82_000.0, 82_000, 82_200, _SX_DAY, 40), (False, 25_000.0, 25_000, 25_100, _STX_DAY, 130)):
+        px = {(k1, "CE"): 75.0, (k2, "PE"): 140.0 if sensex else 45.0}
+        with _set_env(_vs_at(day, 15, 19, 59), sensex, px, spot) as (a, clk, p, name, asked):
+            go = lambda: asyncio.run(a.decide_and_enter())
+            assert go()["reason"] == "too_early" and not asked
+            clk[0] = _vs_at(day, 15, 20, 5)
+            out = go()
+            sold, bought = name(k1, "CE"), name(k2, "PE")
+            assert out["opened"] == [sold, bought], out
+            assert len(asked) == 1 and len(asked[0]) > 20, "the index and its options in one request"
+            pos = {x.symbol: x for x in a.positions()}
+            assert (pos[sold].side, pos[sold].qty, pos[sold].entry_px) == ("SELL", units, 74.5)
+            assert (pos[bought].side, pos[bought].entry_px) == ("BUY", px[(k2, "PE")] + 0.5) and pos[bought].qty == units
+            assert pos[sold].overnight and not a.deviations and pos[sold].meta["known"] == 20
+            clk[0] = _vs_at(day, 15, 20, 20)
+            assert go()["reason"] == "already_entered"
+            clk[0] = _vs_at(day, 15, 25, 0)
+            assert asyncio.run(a.exit_due()) == [] and asyncio.run(a.check_stops()) == [] and asyncio.run(a.settle_due()) == []
+            b = type(a)()                                                     # a restart before the settlement
+            import json as _js
+            b.import_book(_js.loads(_js.dumps(a.export_book())), set(), False)
+            assert sorted(x.symbol for x in b.positions()) == sorted([sold, bought])
+            clk[0] = _vs_at(day, 15, 31, 0)
+            settle = k1 + 10.0
+            with _patch.object(a, "_settle_close", return_value=None):
+                assert asyncio.run(a.settle_due()) == [] and len(a.positions()) == 2, "no average yet: asked again"
+            with _patch.object(a, "_settle_close", return_value=settle):
+                assert sorted(asyncio.run(a.settle_due())) == sorted([sold, bought]) and not a.positions()
+            t = {x["symbol"]: x for x in p.trades if x["strategy"] == a.name}
+            assert len(t) == 2 and t[sold]["exit"] == 10.0 and t[bought]["exit"] == k2 - settle
+            assert {x["exit_kind"] for x in t.values()} == {"normal"} and not a.deviations
+            assert abs(t[sold]["gross"] - 64.5 * units) < 0.01 and t[sold]["fair"] < 20 and t[sold]["net"] < t[sold]["gross"]
+            assert a.structures[out_gid(a, day)]["status"] == "closed"
+
+
+def out_gid(a, day):
+    return f"{a.GID_PREFIX}-{day.strftime('%Y%m%d')}"
+
+
+def t_set_when_nothing_is_traded():
+    dear = {(82_000, "CE"): 75.0}
+    for now, kw, want in ((_vs_at(_SX_DAY, 15, 20, 5), {}, "sell: no_gap; buy: no_gap"),
+                          (_vs_at(_SX_DAY, 15, 23, 0), {"px": dear}, "entry_window_missed"),
+                          (_vs_at(date(2026, 12, 30), 15, 20, 5), {"px": dear}, "not_sensex_expiry_day")):
+        with _set_env(now, **kw) as (a, clk, p, name, asked):
+            out = asyncio.run(a.decide_and_enter())
+            assert out["reason"] == want and not a.positions() and a.done_today("entry"), out
+    # the last price shows a gap, the bid does not
+    with _set_env(_vs_at(_SX_DAY, 15, 20, 5), px=dear, half=70.0) as (a, clk, p, name, asked):
+        out = asyncio.run(a.decide_and_enter())
+        assert "sell: no_gap_at_the_touch" in out["reason"] and not a.positions(), out
+    # a bar that is late is asked for again; the next minute uses that minute's closes
+    late = {m: 82_000.0 * (1 + (2e-4 if m % 2 and m < 345 else 0)) for m in range(285, 364)}
+    with _set_env(_vs_at(_SX_DAY, 15, 20, 5), px=dear, closes=late) as (a, clk, p, name, asked):
+        assert asyncio.run(a.decide_and_enter())["reason"] == "no_data:index_bars" and not a.done_today("entry") and not asked
+        late.update({m: 82_000.0 for m in range(364, 375)})
+        clk[0] = _vs_at(_SX_DAY, 15, 21, 5)
+        assert name(82_000, "CE") in asyncio.run(a.decide_and_enter())["opened"] and a.deviations == {"late_entry": 1}
+        assert a.positions()[0].meta["known"] == 21
+    with _set_env(_vs_at(_SX_DAY, 15, 20, 5), px=dear) as (a, clk, p, name, asked):
+        with _patch.object(settings, "validated_settle_sensex_enabled", False):
+            assert asyncio.run(a.decide_and_enter())["reason"] == "kill_switch"
+        with _patch.object(settings, "trading_mode", "LIVE"):
+            assert asyncio.run(a.decide_and_enter())["reason"] == "live_mode_refused"
+        assert not asked and not a.positions()
+
+
+def t_set_index_bars_and_registration():
+    """Only completed bars of today are read, from the right index; both agents are registered, off by default and have their jobs."""
+    import platform_scheduler as _ps
+    import agents.validated_base as _vb
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WHY
+    from kite_client import kite_client as _kc
+    rows = [{"date": datetime(2026, 12, 31, 15, m), "close": 82_000.0 + m} for m in (18, 19, 20)] + \
+           [{"date": datetime(2026, 12, 30, 15, 18), "close": 1.0}]
+    for cls, tok in ((_SET.SettleSensexAgent, 265), (_SET.SettleNiftyAgent, 256265)):
+        with _patch.object(_kc, "historical_data", return_value=rows) as h:
+            assert cls()._index_closes(_vs_at(_SX_DAY, 15, 20, 5)) == {363: 82_018.0, 364: 82_019.0} and h.call_args[0][0] == tok
+    for n, tag in (("opt_settle_nifty", "VAL-SVN-S"), ("opt_settle_sensex", "VAL-SVX-SET")):
+        assert n in _ps.OPTION_AGENTS and n in _ps.SETTLE_1520 and n not in _ps.REG_STRADDLES, "no 15:15 exit job"
+        f = type(settings).model_fields[f"validated_{_ALL[n].SETTING}_enabled"]
+        assert f.default is False and _PR[n] is False and _WHY[n] and _vb._agent_of(tag) == n and n in _bs_va.VALIDATED_AGENTS
+
+
+run("Settlement average 15:20: the live choice and size == the study's, 80 days", t_set_decision_is_the_study)
+run("Settlement average 15:20 LIVE PATH: sell dear, buy cheap, restart, settled at the average (NIFTY, SENSEX)", t_set_live_path)
+run("Settlement average 15:20: no gap, wide spread, late bar, other days, off, LIVE", t_set_when_nothing_is_traded)
+run("Settlement average 15:20: completed bars only; registered and off by default", t_set_index_bars_and_registration)
+
+
 # ── regular batch 33: EXPIRY_WEEK, one NIFTY future held for the week after the monthly expiry (agents/candidate_expiryweek.py) ──
 import agents.candidate_expiryweek as _EXW
 

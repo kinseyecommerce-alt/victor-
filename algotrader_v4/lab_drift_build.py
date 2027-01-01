@@ -69,10 +69,12 @@ from stratlab import regular_swing as RS
 from stratlab import robustness as R
 
 HORIZON, MEAN_BLOCK, WINDOW = 726, 10.0, 20
-FILES = ("b20", "b9", "sensex", "b5", "split", "b21", "b40", "b44", "b24")     # the result files, one argument each
+FILES = ("b20", "b9", "sensex", "b5", "split", "b21", "b40", "b44", "b45", "b24")     # the result files, one argument each
 OPT_FILL = ("sold at the open of the entry minute's bar less 1 % of the price (at least Rs 0.05), bought back the same way; "
             "a stop fills at the stop price, or the bar's open if that is worse (stratlab/regular_opt_engine)")
 OPT = {"cal": "nifty", "bet": "day", "fixed_size": True, "slip": 100.0, "floor": 0.05, "fill": OPT_FILL}
+SETTLE_FILL = ("sold / bought at the open of the 15:20 bar, 1 % of the price worse (at least Rs 0.05), settled at the option's value "
+               "against the index's 15:00-15:30 average (live: the bid / ask)")
 B20 = {**OPT, "src": "b20", "day": "entry_date"}
 SOURCES = {
     "STRADDLE920-sl50-expiry": {**B20, "table": ("ref", "STR0920_SL50-exp"), "study": "stratlab/STRADDLE920.md"},
@@ -113,6 +115,10 @@ SOURCES = {
               "fixed_size": False, "slip": 15.0, "study": "stratlab/REGULAR_BATCH44.md",
               "fill": "short at the official open, cover at the official close, 15 bps slippage a side (live: the bid "
                       "at 09:15:05, out at 15:15)"},
+    "NIFTY_SETTLE_1520": {**OPT, "src": "b45", "table": ("NIFTY", "NIFTY_SETTLE_1520"), "cal": "b45", "bet": "row",
+                          "study": "stratlab/REGULAR_BATCH45.md", "fill": SETTLE_FILL},
+    "SENSEX_SETTLE_1520": {**OPT, "src": "b45", "table": ("SENSEX", "SENSEX_SETTLE_1520"), "cal": "b45", "bet": "row",
+                           "study": "stratlab/REGULAR_BATCH45.md", "fill": SETTLE_FILL},
     "AUC-FADE-2PCT-RUN_2": {"src": "b24", "table": ("auc_fade", "RUN_2"), "cal": "b24", "size": 50.0, "bet": "row",
                             "fixed_size": False, "slip": 5.0, "study": "stratlab/REGULAR_BATCH24.md",
                             "fill": "entry = the 09:15 bar's open, exit = the 09:20 bar's open, or for a winner the open of "
@@ -188,6 +194,14 @@ def series(spec: dict, files: dict) -> tuple[list, list, str, str, int]:
         for d, _s, net in rows:
             daily[pos[d]] += net
         return [net for _d, _s, net in rows], daily, cal[0], cal[-1], len(cal)
+    if spec["cal"] == "b45":                                 # one agent trades both 15:20 rules of its index
+        sym = spec["table"][0]
+        cal = j["days"][sym]
+        pos, daily = {d: i for i, d in enumerate(cal)}, [0.0] * len(cal)
+        rows = sorted((t["entry_date"], r, float(t["net"])) for r in ("SELL_1520", "BUY_1520") for t in j["trades"][f"{sym} set"][r])
+        for d, _r, net in rows:
+            daily[pos[d]] += net
+        return [net for _d, _r, net in rows], daily, cal[0], cal[-1], len(cal)
     rows = j[spec["table"][0]][spec["table"][1]]
     if spec["cal"] == "j":                                   # stock studies: `j0` = the session's index, WARM = the first
         ses = rep["sessions"]
@@ -246,6 +260,7 @@ def main(argv=None) -> int:
     for k in FILES:
         ap.add_argument(f"--{k}")
     ap.add_argument("--b24-days")
+    ap.add_argument("--b45-days")                            # {"NIFTY": [every session of the data], "SENSEX": [...]}
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab_drift.json"))
     ap.add_argument("--mc", type=int, default=2000)
     a = ap.parse_args(argv)
@@ -258,6 +273,11 @@ def main(argv=None) -> int:
         files["b40"]["report"] = {k: files["b40"][k] for k in ("sessions", "results")}
     if "b44" in files:                                       # judged from its first trade (session 2623 of 3715) on
         files["b44"]["report"] = {"sessions": ["2022-08-01", "2026-12-28", 3715 - 2623], "results": files["b44"]["results"]}
+    if "b45" in files:
+        with open(a.b45_days) as fh:
+            files["b45"]["days"] = json.load(fh)
+        files["b45"]["report"] = {"results": [{"id": f"{s}_SETTLE_1520", **{k: sum(files["b45"]["results"][f"{s} set {r}"][k]
+                                  for r in ("SELL_1520", "BUY_1520")) for k in ("trades", "net")}} for s in ("NIFTY", "SENSEX")]}
     if "b24" in files:
         with open(a.b24_days) as fh:
             files["b24"]["days"] = json.load(fh)["cal"]
