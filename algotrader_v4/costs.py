@@ -33,6 +33,8 @@ _RATES = {
     #                 brokerage      stt_buy  stt_sell  exch      stamp_buy  dp (₹ per sell, GST incl.)
     "equity_mis": {"bro": ("pct", 0.0003, 20.0), "stt_buy": 0.0,   "stt_sell": 0.00025, "exch": 0.0000307, "stamp": 0.00003, "dp": 0.0},
     "equity_cnc": {"bro": ("flat", 0.0, 0.0),    "stt_buy": 0.001, "stt_sell": 0.001,   "exch": 0.0000307, "stamp": 0.00015, "dp": 15.34},
+    # delivery of an exchange-traded fund: no STT on the purchase, 0.001 % on the sale of an equity fund (gold funds pay none)
+    "etf_cnc":    {"bro": ("flat", 0.0, 0.0),    "stt_buy": 0.0,   "stt_sell": 0.00001, "exch": 0.0000307, "stamp": 0.00015, "dp": 15.34},
     "option":     {"bro": ("flat", 0.0, 20.0),   "stt_buy": 0.0,   "stt_sell": 0.0015,  "exch": 0.0003553, "stamp": 0.00003, "dp": 0.0},
     "future":     {"bro": ("pct", 0.0003, 20.0), "stt_buy": 0.0,   "stt_sell": 0.0005,  "exch": 0.0000183, "stamp": 0.00002, "dp": 0.0},
 }

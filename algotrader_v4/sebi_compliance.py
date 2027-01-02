@@ -72,6 +72,7 @@ APPROVED_ALGO_IDS: dict[str, str] = {
     "opt_settle_nifty": "ALGO-SVN-038",
     "opt_settle_sensex": "ALGO-SVX-039",
     "panic_buy": "ALGO-PAN-040",
+    "next50_gold": "ALGO-N50-041",
 }
 
 _STRATEGY_DISCLOSURES: dict[str, dict] = {

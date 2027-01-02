@@ -62,6 +62,7 @@ STRATEGY_LABELS = {
     "opt_sensex_1030": "SENSEX expiry-day 10:30 straddle (candidate)",
     "opt_sensex_1200": "SENSEX expiry-day 12:00 straddle (candidate)",
     "opt_sensex_move": "SENSEX expiry-day option after a sudden move (candidate)",
+    "next50_gold": "Next 50 + gold holding, rebalanced monthly",
     "panic_buy": "Largest fallers after a market panic, 10 sessions (candidate)",
     "opt_settle_nifty": "NIFTY expiry-day settlement average, 15:20 (candidate)",
     "opt_settle_sensex": "SENSEX expiry-day settlement average, 15:20 (candidate)",

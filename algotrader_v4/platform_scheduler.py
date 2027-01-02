@@ -158,6 +158,10 @@ class PlatformScheduler:
                             day_of_week=VALIDATED_DOW, id="validated_exw", misfire_grace_time=120)
         self._sched.add_job(self._validated_pan, "cron", hour=9, minute="15,26,40", second=5,
                             day_of_week=VALIDATED_DOW, id="validated_pan", misfire_grace_time=120)
+        # NEXT50_GOLD: the monthly look at the holding (later times: no good price before)
+        for hh, mm in ((10, 0), (10, 20), (11, 0)):
+            self._sched.add_job(self._validated_n50, "cron", hour=hh, minute=mm, second=5,
+                                day_of_week=VALIDATED_DOW, id=f"validated_n50_{hh}{mm:02d}", misfire_grace_time=300)
         # AF2_HALF (gap_half): its half-gap target on completed minute bars, every minute until the 09:30:05 exit
         self._sched.add_job(self._validated_gfh_check, "cron", hour=9, minute="16-29", second=25,
                             day_of_week=VALIDATED_DOW, id="validated_gfh_check", misfire_grace_time=25)
@@ -618,6 +622,11 @@ class PlatformScheduler:
         if _trading_today():
             await self._validated_call("panic_buy", "exit_due")
             await self._validated_call("panic_buy", "enter")
+
+    async def _validated_n50(self) -> None:
+        """10:00:05: NEXT50_GOLD's first purchase, else its monthly rebalance; nothing to do on most days."""
+        if _trading_today():
+            await self._validated_call("next50_gold", "rebalance")
 
     async def _validated_gfh_check(self) -> None:
         """09:16:25 .. 09:29:25: AF2_HALF's half-gap target on the completed minute bars."""

@@ -211,6 +211,10 @@ class Settings(BaseSettings):
     # the 20 largest fallers after a market panic (agents/candidate_panicbuy.py, REGULAR_BATCH52.md): PAPER only, off by default
     validated_panic_buy_enabled: bool = False
     validated_panic_buy_dd_kill: float = 500_000.0      # about the worst panic of the study: -24 % of 20 x Rs 1 lakh
+    # a long-term holding, 70 % Next 50 fund and 30 % gold fund, Rs 1 crore (agents/holding_next50gold.py, NEXT50_GOLD.md): PAPER, off
+    validated_next50_gold_enabled: bool = False
+    validated_next50_gold_sell: bool = False            # true: sell all of it at the next job and buy nothing
+    validated_next50_gold_dd_kill: float = 2_500_000.0  # of SOLD units only; the holding itself has no stop
     # the settlement average at 15:20 on expiry day (agents/candidate_settle.py, REGULAR_BATCH45.md): PAPER only, off by default
     validated_settle_nifty_enabled: bool = False
     validated_settle_nifty_dd_kill: float = 20_000.0    # ~10 x the worst day of the study's two rules together (-Rs 2.1 k)

@@ -49,6 +49,7 @@ Real funds from the exchange's daily closing prices, before tax and broker charg
 - Gold fund, 179 months: 9.3 %. Next 50 / gold 70 / 30, rebalanced monthly: 13.9 %, worst fall -17 %; t of the lead 0.5. Mix chosen after seeing the data.
 - Midcap 150 (54 months) and enhanced value (51 months) funds: far ahead in the first half only. Momentum fund, 57 months: 8.8 % against 9.4 %.
   The Nifty200 Momentum 30 index's large lead is mostly the back-calculated part before its launch in August 2020.
+Next 50 / gold runs as the PAPER holding next50_gold (off; NEXT50_GOLD.md: worst fall by day -25 %).
 None proves a lead over NIFTY at t 2 with a long record; funds that closed are not in the comparison.
 
 ## Protocol

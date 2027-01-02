@@ -588,6 +588,20 @@ Strategies that passed stratlab's pre-registered protocol run as PAPER-only, sch
 - Job `validated_pan` (09:15, 09:26, 09:40: exits, then entry). Tags `VAL-PAN-*`. Settings `VALIDATED_PANIC_BUY_ENABLED` (default false),
   `_DD_KILL` 500,000. Tests `t_pan_*`. No drift reference: trades of one panic are one bet.
 
+#### Holding for comparison: NEXT50_GOLD (`agents/holding_next50gold.py`, key `next50_gold`)
+
+- Added 2 Jan 2027 (owner: yes to building it in paper, switched off): Rs 1 crore x scale, 70 % JUNIORBEES, 30 % GOLDBEES, rebalanced on the
+  first session of a month. Rule, history and the pure `orders`: `stratlab/next50_gold.py`, `stratlab/NEXT50_GOLD.md`. Weights chosen after
+  seeing the data: not a proven edge (t of the lead over NIFTY 0.51, worst fall -25 %).
+- Job `validated_n50_*` (10:00:05, 10:20:05, 11:00:05): at most Rs 9 lakh an order (`pre_order_check` refuses more than Rs 10 lakh), nothing while
+  a price is missing or the spread is above 0.5 %. What is left of a month's orders stays in `flags["plan"]` and goes on at the next job.
+- Each order is a position of its own; a sale closes the oldest units first, a part of a purchase as `<order id>-<k>` (the ledger closes whole
+  ids). Charges `etf_cnc` in `costs.py`.
+- A split is found by the price against the last session's; any other jump beyond a third stops trading (`price_jump`).
+- It never sells out by itself and has no stop. Switching it off keeps the holding without rebalancing; `VALIDATED_NEXT50_GOLD_SELL=true` (with the
+  agent still on) sells all. `VALIDATED_NEXT50_GOLD_ENABLED` default false, `_DD_KILL` 2,500,000 counts sold units only, as the portfolio brake does.
+  Tests `t_n50_*`. Its unrealised profit is part of the dashboard's total.
+
 #### Candidate agent: EXPIRY_WEEK, one NIFTY future for the week after the monthly expiry (`agents/candidate_expiryweek.py`, key `fut_expiry_week`)
 
 - Added 1 Jan 2027 (owner: "Build nifty future ideas also"; PAPER, 1 lot): EXPIRY_WEEK of `stratlab/regular_batch33.py`

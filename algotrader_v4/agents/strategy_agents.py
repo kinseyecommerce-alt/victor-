@@ -36,6 +36,7 @@ from agents.candidate_sensex import Sensex1030Agent, Sensex1200Agent
 from agents.candidate_sensexmove import SensexMoveAgent
 from agents.candidate_expiryweek import ExpiryWeekAgent
 from agents.candidate_panicbuy import PanicBuyAgent
+from agents.holding_next50gold import Next50GoldAgent
 from agents.candidate_settle import SettleNiftyAgent, SettleSensexAgent
 from agents.validated_pead import PeadCandidateAgent
 
@@ -66,6 +67,7 @@ ALL_AGENTS: dict[str, BaseAgent] = {
     "opt_sensex_1030": Sensex1030Agent(),          # VALIDATED_SENSEX_1030_ENABLED (default off)
     "opt_sensex_1200": Sensex1200Agent(),          # VALIDATED_SENSEX_1200_ENABLED (default off)
     "opt_sensex_move": SensexMoveAgent(),          # VALIDATED_SENSEX_MOVE_ENABLED (default off)
+    "next50_gold": Next50GoldAgent(),              # VALIDATED_NEXT50_GOLD_ENABLED (default off)
     "panic_buy": PanicBuyAgent(),                  # VALIDATED_PANIC_BUY_ENABLED (default off)
     "opt_settle_nifty": SettleNiftyAgent(),        # VALIDATED_SETTLE_NIFTY_ENABLED (default off)
     "opt_settle_sensex": SettleSensexAgent(),      # VALIDATED_SETTLE_SENSEX_ENABLED (default off)
@@ -94,7 +96,7 @@ PROVEN = {"auc_fade": False, "attn_on": False, "vrp_winged": False, "pead_h60": 
           "opt_strangle_k2": False, "opt_strangle_k3": False,
           "opt_sensex_1030": False, "opt_sensex_1200": False,
           "split_short": False, "rights_short": False, "ipo_short": False, "ban_short": False, "opt_sensex_move": False, "fut_expiry_week": False,
-          "opt_settle_nifty": False, "opt_settle_sensex": False, "panic_buy": False}
+          "opt_settle_nifty": False, "opt_settle_sensex": False, "panic_buy": False, "next50_gold": False}
 WHY_NOT_PROVEN = {
     "auc_fade": "signal and entry use the final 09:15 auction price, which is not known while pre-open orders can "
                 "be placed (not executable as tested); DSR below 0.95 at the current N. Its optional trailing stop "
@@ -169,6 +171,8 @@ WHY_NOT_PROVEN = {
                        "at the lab's N (stratlab/REGULAR_SENSEX.md): not separable from luck",
     "fut_expiry_week": "holds one NIFTY future for the week after the monthly expiry (EXPIRY_WEEK, stratlab/REGULAR_BATCH33.md): did not "
                        "pass, t 1.62 on the unseen years 2005-2011 (2.0 needed); one trade a month, full market risk, no stop",
+    "next50_gold": "a long-term holding (70 % NIFTY Next 50 fund, 30 % gold fund, stratlab/NEXT50_GOLD.md), not a trading edge: funds and "
+                   "weights were chosen after seeing 15 years of prices, and its lead over NIFTY may be luck (t 0.5)",
     "panic_buy": "buys the 20 largest fallers after a day on which 500 shares fell 3 % (PANIC_WEAK, stratlab/REGULAR_BATCH52.md): did not "
                  "pass its study, about three panics a year, the worst one lost 24 %",
     "opt_settle_nifty": "sells the dearest and buys the cheapest NIFTY option against the settlement average at 15:20 on expiry day "
