@@ -7900,6 +7900,292 @@ run("EXPIRY_WEEK: no price, a late exit, settlement at its own expiry, no late e
 run("EXPIRY_WEEK: other days, off, LIVE, one lot only; registered and off by default", t_exw_off_other_days_and_registration)
 
 
+# ── NEXT50_GOLD: the long-term holding of two funds (agents/holding_next50gold.py) ──
+import agents.holding_next50gold as _N50A
+from stratlab import next50_gold as _N50S
+
+_N50_DAY = date(2027, 1, 5)
+
+
+def _n50_q(j=700.0, g=100.0, **over):
+    px = {"JUNIORBEES": j, "GOLDBEES": g}
+    return lambda ins: {i.split(":", 1)[1]: {"ltp": px[i.split(":", 1)[1]], "open": px[i.split(":", 1)[1]], "bid": px[i.split(":", 1)[1]],
+                                             "ask": px[i.split(":", 1)[1]], "prev_close": px[i.split(":", 1)[1]], "volume": 1000,
+                                             **over.get(i.split(":", 1)[1], {})} for i in ins}
+
+
+@_ctx_va.contextmanager
+def _n50_env(now, quotes=None):
+    with _stx_env(now, quotes=quotes or _n50_q(), cls=_N50A.Next50GoldAgent) as (a, clk, p, qfn), \
+            _patch.object(_N50A, "now_ist", side_effect=lambda: clk[0]):
+        yield a, clk, p, qfn
+
+
+def t_n50_rule():
+    """First the money 70 / 30, then back to 70 / 30; the history takes a split out and pays the charges."""
+    assert _N50A.LAB_FINGERPRINT == "58568e38d202ab6d", _N50A.LAB_FINGERPRINT
+    px = {"JUNIORBEES": 700.0, "GOLDBEES": 100.0}
+    assert _N50S.orders({}, px, 1e7) == {"JUNIORBEES": 10_000, "GOLDBEES": 30_000}
+    assert _N50S.orders({"JUNIORBEES": 10_000, "GOLDBEES": 30_000}, {"JUNIORBEES": 800.0, "GOLDBEES": 100.0}, 5) == {"JUNIORBEES": -375, "GOLDBEES": 3_000}
+    days = ["2020-01-01", "2020-01-02", "2020-02-03"]
+    d = {x: {"JUNIORBEES": 700.0, "GOLDBEES": 100.0 if i < 2 else 1.0, "NIFTYBEES": 100.0} for i, x in enumerate(days)}
+    out, n, paid = _N50S.simulate(days, d)
+    assert n == 2 and 0 < paid < 8_000 and abs(out[-1][1] - (1e7 - paid)) < 1e-6 and out[-1][2] == 1e7, (n, paid, out)
+    import costs as _c
+    assert _c.round_trip_cost(900_000, 900_000, "etf_cnc") < 300 < _c.round_trip_cost(900_000, 900_000, "equity_cnc")
+
+
+def t_n50_live_path():
+    """Rs 1 crore in orders of at most Rs 9 lakh; nothing on other days; a monthly rebalance sells first, oldest units first; restart; sell all."""
+    import json
+    with _n50_env(_vs_at(_N50_DAY, 10, 0, 5)) as (a, clk, p, qfn):
+        assert asyncio.run(a.rebalance())["done"] and a._held() == {"JUNIORBEES": 10_000, "GOLDBEES": 30_000}
+        assert len(a.positions()) == 8 + 4 and all(x.qty * x.entry_px <= 901_000 and x.overnight and x.product == "CNC" for x in a.positions())
+        assert asyncio.run(a.rebalance())["reason"] == "nothing_to_do"
+        clk[0], qfn[0] = _vs_at(date(2027, 1, 29), 10, 0, 5), _n50_q(j=800.0)
+        assert asyncio.run(a.rebalance())["reason"] == "nothing_to_do", "the same month"
+        clk[0] = _vs_at(date(2027, 2, 1), 10, 0, 5)
+        first = a.positions()[0].oid if a.positions()[0].symbol == "JUNIORBEES" else next(x.oid for x in a.positions() if x.symbol == "JUNIORBEES")
+        assert asyncio.run(a.rebalance())["done"] and a._held() == {"JUNIORBEES": 9_625, "GOLDBEES": 33_000}
+        t = p.trades[-1]
+        assert (t["oid"], t["qty"], t["cost_kind"]) == (first + "-1", 375, "etf_cnc") and 37_000 < t["net"] < 37_500, t
+        row = {s: _vbN50.paper_row(s, "CNC")["quantity"] for s in _N50A.FUNDS}
+        assert row == a._held(), row
+        book = json.loads(json.dumps(a.export_book()))
+        b = _N50A.Next50GoldAgent()
+        b.import_book(book, {x["oid"] for x in p.trades}, False)
+        assert b._held() == a._held() and b.flags["plan"] == a.flags["plan"], "a restart keeps it"
+        with _patch.object(settings, "validated_next50_gold_sell", True):
+            clk[0] = _vs_at(date(2027, 2, 2), 10, 0, 5)
+            assert asyncio.run(a.rebalance())["done"] and not a.positions() and asyncio.run(a.rebalance())["reason"] == "nothing_to_do"
+        assert sum(x["qty"] for x in p.trades if x["symbol"] == "GOLDBEES") == 33_000
+        assert sum(x["qty"] for x in p.trades if x["symbol"] == "JUNIORBEES") == 10_000
+
+
+def t_n50_cut_short():
+    """A refused order ends the run; the next job buys only what is missing, also in the next month; a part sold before a crash is not sold twice."""
+    import json
+    from sebi_compliance import sebi_compliance as _sc
+    with _n50_env(_vs_at(date(2027, 1, 29), 11, 0, 5)) as (a, clk, p, qfn):
+        seen = []
+        def some(**k):
+            seen.append(k)
+            return (len(seen) <= 5, "ALGO", "no")
+        with _patch.object(_sc, "pre_order_check", side_effect=some):
+            assert asyncio.run(a.rebalance())["done"] is False and 0 < sum(a._held().values()) < 40_000
+        clk[0] = _vs_at(date(2027, 2, 1), 10, 0, 5)
+        assert asyncio.run(a.rebalance())["done"] and a._held() == {"JUNIORBEES": 10_000, "GOLDBEES": 30_000}
+        before = json.loads(json.dumps(a.export_book()))
+        before["flags"]["plan"] = {"for": "2027-03", "left": {"JUNIORBEES": -375, "GOLDBEES": 3_000}, "first": False}
+        clk[0], qfn[0] = _vs_at(date(2027, 3, 1), 10, 0, 5), _n50_q(j=800.0)
+        asyncio.run(a.rebalance())
+        b = _N50A.Next50GoldAgent()
+        with _patch.object(_N50A, "paper_fill_at") as fix:
+            b.import_book(before, {x["oid"] for x in p.trades}, False)
+        assert b._held()["JUNIORBEES"] == 9_625 and b.flags["plan"]["left"] == {"JUNIORBEES": 0, "GOLDBEES": 3_000} and fix.call_count == 1
+
+
+def t_n50_prices_and_registration():
+    """No price, a wide spread, a 1:100 split, an unexplained jump; off, LIVE; registered, off by default, never a real order."""
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WHY
+    with _n50_env(_vs_at(_N50_DAY, 10, 0, 5), _n50_q(GOLDBEES={"ask": 0.0})) as (a, clk, p, qfn):
+        assert asyncio.run(a.rebalance())["reason"] == "no_data:quotes"
+        qfn[0] = _n50_q(GOLDBEES={"ask": 101.0})
+        assert asyncio.run(a.rebalance())["reason"].startswith("spread: GOLDBEES") and not a.positions()
+        with _patch.object(settings, "validated_next50_gold_enabled", False):
+            assert asyncio.run(a.rebalance())["reason"] == "kill_switch"
+        with _patch.object(settings, "trading_mode", "LIVE"):
+            assert asyncio.run(a.rebalance())["reason"] == "live_mode_refused"
+        clk[0] = _vs_at(date(2027, 1, 26), 10, 0, 5)
+        assert asyncio.run(a.rebalance())["reason"] == "outside_hours", "a holiday"
+        clk[0], qfn[0] = _vs_at(date(2027, 1, 27), 10, 20, 5), _n50_q()
+        assert asyncio.run(a.rebalance())["done"]
+        money = sum(x.qty * x.entry_px for x in a.positions())
+        clk[0], qfn[0] = _vs_at(date(2027, 1, 28), 10, 0, 5), _n50_q(g=1.0)
+        assert asyncio.run(a.rebalance())["reason"] == "nothing_to_do" and a._held()["GOLDBEES"] == 3_000_000
+        assert abs(sum(x.qty * x.entry_px for x in a.positions()) - money) < 500 and _vbN50.paper_row("GOLDBEES", "CNC")["quantity"] == 3_000_000
+        clk[0], qfn[0] = _vs_at(date(2027, 2, 1), 10, 0, 5), _n50_q(j=430.0, g=1.0)
+        assert asyncio.run(a.rebalance())["reason"] == "price_jump" and a._held() == {"JUNIORBEES": 10_000, "GOLDBEES": 3_000_000}
+    n = "next50_gold"
+    f = type(settings).model_fields
+    assert f["validated_next50_gold_enabled"].default is False and f["validated_next50_gold_sell"].default is False
+    assert _PR[n] is False and "may be luck" in _WHY[n] and _vbN50._agent_of("VAL-N50-IN") == n and n in _bs_va.VALIDATED_AGENTS and n in _ALL
+    assert 'id=f"validated_n50_{hh}{mm:02d}"' in open("platform_scheduler.py").read()
+    import live_pilot
+    assert n not in live_pilot.SUPPORTED, "never a real order"
+
+
+import agents.validated_base as _vbN50
+run("NEXT50_GOLD: the two funds 70 / 30, the history with charges and a split; pinned", t_n50_rule)
+run("NEXT50_GOLD LIVE PATH: Rs 1 crore in small orders, monthly rebalance, restart, sold on request", t_n50_live_path)
+run("NEXT50_GOLD: a purchase cut short goes on; a part sold before a crash is not sold twice", t_n50_cut_short)
+run("NEXT50_GOLD: no price, wide spread, a split, a jump, off, LIVE; registered, off by default", t_n50_prices_and_registration)
+
+
+# ── regular batch 52: PANIC_WEAK, the largest fallers after a market panic (agents/candidate_panicbuy.py) ──
+import agents.candidate_panicbuy as _PAN
+
+_PAN_DAY = date(2027, 1, 5)
+
+
+def _pan_sessions(move=-0.04, n=30):
+    """SESSIONS made-up sessions before _PAN_DAY; on the last one share k falls `move` minus k / 1000."""
+    days, d = [], _PAN_DAY
+    while len(days) < _PAN.SESSIONS:
+        d -= timedelta(days=1)
+        if d.weekday() < 5:
+            days.append(d)
+    days.reverse()
+    names = [f"S{k:02d}" for k in range(n)]
+    sess = [{s: (100.0, 100.0, 1e7 + k) for k, s in enumerate(names)} for _ in days]
+    sess[-1] = {s: (100.0, 100.0 * (1 + move - k / 1000), 1e7) for k, s in enumerate(names)}
+    return days, sess
+
+
+@_ctx_va.contextmanager
+def _pan_env(now, move=-0.04, quote=None):
+    async def nap(s):
+        clk[0] += timedelta(seconds=s)
+    q = lambda ins: {i.split(":", 1)[1]: {"ltp": 90.0, "open": 90.0, "prev_close": 95.0, "bid": 89.9, "ask": 90.1, "volume": 1000,
+                                          **(quote or {}).get(i.split(":", 1)[1], {})} for i in ins}
+    with _stx_env(now, quotes=q, cls=_PAN.PanicBuyAgent) as (a, clk, p, qfn), \
+            _patch.object(_PAN, "now_ist", side_effect=lambda: clk[0]), _patch.object(_PAN.asyncio, "sleep", side_effect=nap), \
+            _patch.object(_PAN, "load_days", side_effect=lambda d: _pan_sessions(move)), \
+            _patch.object(_PAN.VD, "price_adjusting_actions", return_value=[]) as ca:
+        a.ca = ca
+        yield a, clk, p, qfn
+
+
+def t_pan_signal():
+    """The list of the month, the -3 % day, the 20 largest fallers, a split that is no fall, and too short a history."""
+    assert _PAN.LAB_FINGERPRINT == "4e4415491a4b0ac3", _PAN.LAB_FINGERPRINT
+    assert (_PAN.TOP, _PAN.HOLD, _PAN.PANIC, _PAN.NOTIONAL) == (20, 10, -0.03, 100_000)
+    days, sess = _pan_sessions()
+    r = _PAN.fallers(days, sess, _PAN_DAY)
+    assert r["list"] == 30 and abs(r["mean"] + 0.0545) < 1e-9 and [s for s, _ in r["picks"]] == [f"S{k:02d}" for k in range(29, 9, -1)]
+    assert _PAN.fallers(*_pan_sessions(-0.01), _PAN_DAY)["picks"] == [], "-2.45 % on average is no panic"
+    sess[-1]["S05"] = (50.0, 49.0, 1e7)                                        # 1:1 bonus: -2 % from its opening, not -51 %
+    assert "S05" not in [s for s, _ in _PAN.fallers(days, sess, _PAN_DAY)["picks"]]
+    for x in sess[:-1]:
+        x["NEW"] = (100.0, 100.0, 1e9)
+    for x in sess[:60]:
+        del x["NEW"]
+    sess[-1]["NEW"] = (100.0, 50.0, 1e9)
+    assert "NEW" not in [s for s, _ in _PAN.fallers(days, sess, _PAN_DAY)["picks"]], "listed less than 250 sessions"
+    try:
+        _PAN.fallers(days[-200:], sess[-200:], _PAN_DAY)
+        raise AssertionError("too little history must not decide")
+    except ValueError:
+        pass
+    assert _PAN.exit_day(date(2027, 1, 19)) == date(2027, 2, 3), "ten sessions, Tuesday 26 January is a holiday"
+
+
+def t_pan_live_path():
+    """20 shares at the ask the morning after, delivery, kept overnight and through a restart, sold at the bid ten sessions later."""
+    import json
+    with _pan_env(_vs_at(_PAN_DAY, 8, 55, 0)) as (a, clk, p, qfn):
+        asyncio.run(a.prepare())
+        assert asyncio.run(a.enter())["reason"] == "too_early" and not a.positions()
+        clk[0] = _vs_at(_PAN_DAY, 9, 15, 5)
+        assert len(asyncio.run(a.enter())["opened"]) == 20 and asyncio.run(a.enter())["reason"] == "already_entered"
+        pos = a.positions()[0]
+        assert (pos.side, pos.qty, pos.entry_px, pos.exchange, pos.product, pos.overnight) == ("BUY", 1109, 90.1, "NSE", "CNC", True)
+        due = _PAN.exit_day(_PAN_DAY)
+        assert pos.meta["exit_due"] == due.isoformat() and pos.meta["fill_vs_open_bps"] == 11.1 and not a.deviations
+        book = json.loads(json.dumps(a.export_book()))
+        b = _PAN.PanicBuyAgent()
+        b.import_book(book, set(), False)
+        assert len(b.positions()) == 20 and b.positions()[0].meta == pos.meta, "a restart keeps them"
+        clk[0] = _vs_at(date(2027, 1, 6), 9, 15, 5)                            # a second panic: all places taken
+        assert asyncio.run(a.exit_due()) == [] and asyncio.run(a.enter())["opened"] == [] and len(a.positions()) == 20
+        clk[0] = _vs_at(due, 9, 15, 5)
+        assert len(asyncio.run(a.exit_due())) == 20 and not a.positions()
+        t = p.trades[-1]
+        assert t["exit"] == 89.9 and t["exit_kind"] == "normal" and t["strategy"] == "panic_buy"
+        assert len(asyncio.run(a.enter())["opened"]) == 20, "the places are free again on the morning of the exit"
+
+
+def t_pan_gaps_splits_and_locks():
+    """No seller = not bought; no buyer = sold later; a 1:1 bonus doubles the shares and changes no money; no panic, no data, off, LIVE."""
+    import platform_scheduler as _ps
+    import agents.validated_base as _vb
+    from agents.strategy_agents import ALL_AGENTS as _ALL, PROVEN as _PR, WHY_NOT_PROVEN as _WHY
+    with _pan_env(_vs_at(_PAN_DAY, 9, 15, 5), quote={"S29": {"ask": 0.0}}) as (a, clk, p, qfn):
+        assert len(asyncio.run(a.enter())["opened"]) == 19 and "S29" not in {x.symbol for x in a.positions()}
+        pos = next(x for x in a.positions() if x.symbol == "S20")
+        money, q0 = pos.qty * pos.entry_px, pos.qty
+        ex, due = date(2027, 1, 12), _PAN.exit_day(_PAN_DAY)
+        clk[0] = _vs_at(ex, 9, 15, 5)
+        last = 100.0 * (1 - 0.04 - 0.020)
+        a.ca.side_effect = lambda s, d: ["BONUS 1:1"] if (s, d) == ("S20", ex) else []
+        qfn[0] = lambda ins: {i.split(":", 1)[1]: {"ltp": last / 2, "open": last / 2, "bid": last / 2, "ask": last / 2, "prev_close": last} for i in ins}
+        assert asyncio.run(a.exit_due()) == [] and pos.qty == 2 * q0 and abs(pos.qty * pos.entry_px - money) < 1
+        asyncio.run(a.exit_due())
+        assert pos.qty == 2 * q0, "once only"
+        clk[0] = _vs_at(due, 9, 15, 5)
+        qfn[0] = lambda ins: {i.split(":", 1)[1]: {"ltp": 80.0, "open": 80.0, "bid": 0.0 if i.endswith("S20") else 79.9, "ask": 80.1,
+                                                   "prev_close": 90.0} for i in ins}
+        assert len(asyncio.run(a.exit_due())) == 18 and [x.symbol for x in a.positions()] == ["S20"]
+        qfn[0] = lambda ins: {i.split(":", 1)[1]: {"ltp": 70.0, "open": 70.0, "bid": 69.9, "ask": 70.1, "prev_close": 80.0} for i in ins}
+        clk[0] = _vs_at(due + timedelta(days=1), 9, 15, 5)
+        assert asyncio.run(a.exit_due()) == ["S20"] and p.trades[-1]["exit_kind"] == "late_exit" and p.trades[-1]["qty"] == 2 * q0
+    with _pan_env(_vs_at(_PAN_DAY, 9, 15, 5), move=-0.01) as (a, clk, p, qfn):
+        assert asyncio.run(a.enter())["reason"] == "no_panic" and not a.positions()
+    with _pan_env(_vs_at(_PAN_DAY, 9, 15, 5)) as (a, clk, p, qfn):
+        with _patch.object(settings, "validated_panic_buy_enabled", False):
+            assert asyncio.run(a.enter())["reason"] == "kill_switch" and asyncio.run(a.prepare()) == {"skipped": "off"}
+        with _patch.object(settings, "trading_mode", "LIVE"):
+            assert asyncio.run(a.enter())["reason"] == "live_mode_refused"
+        with _patch.object(_PAN, "load_days", return_value="no_data:nse_stale"):
+            a.day_state().pop("panic", None)
+            assert asyncio.run(a.enter())["reason"] == "no_data:nse_stale"
+        assert not a.positions()
+        assert len(asyncio.run(a.enter())["opened"]) == 20, "none of these used up the day"
+        with _patch.object(settings, "trading_mode", "LIVE"):
+            clk[0] = _vs_at(_PAN.exit_day(_PAN_DAY), 9, 15, 5)
+            assert asyncio.run(a.exit_due()) == [] and len(a.positions()) == 20
+    with _pan_env(_vs_at(_PAN_DAY, 9, 26, 5)) as (a, clk, p, qfn):
+        assert asyncio.run(a.enter())["reason"] == "entry_window_missed" and not a.positions()
+    n = "panic_buy"
+    assert type(settings).model_fields["validated_panic_buy_enabled"].default is False and _PR[n] is False and "did not pass" in _WHY[n]
+    assert _vb._agent_of("VAL-PAN-IN") == n and n in _bs_va.VALIDATED_AGENTS and _ALL[n].dd_limit() == 500_000 * _ALL[n]._scale()
+    assert 'id="validated_pan"' in open("platform_scheduler.py").read()
+    import live_pilot
+    assert n not in live_pilot.SUPPORTED, "never a real order"
+
+
+def t_pan_daily_file():
+    """load_days: ETFs and unknown names out, a renamed share followed, yesterday missing = no decision."""
+    import types
+    import pandas as pd
+    import builder_data as BD
+    days = [int(d.strftime("%Y%m%d")) for d in _pan_sessions()[0]]
+    last = _PAN.VD.previous_trading_day(_PAN_DAY)
+    days[-2:] = [BD.ymd(_PAN.VD.previous_trading_day(last)), BD.ymd(last)]
+    class File:
+        def __init__(self, _p): pass
+        def days(self): return list(days)
+        def read_day(self, d):
+            return pd.DataFrame({"symbol": ["NEWN" if d >= days[-5] else "OLDN", "GOLDBEES", "AAA"], "open": [10.0, 5.0, 7.0],
+                                 "close": [11.0, 5.0, 8.0], "turnover_lacs": [2.0, 9.0, 1.0]})
+    with _patch.object(BD, "DeliveryFile", File), _patch.object(BD, "Builder", return_value=types.SimpleNamespace(root=Path("/x"))), \
+            _patch.object(_PAN.PD, "load_state", return_value={}), _patch.object(_PAN.PD, "save_state"), \
+            _patch.object(_PAN.PD, "ensure_symbol_changes", return_value=[(days[-5], "OLDN", "NEWN")]), \
+            _patch.object(_PAN.PD, "equity_symbols", return_value={"NEWN", "AAA"}):
+        got, sess = _PAN.load_days(_PAN_DAY)
+        assert len(got) == _PAN.SESSIONS and all(set(x) == {"NEWN", "AAA"} for x in sess) and sess[0]["NEWN"] == (10.0, 11.0, 2e5)
+        with _patch.object(_PAN.PD, "equity_symbols", return_value=None):
+            assert _PAN.load_days(_PAN_DAY) == "no_data:equity_list"
+        days.pop()
+        assert _PAN.load_days(_PAN_DAY) == "no_data:nse_stale"
+
+
+run("PANIC_WEAK: the list, the -3 % day, the 20 largest fallers, splits, the exit day; pinned", t_pan_signal)
+run("PANIC_WEAK LIVE PATH: 20 shares at the ask, held ten sessions, sold at the bid", t_pan_live_path)
+run("PANIC_WEAK: no seller, no buyer, a bonus, no panic, no data, off, LIVE; registered, off by default", t_pan_gaps_splits_and_locks)
+run("PANIC_WEAK: the daily file without ETFs, renamed shares followed, stale data refused", t_pan_daily_file)
+
+
 # ── regular batch 9: NK_K2 / NK_K3, strangles held 2 / 3 sessions to expiry (agents/candidate_multistrangle.py) ──
 import agents.candidate_multistrangle as _NKS
 from stratlab import regular_batch9 as _RB9

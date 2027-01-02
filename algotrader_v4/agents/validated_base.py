@@ -106,7 +106,8 @@ _TAG_AGENT = (("VAL-AUC", "auc_fade"), ("VAL-ATTN", "attn_on"), ("VAL-VRP", "vrp
               ("VAL-X10", "opt_sensex_1030"), ("VAL-X12", "opt_sensex_1200"), ("VAL-XMV", "opt_sensex_move"),
               ("VAL-SPS", "split_short"), ("VAL-BAN", "ban_short"),
               ("VAL-RTS", "rights_short"), ("VAL-IPO", "ipo_short"), ("VAL-EXW", "fut_expiry_week"),
-              ("VAL-SVN", "opt_settle_nifty"), ("VAL-SVX", "opt_settle_sensex"))
+              ("VAL-SVN", "opt_settle_nifty"), ("VAL-SVX", "opt_settle_sensex"), ("VAL-PAN", "panic_buy"),
+              ("VAL-N50", "next50_gold"))
 _NO_STATE_CHECK = ("SETTLEMENT", "RECONCILE", "CORPORATE_ACTION")   # book-keeping fills, not trading decisions
 
 

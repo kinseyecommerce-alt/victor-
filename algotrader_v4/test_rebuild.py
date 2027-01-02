@@ -189,7 +189,8 @@ def test_agent_enables_with_legacy_keys_load_and_survive_a_save():
                                             "opt_sensex_1030": True, "opt_sensex_1200": True,
                                             "split_short": True, "rights_short": True, "ipo_short": True, "ban_short": True,
                                             "opt_sensex_move": True, "fut_expiry_week": True,
-                                            "opt_settle_nifty": True, "opt_settle_sensex": True}
+                                            "opt_settle_nifty": True, "opt_settle_sensex": True, "panic_buy": True,
+                                            "next50_gold": True}
         assert not bot_state.is_agent_enabled("auc_fade")
         bot_state.set_agent_enabled("vrp_winged", False)
         on_disk = json.loads(f.read_text())
@@ -1402,7 +1403,7 @@ def test_v2_read_endpoints_respond_and_are_json():
                                               "opt_prem10", "gap_close", "gap_half",
                                               "opt_strangle_k2", "opt_strangle_k3",
                                               "opt_sensex_1030", "opt_sensex_1200", "opt_sensex_move",
-                                              "opt_settle_nifty", "opt_settle_sensex",
+                                              "next50_gold", "panic_buy", "opt_settle_nifty", "opt_settle_sensex",
                                               "fut_expiry_week", "split_short", "rights_short", "ipo_short", "ban_short"]
         assert {x["name"]: x["status"] for x in cards} == {n: "candidate" for n in ALL_AGENTS}, \
             "one strict definition of proven (22 Nov 2026): none of the four qualifies"

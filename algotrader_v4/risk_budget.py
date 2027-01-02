@@ -211,6 +211,8 @@ def _hard_caps(a) -> dict:
              "opt_sensex_1030": {"dd_kill": settings.validated_sensex_1030_dd_kill},
              "opt_sensex_1200": {"dd_kill": settings.validated_sensex_1200_dd_kill},
              "opt_sensex_move": {"dd_kill": settings.validated_sensex_move_dd_kill},
+             "next50_gold": {"dd_kill": settings.validated_next50_gold_dd_kill},
+             "panic_buy": {"dd_kill": settings.validated_panic_buy_dd_kill},
              "opt_settle_nifty": {"dd_kill": settings.validated_settle_nifty_dd_kill},
              "opt_settle_sensex": {"dd_kill": settings.validated_settle_sensex_dd_kill},
              "fut_expiry_week": {"lots": settings.validated_expiry_week_lots, "dd_kill": settings.validated_expiry_week_dd_kill},
