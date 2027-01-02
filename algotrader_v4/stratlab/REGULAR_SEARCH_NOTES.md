@@ -35,6 +35,8 @@ Working notes of the daily strategy search. Keep them up to date after every bat
 - batch 51 (when not to sell options: VIX jumps, NIFTY's volatility above VIX; 5 trials, none passed; no other jump, window or comparison; not the opposite)
 - batch 52 (shares: 3-year losers, illiquid shares, strongest industries, shares behind their industry's leaders, largest / smallest fallers after a -3 % day; 6 rules, none passed; no other panic size, hold, look-back or count; not the reverse). Also done long ago under other names: SEAS12 = same calendar month, buying 5 sessions before results, low-volatility 30, dividend month, promoter buying, index additions. PANIC_WEAK is the PAPER agent panic_buy
 - batch 53 (futures: NIFTY before and over holidays, on the day of and after a US Fed decision, after a falling Monday, after a market panic; stock futures against their industry, weekly and monthly; 8 rules, none passed; not the reverse)
+- batch 54 (NIFTY, Next 50 and gold funds moved monthly: dual momentum, 10-month mean, inverse volatility; 3 rules, none passed; no other look-backs, funds or cash rules)
+- batch 55 (quick trades of 10-30 minutes: shares behind or ahead of a market move, 1 % moves without volume, the 15:10-15:23 square-off, the same half hour of the last 20 days, NIFTY against BANKNIFTY; 6 rules, none passed: 0.05-0.10 % before costs against 0.145 % costs; not the reverse)
 
 ## Data and what is of no use
 
